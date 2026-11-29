@@ -77,6 +77,12 @@ void bbgpu_mouse_frame(BbMouseFrame *out);
 void bbgpu_note_game_frame(void); /* the GPU thread, at each game flip */
 /* Closes the game as the window's close button does (Quit Game in the pause menu). Any thread. */
 void bbgpu_request_quit(void);
+/* The PC section of LBP3's own Settings screen (scripts/settings_menu.py, bbport_game_menu.cpp): the
+ * text for one of its LAMS.Translate keys (title, a line's label, or a press of a line, which changes
+ * that setting and returns empty text), or NULL for any other key. The game's thread. */
+const uint16_t *bbgpu_settings_menu_text(int32_t key);
+/* lbppc: whether the PC section's check box `key` is ticked (1 or 0), or -1 for a key that isn't one. */
+int bbgpu_settings_menu_checked(int32_t key);
 /* Applies a just-(re)loaded input.ini to the window thread: whether mouse-to-joystick mode
  * exists at all (mouse_mode_available; MOU-001), and the current toggle/reload hotkey
  * scancodes (SDL_SCANCODE_UNKNOWN = none bound; HOT-002). Safe from any thread; takes effect

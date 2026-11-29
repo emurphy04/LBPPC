@@ -1353,6 +1353,9 @@ static DWORD WINAPI quit_menu_thread(void *unused) {
 }
 static ABI const uint16_t *quit_menu_translate(int32_t key) {
     static const uint16_t label[]=u"Quit Game", confirm[]=u"Press again to quit", empty[]=u"";
+    /* The PC section of the Settings screen (scripts/settings_menu.py) asks through the same lookup. */
+    const uint16_t *pc_settings=bbgpu_settings_menu_text(key);
+    if (pc_settings) return pc_settings;
     const LONG64 now=(LONG64)GetTickCount64();
     if (key==QUIT_LABEL) return quit_armed_until>now ? confirm : label;
     if (key!=QUIT_ACTION) return quit_menu_lookup(key);
@@ -1378,6 +1381,28 @@ static void quit_menu_install(void) {
     const uint64_t target=(uint64_t)(uintptr_t)quit_menu_translate;
     s[0]=0xff; s[1]=0x25; memset(s+2,0,4); memcpy(s+6,&target,8);
     quit_menu_lookup=(ABI const uint16_t *(*)(int32_t))(uintptr_t)(image+lookup);
+    rel=(int32_t)((intptr_t)s-(intptr_t)(image+site+5));
+    memcpy(image+site+1,&rel,4);
+}
+/* lbppc: the check boxes of the Settings screen's PC section (scripts/settings_menu.py) ask the script native
+ * Profile.IsSectionHeadingToggled (0x823040) whether they are ticked, with keys of ours; its lookup (0x7d6d20, a
+ * section heading's key to whether the player opened it) answers them here. */
+static ABI unsigned char (*pc_settings_toggled)(int32_t key);
+static ABI unsigned char pc_settings_checked(int32_t key) {
+    const int checked=bbgpu_settings_menu_checked(key);
+    return checked>=0 ? checked!=0 : pc_settings_toggled(key);
+}
+static void pc_settings_checked_install(void) {
+    const uint64_t site=0x82304b, lookup=0x7d6d20;
+    int32_t rel;
+    memcpy(&rel,image+site+1,4);
+    if (image[site]!=0xe8 || site+5+(int64_t)rel!=lookup) { fputs("PC settings: check boxes not added\n",stderr); return; }
+    unsigned char *s=near_image_alloc();
+    if (!s) { fputs("PC settings: no memory near the image\n",stderr); return; }
+    /* jmp [rip+0] to pc_settings_checked */
+    const uint64_t target=(uint64_t)(uintptr_t)pc_settings_checked;
+    s[0]=0xff; s[1]=0x25; memset(s+2,0,4); memcpy(s+6,&target,8);
+    pc_settings_toggled=(ABI unsigned char (*)(int32_t))(uintptr_t)(image+lookup);
     rel=(int32_t)((intptr_t)s-(intptr_t)(image+site+5));
     memcpy(image+site+1,&rel,4);
 }
@@ -2943,6 +2968,7 @@ int main(int argc, char **argv) {
     custom_server_install();
     language_install();
     quit_menu_install();
+    pc_settings_checked_install();
     friend_log_install();
     net_log_install();
     lbp2_log_install();
