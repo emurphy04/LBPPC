@@ -118,13 +118,20 @@ typedef struct {
     int64_t  gpu_wanted_ms;    /* game: when the overlay last asked */
     uint32_t gpu_seq;
     float    gpu_usage;        /* percent, the busiest engine of the game's process */
+
+    struct {                   /* game -> broker: the in-game Discord status */
+        uint32_t seq;
+        uint8_t  enabled;
+        char     details[128], state[128];
+    } discord;
 } BrokerShared;
 ```
 
 (The code's struct, `src/runtime_broker.c`, is the reference; this one is the sketch it came from.)
 
 The game can write the whole section, not only `out[]`. The broker treats `out[]` as untrusted (effect size checked,
-values passed to SDL as plain numbers) and reads nothing else back from the game except `gpu_wanted_ms`, a time: a
+values passed to SDL as plain numbers) and reads nothing else back from the game except `gpu_wanted_ms`, a time, and
+`discord` (two strings cut at their size, escaped for JSON by the Discord client, sent at most every 4 s): a
 pad's layout (touchpad fingers, sensors) and last motion sample are kept in the broker's own memory and written over
 the section whole each time.
 
@@ -166,7 +173,8 @@ outer process; lowering the integrity is skipped (an AppContainer token is alrea
 
 ## Security of the broker itself
 
-- It runs with the user's rights, so it must stay small: SDL's gamepad subsystem, PDH, and the struct above. It
+- It runs with the user's rights, so it must stay small: SDL's gamepad subsystem, PDH, the Discord client
+  (`runtime_discord.c`) and the struct above. It
   never parses anything else the game sends, and the section's size is fixed, mapped once.
 - The game cannot reach the broker any other way: no pipes, no named objects, no window messages. Its handles to
   the broker are the section and its standard handles only (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`).
@@ -175,8 +183,8 @@ outer process; lowering the integrity is skipped (an AppContainer token is alrea
 ## Limits that stay
 
 - A server on this PC (loopback): no container.
-- DLSS frame generation, overlays injected into the game (Discord, Steam, OBS hook capture) and online play are
-  untested inside.
+- DLSS frame generation, overlays injected into the game (Steam, OBS hook capture) and online play are untested
+  inside.
 - Windows 10 1809 or later (the mitigation policy flags and `DeleteAppContainerProfile`).
 
 ## Test plan
@@ -211,3 +219,10 @@ outer process; lowering the integrity is skipped (an AppContainer token is alrea
    own attributes and names, and its game folders one by one (read: `sys_modules`, `cheats`, `patches`, `custom_*`,
    `fonts`, `addcont`, `toggles.txt`; write: the sandbox's list). Grants from earlier versions on `user/` are taken
    back once.
+7. Done: the in-game Discord status (`LBPPC_DISCORD_IN_GAME=1`). The container can't open Discord's pipe
+   (`\\.\pipe\discord-ipc-N`), so the game works out and logs the place as before and writes it to the section
+   (`runtime_broker_discord_publish`); the broker runs the same client (`runtime_discord_serve`) with the game's
+   process ID. Tested: "Discord: connected" from the broker, the status following the game to "In the Pod".
+8. Done: `input.ini`. The game writes the default controls when there is none, which it can't once inside; the outer
+   process makes it first (`runtime_sandbox_prepare`, same text as `input_config_default_text`) and grants it with
+   `lbppc.ini`. Tested with `BB_INPUT_CONFIG` on an empty folder.

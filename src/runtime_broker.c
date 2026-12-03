@@ -19,13 +19,17 @@ void *runtime_broker_create(void) { return NULL; }
 void runtime_broker_child_environment(int set) { (void)set; }
 void runtime_broker_run(void *process) { (void)process; }
 void runtime_broker_attach(void) {}
+int runtime_broker_discord_publish(int enabled, const char *details, const char *state) {
+    (void)enabled; (void)details; (void)state;
+    return 0;
+}
 #else
 #include <windows.h>
 #include <SDL3/SDL.h>
 #include "gpu/bbgpu.h"
 
 #define BROKER_MAGIC 0x4b52424cu /* 'LBRK' */
-#define BROKER_VERSION 3u
+#define BROKER_VERSION 4u
 #define BROKER_PADS 8
 #define BROKER_EFFECT 64
 
@@ -66,6 +70,11 @@ typedef struct {
     volatile LONG64 gpu_wanted_ms; /* game: when the overlay last asked for GPU usage (the broker measures only then) */
     volatile LONG gpu_seq;    /* broker */
     float gpu_usage;          /* broker: percent, the busiest engine of the game's process; < 0 unknown */
+    struct {                  /* game -> broker: the Discord status (runtime_discord.c) */
+        volatile LONG seq;
+        uint8_t enabled, unused[3];
+        char details[128], state[128];
+    } discord;
 } BrokerShared;
 
 static BrokerShared *shared;
@@ -253,6 +262,24 @@ static DWORD WINAPI measure_gpu(void *process) {
     return 0;
 }
 
+/* The Discord status the game published: untrusted, so read as two strings cut at their size (the client escapes them
+   for JSON and sends at most one update every 4 s). 0 until the game has published once. */
+static int broker_discord_read(int *enabled, char *details, size_t details_size, char *state, size_t state_size) {
+    struct {
+        volatile LONG seq;
+        uint8_t enabled, unused[3];
+        char details[128], state[128];
+    } copy;
+    read_copy(&shared->discord.seq, &shared->discord, &copy, sizeof(copy));
+    if (!copy.seq) return 0;
+    copy.details[sizeof(copy.details) - 1] = 0;
+    copy.state[sizeof(copy.state) - 1] = 0;
+    *enabled = copy.enabled != 0;
+    snprintf(details, details_size, "%s", copy.details);
+    snprintf(state, state_size, "%s", copy.state);
+    return 1;
+}
+
 void runtime_broker_run(void *process) {
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1"); /* no window here, never focused */
     if (!shared || !SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
@@ -262,6 +289,8 @@ void runtime_broker_run(void *process) {
     }
     HANDLE gpu = CreateThread(NULL, 0, measure_gpu, process, 0, NULL);
     if (gpu) CloseHandle(gpu);
+    /* The game's Discord status: the container can't reach Discord's pipe (runtime_discord.c). */
+    runtime_discord_serve(broker_discord_read, (long)GetProcessId(process));
     HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     if (!timer) timer = CreateWaitableTimerW(NULL, FALSE, NULL);
     BrokerSlot slots[BROKER_PADS];
@@ -451,6 +480,18 @@ static float broker_gpu_load(void) {
     return shared->gpu_seq ? copy.usage : -1.0f;
 }
 
+static int attached; /* this is the game, inside, with the broker's section */
+
+int runtime_broker_discord_publish(int enabled, const char *details, const char *state) {
+    if (!attached) return 0;
+    write_begin(&shared->discord.seq);
+    shared->discord.enabled = (uint8_t)(enabled != 0);
+    snprintf(shared->discord.details, sizeof(shared->discord.details), "%s", details ? details : "");
+    snprintf(shared->discord.state, sizeof(shared->discord.state), "%s", state ? state : "");
+    write_end(&shared->discord.seq);
+    return 1;
+}
+
 void runtime_broker_attach(void) {
     const char *value = getenv("LBPPC_BROKER");
     if (!value || !*value) return;
@@ -462,6 +503,7 @@ void runtime_broker_attach(void) {
         return;
     }
     shared = view;
+    attached = 1;
     bbgpu_set_gpu_load_source(broker_gpu_load);
     HANDLE thread = CreateThread(NULL, 0, follow_slots, NULL, 0, NULL);
     if (thread) CloseHandle(thread);

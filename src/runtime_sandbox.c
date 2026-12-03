@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "runtime.h"
+#include "runtime_input_config.h"
 #ifdef _WIN32
 #include <windows.h>
 #include <aclapi.h>
@@ -102,7 +103,23 @@ int runtime_sandbox_prepare(const char *user_dir, void (*visit)(const char *path
     if (visit) visit(path,0,1);
     snprintf(path,sizeof(path),"%s\\toggles.txt",user_dir && *user_dir ? user_dir : "user");
     if (visit && GetFileAttributesA(path)!=INVALID_FILE_ATTRIBUTES) visit(path,0,0); /* read: LBPPC_TOGGLES */
-    static const char *const files[]={"lbppc.ini","input.ini"};
+    /* lbppc.ini (BB_CONFIG) and input.ini beside it, where the game reads them (runtime_input_config.c). */
+    char ini[MAX_PATH], input[MAX_PATH];
+    const char *config=getenv("BB_CONFIG");
+    snprintf(ini,sizeof(ini),"%s",config && *config ? config : "lbppc.ini");
+    if (!input_config_path(input,sizeof(input))) snprintf(input,sizeof(input),"input.ini");
+    /* The game writes input.ini's defaults when there is none (input_config_load), which it can't once sandboxed (in
+       the AppContainer, or at low integrity: the folder is not its own): made now, with the same text, so the
+       launcher's Controls page and the in-game menu find it. */
+    if (GetFileAttributesA(input)==INVALID_FILE_ATTRIBUTES) {
+        FILE *w=fopen(input,"wb");
+        if (w) {
+            fputs(input_config_default_text(),w);
+            fclose(w);
+            printf("Sandbox: %s made with the default controls (the game can't create it once sandboxed)\n",input);
+        }
+    }
+    const char *const files[]={ini,input};
     for (size_t i=0;i<sizeof(files)/sizeof(*files);++i) {
         labelled&=sandbox_writable(files[i],"",0);
         if (visit && GetFileAttributesA(files[i])!=INVALID_FILE_ATTRIBUTES) visit(files[i],0,1);
