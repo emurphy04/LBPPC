@@ -1,4 +1,5 @@
-/* lbppc: the game process's sandbox (Windows; nothing elsewhere). */
+/* lbppc: the game process's sandbox (Windows; on Linux the list of the game's places, for bubblewrap in
+ * runtime_container.c, and the check that it runs inside). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,6 +9,14 @@
 #include <windows.h>
 #include <aclapi.h>
 #include <sddl.h>
+#define SEP "\\"
+#else
+#include <limits.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#define SEP "/"
+#define MAX_PATH PATH_MAX
+#define _stricmp strcmp
 #endif
 
 /* lbppc: the game's code, and every level, object and file it reads from the server or from other players, runs here
@@ -17,8 +26,8 @@
  *    low-integrity process could have written.
  * 2. Low integrity, as a browser's tabs: from then on it writes only where it is let (labelled low): its own folders
  *    in user/ (saves, caches, logs, the game's temp0, download0 and data), user/trophies.log,
- *    lbppc.ini (the in-game menu) and input.ini. Not the launcher's settings (user/launcher.json), the modules or
- *    patches it loads, its program files, or anything else of the user's: an exploit cannot stay on the PC or plant
+ *    lbppc.ini (the in-game menu), input.ini and upscalers.ini. Not the launcher's settings (user/launcher.json),
+ *    the modules or patches it loads, its program files, or anything else of the user's: an exploit cannot stay on the PC or plant
  *    code that runs outside. Reading is unchanged. Skipped, and said so, when a folder cannot be labelled (a drive
  *    without permissions, such as FAT or exFAT): the game would no longer save there.
  * Applied once, when the runtime attaches the game's main thread (runtime_thread_attach_main): after the process
@@ -67,12 +76,34 @@ static int sandbox_writable(const char *base, const char *name, int dir) {
     return 0;
 }
 #endif
+#ifndef _WIN32
+/* Linux: no labels; the folder is made (bubblewrap binds only what exists). */
+static int sandbox_writable(const char *base, const char *name, int dir) {
+    char path[MAX_PATH];
+    snprintf(path,sizeof(path),"%s%s%s",base,*name ? SEP : "",name);
+    if (dir) mkdir(path,0755);
+    return 1;
+}
+#endif
+static int sandbox_exists(const char *path) {
+#ifdef _WIN32
+    return GetFileAttributesA(path)!=INVALID_FILE_ATTRIBUTES;
+#else
+    return access(path,F_OK)==0;
+#endif
+}
+static void sandbox_make_dir(const char *path) {
+#ifdef _WIN32
+    CreateDirectoryA(path,NULL);
+#else
+    mkdir(path,0755);
+#endif
+}
 /* What the game writes once it runs (runtime_file.c, runtime_savedata.c, runtime_services.c, shadPS4's user folders,
  * the DLSS data folder), in LBPPC's user folder and in shadPS4's ("user", the same one unless
  * LBPPC_USER_DIR is set): made and labelled low. visit, if given, sees each one (runtime_container.c grants them to
  * the AppContainer). */
 int runtime_sandbox_prepare(const char *user_dir, void (*visit)(const char *path, int dir, int writable)) {
-#ifdef _WIN32
     /* saves: the launcher's other save files (LBPPC_SAVE_DIR, <user>/saves/<name>/savedata; scripts/save_files.py). */
     static const char *const folders[]={"temp0","download0","data","savedata","saves","cache","shader","log","dlss",
                                         "screenshots","captures","game_data","temp","home","download","trophy"};
@@ -85,25 +116,25 @@ int runtime_sandbox_prepare(const char *user_dir, void (*visit)(const char *path
     char path[MAX_PATH];
     for (int b=0;b<2;++b) {
         if (!bases[b] || !*bases[b] || (b==1 && bases[0] && !_stricmp(bases[0],"user"))) continue;
-        CreateDirectoryA(bases[b],NULL);
+        sandbox_make_dir(bases[b]);
         for (size_t i=0;i<sizeof(folders)/sizeof(*folders);++i) {
             labelled&=sandbox_writable(bases[b],folders[i],1);
-            snprintf(path,sizeof(path),"%s\\%s",bases[b],folders[i]);
+            snprintf(path,sizeof(path),"%s" SEP "%s",bases[b],folders[i]);
             if (visit) visit(path,1,1);
         }
         for (size_t i=0;i<sizeof(read_only)/sizeof(*read_only);++i) {
-            snprintf(path,sizeof(path),"%s\\%s",bases[b],read_only[i]);
-            CreateDirectoryA(path,NULL);
+            snprintf(path,sizeof(path),"%s" SEP "%s",bases[b],read_only[i]);
+            sandbox_make_dir(path);
             if (visit) visit(path,1,0);
         }
     }
-    snprintf(path,sizeof(path),"%s\\trophies.log",user_dir && *user_dir ? user_dir : "user");
+    snprintf(path,sizeof(path),"%s" SEP "trophies.log",user_dir && *user_dir ? user_dir : "user");
     FILE *f=fopen(path,"ab"); /* appended to on each trophy: made now so it can be labelled */
     if (f) fclose(f);
     labelled&=sandbox_writable(path,"",0);
     if (visit) visit(path,0,1);
-    snprintf(path,sizeof(path),"%s\\toggles.txt",user_dir && *user_dir ? user_dir : "user");
-    if (visit && GetFileAttributesA(path)!=INVALID_FILE_ATTRIBUTES) visit(path,0,0); /* read: LBPPC_TOGGLES */
+    snprintf(path,sizeof(path),"%s" SEP "toggles.txt",user_dir && *user_dir ? user_dir : "user");
+    if (visit && sandbox_exists(path)) visit(path,0,0); /* read: LBPPC_TOGGLES */
     /* lbppc.ini (BB_CONFIG) and input.ini beside it, where the game reads them (runtime_input_config.c). */
     char ini[MAX_PATH], input[MAX_PATH];
     const char *config=getenv("BB_CONFIG");
@@ -112,7 +143,7 @@ int runtime_sandbox_prepare(const char *user_dir, void (*visit)(const char *path
     /* The game writes input.ini's defaults when there is none (input_config_load), which it can't once sandboxed (in
        the AppContainer, or at low integrity: the folder is not its own): made now, with the same text, so the
        launcher's Controls page and the in-game menu find it. */
-    if (GetFileAttributesA(input)==INVALID_FILE_ATTRIBUTES) {
+    if (!sandbox_exists(input)) {
         FILE *w=fopen(input,"wb");
         if (w) {
             fputs(input_config_default_text(),w);
@@ -120,16 +151,18 @@ int runtime_sandbox_prepare(const char *user_dir, void (*visit)(const char *path
             printf("Sandbox: %s made with the default controls (the game can't create it once sandboxed)\n",input);
         }
     }
-    const char *const files[]={ini,input};
+    /* upscalers.ini: what this GPU can run, written by the game at each start into its working folder
+       (vk_temporal_upscaler.cpp) for the launcher and the menu; the folder is not the game's, so the file is made now. */
+    if (!sandbox_exists("upscalers.ini")) {
+        FILE *w=fopen("upscalers.ini","ab");
+        if (w) fclose(w);
+    }
+    const char *const files[]={ini,input,"upscalers.ini"};
     for (size_t i=0;i<sizeof(files)/sizeof(*files);++i) {
         labelled&=sandbox_writable(files[i],"",0);
-        if (visit && GetFileAttributesA(files[i])!=INVALID_FILE_ATTRIBUTES) visit(files[i],0,1);
+        if (visit && sandbox_exists(files[i])) visit(files[i],0,1);
     }
     return labelled;
-#else
-    (void)user_dir; (void)visit;
-    return 0;
-#endif
 }
 int runtime_sandbox_in_container(void) {
 #ifdef _WIN32
@@ -141,7 +174,16 @@ int runtime_sandbox_in_container(void) {
     }
     return is_container!=0;
 #else
-    return 0;
+    /* Started for it (runtime_container.c) and in its PID namespace: process 1 is bubblewrap's. */
+    const char *inside=getenv("LBPPC_CONTAINER");
+    if (!inside || inside[0]!='1') return 0;
+    char comm[32]="";
+    FILE *f=fopen("/proc/1/comm","r");
+    if (f) {
+        if (!fgets(comm,sizeof(comm),f)) comm[0]=0;
+        fclose(f);
+    }
+    return !strncmp(comm,"bwrap",5);
 #endif
 }
 void runtime_sandbox_install(void) {

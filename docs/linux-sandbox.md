@@ -1,6 +1,7 @@
 # Running the game in a sandbox on Linux (design)
 
-The Linux counterpart of `docs/appcontainer-broker.md`. Nothing here is built yet.
+The Linux counterpart of `docs/appcontainer-broker.md`. Step 1 of the work below is built, behind a development switch
+(`LBPPC_LINUX_SANDBOX=1`) until the launcher's Game isolation switch covers Linux (step 4).
 
 ## Why
 
@@ -170,8 +171,20 @@ At `runtime_sandbox_install`, after the process may have started again for its m
 
 ## Work, in order
 
-1. `runtime_container.c`, Linux part: the `bwrap` command from `runtime_sandbox_prepare`'s list, start, status fd,
-   exit code 22, the checks inside. Isolation on, nothing else yet: test plan 1, 7, 8.
+1. Done: `runtime_container.c`, Linux part: the `bwrap` command from `runtime_sandbox_prepare`'s list (now the same
+   code on both systems, with `upscalers.ini`, which the game writes in its working folder, made first and given:
+   inside the AppContainer it had not been written since isolation came), start, status fd, exit code 22, the check
+   inside (`LBPPC_CONTAINER=1` and process 1 is `bwrap`). Sockets, devices, X11 and the driver caches
+   (`XDG_CACHE_HOME` in `user/cache/host`) are in it already. Only with `LBPPC_LINUX_SANDBOX=1`.
+   Tested in WSL (Debian, bubblewrap 0.12, WSLg's Wayland) with a test program in place of the game (same command line
+   shape, its own data folder; not kept in the tree): refused, as missing or read only, a private file and
+   `.bashrc`, `.ssh`, `.aws` in the home folder, `keys.json`, `beta.env`, `user/launcher.json`, `user/online_keys`,
+   writing in `out/` and `/etc`, the Windows drive, the D-Bus session and system buses, X11's socket, `DISPLAY` and
+   `DBUS_SESSION_BUS_ADDRESS`, other processes; allowed `lbppc.ini`, `input.ini`, `upscalers.ini`, `user/savedata`,
+   `user/saves`, `trophies.log`, the prepared game, the game folder, the system, the Wayland socket, the driver cache.
+   Exit 22 with the reason when `bwrap` is missing, when user namespaces are refused (bwrap's own message), and when
+   started for the sandbox but outside it. Not yet run: the real game on Linux (test plan 1 to 5), abstract X11
+   sockets (open until step 2's Landlock scope), `execve` (still possible until step 2's seccomp).
 2. `runtime_sandbox_install`, Linux part: seccomp and Landlock. Test plan 6.
 3. Sockets and devices as above; the X11 case. Test plan 2, 3.
 4. Launcher: the Game isolation switch on Linux, its texts, `bwrap`'s message in the error box.

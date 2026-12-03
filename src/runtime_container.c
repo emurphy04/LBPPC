@@ -20,7 +20,381 @@
 #include "runtime.h"
 
 #ifndef _WIN32
-void runtime_container_start(void) {}
+/* lbppc: Linux (docs/linux-sandbox.md): the same command line again inside bubblewrap, which shows the game only the
+ * system (read only), the program, its own places (runtime_sandbox_prepare's list), its devices and the Wayland,
+ * sound and Discord sockets. Not the rest of the home folder, the D-Bus session bus or other programs' sockets. This
+ * process waits and exits with the game's code, as on Windows; when bubblewrap is missing or can't set it up, the
+ * game does not start (CONTAINER_EXIT_CODE). Development: only with LBPPC_LINUX_SANDBOX=1 until the launcher's switch
+ * covers Linux (docs/linux-sandbox.md, work step 4). */
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define CONTAINER_EXIT_CODE 22 /* run.py CONTAINER_EXIT_CODE, the launcher's finished() */
+
+static char **args;
+static int arg_count, arg_capacity;
+
+static void add(const char *value) {
+    if (arg_count + 2 > arg_capacity) {
+        const int capacity = arg_capacity ? arg_capacity * 2 : 256;
+        char **more = realloc(args, (size_t)capacity * sizeof(*more));
+        if (!more) { perror("Container"); exit(CONTAINER_EXIT_CODE); }
+        args = more;
+        arg_capacity = capacity;
+    }
+    args[arg_count++] = strdup(value);
+    args[arg_count] = NULL;
+}
+static void add3(const char *option, const char *from, const char *to) {
+    add(option);
+    add(from);
+    add(to);
+}
+
+static void give_up(const char *why) {
+    fprintf(stderr, "STOP: Game isolation could not start: %s. The game does not start without it; the launcher's "
+                    "Debug page, Game isolation off (LBPPC_APPCONTAINER=0), plays without it.\n", why);
+    fflush(stdout);
+    fflush(stderr);
+    _exit(CONTAINER_EXIT_CODE);
+}
+
+static int is_dir(const char *path) {
+    struct stat st;
+    return !stat(path, &st) && S_ISDIR(st.st_mode);
+}
+static int exists(const char *path) { return !access(path, F_OK); }
+
+/* A place shown at the same path inside, if it is there: option is --ro-bind, --bind or --dev-bind. Relative paths
+   and links resolved, so that a bind of the target is also what the game opens through the link. */
+static void bind_same(const char *option, const char *path) {
+    char real[PATH_MAX];
+    if (!path || !*path || !realpath(path, real)) return;
+    add3(option, real, real);
+    /* The path as the game names it, when it is a link elsewhere (a data folder through a link): there too. */
+    struct stat st;
+    if (path[0] == '/' && strcmp(path, real) && !lstat(path, &st) && S_ISLNK(st.st_mode)) add3("--symlink", real, path);
+}
+
+/* /bin, /lib and the like: links into /usr on merged systems, folders elsewhere. */
+static void system_folder(const char *path) {
+    char target[PATH_MAX];
+    const ssize_t n = readlink(path, target, sizeof(target) - 1);
+    if (n > 0) {
+        target[n] = 0;
+        add3("--symlink", target, path);
+    } else if (is_dir(path)) {
+        add3("--ro-bind", path, path);
+    }
+}
+
+/* runtime_sandbox_prepare's places: to read, or to read and write. */
+static void bind_prepared(const char *path, int dir, int writable) {
+    (void)dir;
+    bind_same(writable ? "--bind" : "--ro-bind", path);
+}
+
+/* A folder's entries whose names start with prefix, as devices (the GPU's, controllers'). */
+static void bind_devices(const char *folder, const char *prefix) {
+    DIR *d = opendir(folder);
+    if (!d) return;
+    struct dirent *e;
+    char path[PATH_MAX];
+    while ((e = readdir(d))) {
+        if (strncmp(e->d_name, prefix, strlen(prefix))) continue;
+        snprintf(path, sizeof(path), "%s/%s", folder, e->d_name);
+        add3("--dev-bind", path, path);
+    }
+    closedir(d);
+}
+
+/* The folders of the program and of every library it has loaded that is not the system's (the AppImage's lib/, a
+   development build's dependencies), read only. */
+static void bind_program(void) {
+    char exe[PATH_MAX];
+    const ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n > 0) {
+        exe[n] = 0;
+        char *slash = strrchr(exe, '/');
+        if (slash) { *slash = 0; bind_same("--ro-bind", exe); }
+    }
+    const char *appdir = getenv("APPDIR"); /* the AppImage's mount */
+    if (appdir && *appdir) bind_same("--ro-bind", appdir);
+    FILE *maps = fopen("/proc/self/maps", "r");
+    if (!maps) return;
+    char line[PATH_MAX + 128], last[PATH_MAX] = "";
+    while (fgets(line, sizeof(line), maps)) {
+        char *file = strchr(line, '/');
+        if (!file) continue;
+        file[strcspn(file, "\n")] = 0;
+        char *slash = strrchr(file, '/');
+        if (!slash || slash == file) continue;
+        *slash = 0;
+        if (!strcmp(file, last)) continue;
+        snprintf(last, sizeof(last), "%s", file);
+        static const char *const system[] = {"/usr/", "/lib", "/etc/", "/bin", "/sbin", "/memfd:", "/dev/", "/proc/"};
+        int skip = 0;
+        for (size_t i = 0; i < sizeof(system) / sizeof(*system); ++i)
+            skip |= !strncmp(file, system[i], strlen(system[i]));
+        if (!skip) bind_same("--ro-bind", file);
+    }
+    fclose(maps);
+}
+
+/* Every file or folder named on the command line (the prepared game in out/, the game, its update): the folder, or
+   the file's folder, read only. --user is runtime_sandbox_prepare's. */
+static const char *bind_arguments(void) {
+    static char user[PATH_MAX] = "user";
+    FILE *f = fopen("/proc/self/cmdline", "rb");
+    if (!f) return user;
+    static char buffer[64 * 1024];
+    const size_t size = fread(buffer, 1, sizeof(buffer) - 1, f);
+    fclose(f);
+    buffer[size] = 0;
+    int first = 1;
+    for (char *a = buffer; a < buffer + size; a += strlen(a) + 1) {
+        if (first) { first = 0; continue; }
+        if (!strcmp(a, "--user") && a + strlen(a) + 1 < buffer + size) {
+            a += strlen(a) + 1;
+            snprintf(user, sizeof(user), "%s", a);
+            continue;
+        }
+        if (!exists(a)) continue;
+        if (is_dir(a)) {
+            bind_same("--ro-bind", a);
+        } else {
+            char folder[PATH_MAX];
+            snprintf(folder, sizeof(folder), "%s", a);
+            char *slash = strrchr(folder, '/');
+            if (slash && slash != folder) { *slash = 0; bind_same("--ro-bind", folder); }
+            else if (!slash) bind_same("--ro-bind", ".");
+        }
+    }
+    return user;
+}
+
+/* $XDG_RUNTIME_DIR inside: new and empty but for the Wayland, sound and Discord sockets. 1 when Wayland is there. */
+static int bind_sockets(void) {
+    const char *runtime = getenv("XDG_RUNTIME_DIR");
+    if (!runtime || !*runtime) return 0;
+    add("--perms"); add("0700"); add("--tmpfs"); add(runtime);
+    char from[PATH_MAX], to[PATH_MAX];
+    int wayland = 0;
+    const char *display = getenv("WAYLAND_DISPLAY");
+    if (display && *display) {
+        if (display[0] == '/') snprintf(from, sizeof(from), "%s", display);
+        else snprintf(from, sizeof(from), "%s/%s", runtime, display);
+        if (exists(from)) { add3("--bind", from, from); wayland = 1; }
+    }
+    const char *pulse = getenv("PULSE_SERVER"); /* a socket elsewhere (WSLg's) */
+    if (pulse && !strncmp(pulse, "unix:", 5)) bind_same("--bind", pulse + 5);
+    static const char *const sound[] = {"pipewire-0", "pulse/native"};
+    for (size_t i = 0; i < sizeof(sound) / sizeof(*sound); ++i) {
+        snprintf(from, sizeof(from), "%s/%s", runtime, sound[i]);
+        if (exists(from)) add3("--bind", from, from);
+    }
+    /* Discord: the plain one, or its Flatpak or Snap, under the name runtime_discord.c looks for. */
+    static const char *const discord[] = {"", "app/com.discordapp.Discord/", "snap.discord/"};
+    int found = 0;
+    for (int n = 0; n < 10 && !found; ++n)
+        for (size_t i = 0; i < sizeof(discord) / sizeof(*discord) && !found; ++i) {
+            snprintf(from, sizeof(from), "%s/%sdiscord-ipc-%d", runtime, discord[i], n);
+            snprintf(to, sizeof(to), "%s/discord-ipc-0", runtime);
+            if (exists(from)) { add3("--bind", from, to); found = 1; }
+        }
+    return wayland;
+}
+
+void runtime_container_start(void) {
+    const char *setting = getenv("LBPPC_APPCONTAINER");
+    if (setting && setting[0] == '0') return;
+    const char *wanted = getenv("LBPPC_LINUX_SANDBOX"); /* development only, until the launcher's switch covers Linux */
+    if (!wanted || wanted[0] != '1') return;
+    if (runtime_sandbox_in_container()) {
+        puts("Container: the game runs in its bubblewrap sandbox");
+        return;
+    }
+    const char *inside = getenv("LBPPC_CONTAINER");
+    if (inside && inside[0] == '1') { /* started for it, but not in one: never run outside it unnoticed */
+        give_up("this process was started for the sandbox but is not in it");
+        return;
+    }
+    if (exists("/.flatpak-info") || getenv("SNAP"))
+        give_up("LBPPC runs inside Flatpak or Snap (Steam's Flatpak, for one), where bubblewrap can't make a sandbox");
+    static const char *const bwraps[] = {"/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"};
+    const char *bwrap = NULL;
+    for (size_t i = 0; i < sizeof(bwraps) / sizeof(*bwraps) && !bwrap; ++i)
+        if (!access(bwraps[i], X_OK)) bwrap = bwraps[i];
+    if (!bwrap) give_up("bubblewrap (bwrap) is not installed: install the bubblewrap package");
+
+    add(bwrap);
+    add("--die-with-parent");
+    add("--new-session");     /* no TIOCSTI into the terminal it was started from */
+    add("--unshare-user");
+    add("--unshare-pid");
+    add("--unshare-ipc");
+    add("--unshare-uts");
+    add("--unshare-cgroup-try");
+    /* The system, read only. */
+    add3("--ro-bind", "/usr", "/usr");
+    static const char *const folders[] = {"/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"};
+    for (size_t i = 0; i < sizeof(folders) / sizeof(*folders); ++i) system_folder(folders[i]);
+    add3("--ro-bind", "/etc", "/etc");
+    add3("--ro-bind-try", "/run/systemd/resolve", "/run/systemd/resolve"); /* /etc/resolv.conf's target */
+    add3("--ro-bind-try", "/var/cache/fontconfig", "/var/cache/fontconfig");
+    add3("--ro-bind", "/sys", "/sys");
+    add3("--ro-bind-try", "/run/udev", "/run/udev");
+    add("--proc"); add("/proc");
+    add("--dev"); add("/dev");
+    add("--tmpfs"); add("/tmp");
+    /* Devices: the GPU (Mesa, NVIDIA, WSL's), controllers, sound without a sound server. */
+    add3("--dev-bind-try", "/dev/dri", "/dev/dri");
+    add3("--dev-bind-try", "/dev/dxg", "/dev/dxg");
+    bind_devices("/dev", "nvidia");
+    add3("--dev-bind-try", "/dev/input", "/dev/input");
+    bind_devices("/dev", "hidraw");
+    add3("--dev-bind-try", "/dev/snd", "/dev/snd");
+    /* WSL's graphics libraries and its own sockets folder (WSLg). */
+    add3("--ro-bind-try", "/usr/lib/wsl", "/usr/lib/wsl");
+    /* The program, then what the command line names, then the game's own places. */
+    bind_program();
+    const char *library_path = getenv("LD_LIBRARY_PATH");
+    if (library_path && *library_path) {
+        char copy[PATH_MAX * 4];
+        snprintf(copy, sizeof(copy), "%s", library_path);
+        for (char *part = strtok(copy, ":"); part; part = strtok(NULL, ":"))
+            if (is_dir(part) && strncmp(part, "/usr/", 5)) bind_same("--ro-bind", part);
+    }
+    const char *user = bind_arguments();
+    if (!runtime_sandbox_prepare(user, bind_prepared)) give_up("the game's folders could not be made");
+    /* Vulkan layers the player installed (MangoHud, OBS's capture), read only. */
+    const char *home = getenv("HOME");
+    char path[PATH_MAX + 32];
+    if (home && *home) {
+        snprintf(path, sizeof(path), "%s/.local/share/vulkan", home);
+        bind_same("--ro-bind", path);
+    }
+    /* The GPU drivers' own shader caches go in the game's cache folder (the home's .cache is not there). */
+    char cache[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/cache/host", user);
+    mkdir(path, 0755);
+    if (realpath(path, cache)) { add("--setenv"); add("XDG_CACHE_HOME"); add(cache); }
+    const int wayland = bind_sockets();
+    if (wayland) { /* no X11 at all: DISPLAY gone, /tmp/.X11-unix not there */
+        add("--unsetenv"); add("DISPLAY");
+        add("--setenv"); add("SDL_VIDEO_DRIVER"); add("wayland");
+    } else if (getenv("DISPLAY")) {
+        add3("--ro-bind-try", "/tmp/.X11-unix", "/tmp/.X11-unix");
+        bind_same("--ro-bind", getenv("XAUTHORITY"));
+        fputs("Container: no Wayland, so the game gets the X11 display: isolation is weaker (an X11 program can see "
+              "and send the other windows' key presses)\n", stderr);
+    }
+    add("--unsetenv"); add("DBUS_SESSION_BUS_ADDRESS");
+    add("--setenv"); add("LBPPC_CONTAINER"); add("1");
+    char cwd[PATH_MAX];
+    if (getcwd(cwd, sizeof(cwd))) { add("--chdir"); add(cwd); }
+    int status_pipe[2], error_pipe[2];
+    if (pipe(status_pipe) || pipe(error_pipe)) give_up("no pipe for bubblewrap");
+    for (int i = 0; i < 2; ++i) { /* only bwrap's copies stay open in it (below) */
+        fcntl(status_pipe[i], F_SETFD, FD_CLOEXEC);
+        fcntl(error_pipe[i], F_SETFD, FD_CLOEXEC);
+    }
+    char fd[16];
+    snprintf(fd, sizeof(fd), "%d", status_pipe[1]);
+    add("--json-status-fd"); add(fd);
+    add("--");
+    /* The same command line. */
+    FILE *f = fopen("/proc/self/cmdline", "rb");
+    static char line[64 * 1024];
+    const size_t size = f ? fread(line, 1, sizeof(line) - 1, f) : 0;
+    if (f) fclose(f);
+    char exe[PATH_MAX];
+    const ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n <= 0 || !size) give_up("its own command line could not be read");
+    exe[n] = 0;
+    add(exe);
+    for (char *a = line + strlen(line) + 1; a < line + size; a += strlen(a) + 1) add(a);
+
+    fflush(stdout);
+    fflush(stderr);
+    const pid_t child = fork();
+    if (child < 0) give_up("bubblewrap could not be started");
+    if (child == 0) {
+        fcntl(status_pipe[1], F_SETFD, 0); /* bwrap writes to it */
+        dup2(error_pipe[1], STDERR_FILENO);
+        execv(bwrap, args);
+        fprintf(stderr, "bwrap: %s\n", strerror(errno));
+        _exit(127);
+    }
+    close(status_pipe[1]);
+    close(error_pipe[1]);
+    /* bubblewrap's (and then the game's) error output passes through here: its last line before the game starts is
+       the reason when it can't set the sandbox up. */
+    int started = 0;
+    char status[512] = "", last[512] = "", pending[4096];
+    size_t pending_size = 0, status_size = 0;
+    struct pollfd fds[2] = {{status_pipe[0], POLLIN, 0}, {error_pipe[0], POLLIN, 0}};
+    int open_fds = 2;
+    while (open_fds) {
+        if (poll(fds, 2, -1) < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (fds[0].revents) {
+            const ssize_t got = read(status_pipe[0], status + status_size, sizeof(status) - 1 - status_size);
+            if (got <= 0) { fds[0].fd = -1; --open_fds; }
+            else {
+                status_size += (size_t)got;
+                status[status_size] = 0;
+                if (!started && strstr(status, "child-pid")) {
+                    started = 1;
+                    puts("Container: the game runs in a bubblewrap sandbox (only its own files, the Wayland, sound "
+                         "and Discord sockets)");
+                    fflush(stdout);
+                }
+                if (status_size > sizeof(status) / 2) status_size = 0; /* only the first lines matter */
+            }
+        }
+        if (fds[1].revents) {
+            const ssize_t got = read(error_pipe[0], pending + pending_size, sizeof(pending) - pending_size);
+            if (got <= 0) { fds[1].fd = -1; --open_fds; }
+            else {
+                pending_size += (size_t)got;
+                char *end;
+                while ((end = memchr(pending, '\n', pending_size)) || pending_size == sizeof(pending)) {
+                    const size_t length = end ? (size_t)(end - pending) + 1 : pending_size;
+                    if (fwrite(pending, 1, length, stderr) != length) break;
+                    if (!started) {
+                        const size_t keep = length - (end ? 1 : 0) < sizeof(last) - 1 ? length - (end ? 1 : 0)
+                                                                                       : sizeof(last) - 1;
+                        memcpy(last, pending, keep);
+                        last[keep] = 0;
+                    }
+                    memmove(pending, pending + length, pending_size - length);
+                    pending_size -= length;
+                }
+                fflush(stderr);
+            }
+        }
+    }
+    if (pending_size) fwrite(pending, 1, pending_size, stderr);
+    int code = 0;
+    while (waitpid(child, &code, 0) < 0 && errno == EINTR) {}
+    if (!started) {
+        char why[700];
+        snprintf(why, sizeof(why), "bubblewrap could not set up the sandbox (%s)", *last ? last : "no message");
+        give_up(why);
+    }
+    fflush(stdout);
+    fflush(stderr);
+    _exit(WIFEXITED(code) ? WEXITSTATUS(code) : 128 + (WIFSIGNALED(code) ? WTERMSIG(code) : 0));
+}
 #else
 #include <winsock2.h>
 #include <ws2tcpip.h>
