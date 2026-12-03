@@ -166,6 +166,7 @@ struct Window {
     u64 values{};
     u64 fallbacks{};
     u64 copies{}; // copy-backs that found pages the GPU wrote
+    u64 particles_sum{}, particles_max{}, particles_n{}; // grid-to-particle steps' particle counts
     double cpu_us{};
     double copy_us{};
 };
@@ -212,9 +213,12 @@ void PrintWindow(double secs) {
         g_check.different = {};
         g_check.max_ulp = {};
     }
-    std::printf("Fluid steps (%.1f s):%s; %llu values, CPU %.1f ms, copied back first %llu (%.1f ms); "
-                "left on the GPU %llu%s\n",
-                secs, per.c_str(), static_cast<unsigned long long>(w.values), w.cpu_us / 1000.0,
+    std::printf("Fluid steps (%.1f s):%s; particles avg %llu max %llu; %llu values, CPU %.1f ms, copied back "
+                "first %llu (%.1f ms); left on the GPU %llu%s\n",
+                secs, per.c_str(),
+                static_cast<unsigned long long>(w.particles_n ? w.particles_sum / w.particles_n : 0),
+                static_cast<unsigned long long>(w.particles_max),
+                static_cast<unsigned long long>(w.values), w.cpu_us / 1000.0,
                 static_cast<unsigned long long>(w.copies), w.copy_us / 1000.0,
                 static_cast<unsigned long long>(w.fallbacks), check.c_str());
 }
@@ -456,6 +460,9 @@ bool RunGridToParticle(Step step, const Shader::Info& cs, const AmdGpu::ComputeP
 
     EnsureCurrent(rasterizer, b[0].addr, std::min<u64>(b[0].size, 7 * 4));
     const u32 particles = b[0].Ld(0);
+    g_window.particles_sum += particles;
+    g_window.particles_max = std::max<u64>(g_window.particles_max, particles);
+    ++g_window.particles_n;
     const u32 flags = b[0].Ld(1);
     const bool only_type = static_cast<s32>(flags) < 0; // else every type but this one
     const Grid grid{b[6], b[0].Ld(2), b[0].Ld(3)};
