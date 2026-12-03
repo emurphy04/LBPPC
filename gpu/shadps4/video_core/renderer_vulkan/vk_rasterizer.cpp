@@ -43,6 +43,7 @@
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_hle.h"
+#include "video_core/renderer_vulkan/lbppc_fluid_cpu.h"
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/texture_cache.h"
 #include <vk_mem_alloc.h> // lbp3 F83 pass dumps (after vk_common)
@@ -3458,7 +3459,11 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
         sync_fill_skip.image = masked_target;
     }
     u64 gas_index = 0;
-    lbppc_gas_collect = LbppcGasSample(cs.pgm_hash, gas_index);
+    const bool gas_sample = LbppcGasSample(cs.pgm_hash, gas_index);
+    // lbppc: LBPPC_FLUID_CPU=check compares a fluid step's written buffers with the CPU's values
+    // (lbppc_fluid_cpu.cpp); the bindings are collected as for LBPPC_GAS_STATS.
+    const bool fluid_check = FluidCpu::CheckWanted(cs.pgm_hash);
+    lbppc_gas_collect = gas_sample || fluid_check;
     lbppc_gas_bindings.clear();
     const bool bound = BindResources(pipeline);
     sync_fill_address = 0, sync_fill_size = 0;
@@ -3471,7 +3476,7 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
         }
         return;
     }
-    const bool gas_readback = lbppc_gas_collect;
+    const bool gas_readback = gas_sample;
     lbppc_gas_collect = false;
 
     if (needs_barrier) {
@@ -3626,6 +3631,15 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
 
     ResetBindings(true);
     // After ResetBindings: the dispatch's buffer accesses are tracked, so the copies get their barrier.
+    if (fluid_check) {
+        std::vector<FluidCpu::WrittenBinding> written;
+        for (const auto& b : lbppc_gas_bindings) {
+            if (b.written) {
+                written.push_back({b.address, b.buffer, b.offset, b.size});
+            }
+        }
+        FluidCpu::CheckAfterDispatch(runtime, scheduler, written);
+    }
     if (gas_readback) {
         LbppcGasReadback(runtime, scheduler, cs.pgm_hash, gas_index, dim_x * dim_y * dim_z);
     }
