@@ -91,6 +91,21 @@ int main(int argc, char** argv) {
     Config(path, "");
     Load();
     assert(s.fsr411_backend == Fsr411Vulkan && !s.object_motion_cache);
+    // Keys this version does not know (LittleBigPlanet 3 PC's, imported from lbp3.ini) survive a save, once each.
+    Config(path, "fps_limit=60\nupscaler=fsr3\n# comment\noverlay_corner=2\nfps_limit=90\n");
+    Load();
+    Save();
+    {
+        std::string text;
+        if (FILE* file = std::fopen(path, "r")) {
+            char buffer[4096];
+            text.assign(buffer, std::fread(buffer, 1, sizeof(buffer), file));
+            std::fclose(file);
+        }
+        assert(text.find("fps_limit=60\n") != std::string::npos && text.find("fps_limit=90") == std::string::npos);
+        assert(text.find("overlay_corner=2\n") != std::string::npos);
+        assert(text.find("upscaler=fsr3\n") != std::string::npos && text.find("upscaler=") == text.rfind("upscaler="));
+    }
     std::remove(path);
     std::puts("Shared graphics: INI roundtrip, deferred activation and overrides PASS");
 }

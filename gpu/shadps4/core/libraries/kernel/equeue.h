@@ -4,6 +4,7 @@
 #pragma once
 
 #include <condition_variable>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -155,6 +156,17 @@ public:
         return m_name;
     }
 
+    bool HasGpuEvent() {
+        std::scoped_lock lock{m_mutex};
+        for (const auto& ev : m_events) {
+            if (ev.event.filter == OrbisKernelEvent::Filter::GraphicsCore ||
+                ev.event.filter == OrbisKernelEvent::Filter::VideoOut) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     bool AddEvent(EqueueEvent& event);
     bool ScheduleEvent(u64 id, s16 filter,
                        void (*callback)(OrbisKernelEqueue, const OrbisKernelEvent&));
@@ -162,6 +174,8 @@ public:
     int WaitForEvents(OrbisKernelEvent* ev, int num, const OrbisKernelUseconds* timo);
     bool TriggerEvent(u64 ident, s16 filter, void* trigger_data);
     int GetTriggeredEvents(OrbisKernelEvent* ev, int num);
+    // For callers that already hold m_mutex, such as the wait predicate.
+    int GetTriggeredEventsLocked(OrbisKernelEvent* ev, int num);
 
     bool AddSmallTimer(EqueueEvent& event);
     bool HasSmallTimer() {
@@ -180,16 +194,32 @@ public:
 
     bool EventExists(u64 id, s16 filter);
 
+    // lbp3 (sgdc3 403d8d4): wakes every waiter so an indefinite wait returns after the queue
+    // is deleted.
+    void MarkDeleted() {
+        {
+            std::scoped_lock lock{m_mutex};
+            m_deleted = true;
+        }
+        m_cond.notify_all();
+    }
+
 private:
     OrbisKernelEqueue m_handle;
     std::string m_name;
+    // Set on delete so an indefinite waiter wakes up.
+    bool m_deleted{false};
     std::mutex m_mutex;
     std::vector<EqueueEvent> m_events;
     std::condition_variable m_cond;
     std::unordered_map<u64, SmallTimer> m_small_timers;
 };
 
-EqueueInternal* GetEqueue(OrbisKernelEqueue eq);
+/// Records a shader or pipeline compile, so GPU event-queue waits get extra slack for a
+/// while (sgdc3 64abeb2).
+void SignalShaderCompile();
+
+std::shared_ptr<EqueueInternal> GetEqueue(OrbisKernelEqueue eq);
 u64 PS4_SYSV_ABI sceKernelGetEventData(const OrbisKernelEvent* ev);
 
 void RegisterEventQueue(Core::Loader::SymbolsResolver* sym);

@@ -29,7 +29,8 @@ fi
 out/pyenv-linux/bin/python -m pip install --disable-pip-version-check pyinstaller pillow PySide6-Essentials
 hidden=()
 for module in argparse base64 bisect collections contextlib ctypes hashlib importlib.util json platform re runpy \
-              secrets shutil signal socket struct subprocess tempfile time urllib.request urllib.error zlib; do
+              secrets shutil signal socket struct subprocess tempfile time urllib.request urllib.error zlib \
+              launcher_options upscaling_choice upscaling_env frame_rate_env local_players_env trophies; do
     hidden+=(--hidden-import "$module")
 done
 out/pyenv-linux/bin/python -m PyInstaller --noconfirm --clean --log-level INFO --windowed --name LBPPC \
@@ -47,6 +48,10 @@ cp -r out/pyi-dist-linux/LBPPC/. "$dest/"
 strip --strip-debug -o "$dest/bin/LBPPC-Game" out/LBPPC-Game
 strip --strip-debug -o "$dest/bin/gpu/libbbgpu.so" out/gpu/libbbgpu.so
 cp out/bb-gpu-capabilities "$dest/bin/"
+# The shipped copies look only inside the package (merge M-R7: build.sh links them with the build PC's out/gpu and
+# /opt/deps/lib as run paths, which the local-path scan below rightly refused).
+patchelf --set-rpath '$ORIGIN/gpu:$ORIGIN/../lib' "$dest/bin/LBPPC-Game"
+patchelf --set-rpath '$ORIGIN/../../lib' "$dest/bin/gpu/libbbgpu.so"
 chmod 755 "$dest/bin/LBPPC-Game" "$dest/bin/gpu/libbbgpu.so" "$dest/bin/bb-gpu-capabilities"
 
 # Libraries: everything the game loads except what every Linux desktop has and must come from the system (the C
@@ -87,9 +92,17 @@ glibc=$(objdump -T out/LBPPC-Game out/gpu/libbbgpu.so "$dest"/lib/*.so* 2>/dev/n
         grep -o 'GLIBC_2\.[0-9]*' | sort -t. -k2 -n -u | tail -1)
 echo "Needs glibc: $glibc"
 
-# The shader list (tools/shader_list.py): recorded pipelines and where their shaders are, no game code.
-if [[ -f out/lbp3-shaders.bin ]]; then
+# The shader list (tools/shader_list.py): recorded pipelines and where their shaders are, no game code. Only one
+# recorded with this game's shader build (the 16 characters after the header; the game refuses another build's).
+# (Recorded on Windows: the shader build is the same on Linux, a fingerprint of the sources.)
+list_build=$( [[ -f out/lbp3-shaders.bin && $(head -c 8 out/lbp3-shaders.bin) == LBPSLST3 ]] &&
+              head -c 36 out/lbp3-shaders.bin | tail -c 16 || true)
+if [[ -n $list_build ]] && grep -qaF "$list_build" out/gpu/libbbgpu.so; then
     cp out/lbp3-shaders.bin "$dest/bin/"
+    echo "Shader list: shader build $list_build"
+elif [[ -f out/lbp3-shaders.bin ]]; then
+    echo "WARNING: no shader list in this package: out/lbp3-shaders.bin (shader build ${list_build:-unknown}) is" \
+         'not for this game build; record it again (tools/shader_list.py, "Rebuild")' >&2
 else
     echo 'No shader list in this package (tools/shader_list.py)' >&2
 fi
@@ -98,10 +111,14 @@ cp tools/shadnet_account.py tools/refresh_account.py "$dest/tools/"
 # The default controls: packaging/input.ini (the working copy, input.ini, is the developer's and is not in git).
 cp packaging/input.ini "$dest/input.ini"
 cp run.py LICENSE LICENSE-GPL-2.0 README.md "$dest/"
+# Test builds: the switches' template (players copy it to ~/.local/share/LBPPC/beta.env; run.py reads it there).
+[[ $version == *-* ]] && cp packaging/beta.env "$dest/beta.env.example"
 cp launcher/assets/logo-128.rgba "$dest/assets/"  # the game window's icon (run.py)
 cp docs/online.md docs/troubleshooting.md "$dest/docs/"
 cp gpu/third_party/httplib/LICENSE "$dest/licenses/cpp-httplib-LICENSE.txt"
 cp launcher/fonts/Fredoka-OFL.txt "$dest/licenses/"
+# The in-game menu's fonts from LittleBigPlanet 3 PC (built into the game: Inter, Fredoka, Patrick Hand, Tabler Icons).
+cp gpu/third_party/fonts/LICENSE-*.txt "$dest/licenses/"
 cp gpu/bbnet/SHADNET-PORT.md "$dest/licenses/online-code-NOTICE.md"
 for package in libsdl3-0 libprotobuf32t64 libzydis4 libfmt9 libxxhash0; do
     [[ -f /usr/share/doc/$package/copyright ]] && cp "/usr/share/doc/$package/copyright" "$dest/licenses/$package-copyright.txt"
@@ -113,12 +130,27 @@ find "$dest" -name __pycache__ -prune -exec rm -r {} +
 printf 'LBPPC_VERSION=%s\nBUILD=Linux AppImage\nSOURCE=%s\n' "$version" \
     "$(git rev-parse --short HEAD 2>/dev/null || echo unknown)$(git diff --quiet HEAD 2>/dev/null || echo ' (changed)')" \
     > "$dest/VERSION"
+# No path of the build PC in what ships (packaging/scan_local_paths.py, from LittleBigPlanet 3 PC): the repository
+# and the home folder, as ASCII/UTF-8 and UTF-16, in our binaries (LBPPC with its frozen modules unpacked) and our
+# text files. The bundled system libraries are third-party builds, not checked. __FILE__ is repo-relative
+# (-fmacro-prefix-map, gpu/CMakeLists.txt).
+mine=(--needle "$PWD/" --needle "$HOME/")
+binaries=("$dest/LBPPC" "$dest/bin/LBPPC-Game" "$dest/bin/gpu/libbbgpu.so" "$dest/bin/bb-gpu-capabilities")
+texts=()
+while IFS= read -r -d '' f; do texts+=("$f"); done < <(
+    find "$dest/run.py" "$dest/scripts" "$dest/tools" "$dest/docs" "$dest"/*.md "$dest"/*.ini "$dest/VERSION" \
+         -type f -print0 2>/dev/null)
+scan() { out/pyenv-linux/bin/python packaging/scan_local_paths.py "$@"; }
+if ! { scan "${mine[@]}" "${binaries[@]}" && scan "${mine[@]}" "${texts[@]}"; } > out/path-scan.txt; then
+    echo "The package holds paths of the build PC (out/path-scan.txt):" >&2
+    head -40 out/path-scan.txt >&2
+    exit 1
+fi
+grep '^Local paths:' out/path-scan.txt
 
 install -m755 packaging/linux/AppRun "$appdir/AppRun"
 cp packaging/linux/lbppc.desktop "$appdir/lbppc.desktop"
-out/pyenv-linux/bin/python -c 'import sys; from PIL import Image
-Image.open(sys.argv[1]).convert("RGBA").resize((256, 256), Image.LANCZOS).save(sys.argv[2])' \
-    launcher/assets/logo.png "$appdir/lbppc.png"
+cp launcher/assets/logo-256.png "$appdir/lbppc.png"  # the stitched globe, 256 px (launcher/lbppc_theme.py)
 ln -s lbppc.png "$appdir/.DirIcon"
 mkdir -p "$appdir/usr/share/applications" "$appdir/usr/share/icons/hicolor/256x256/apps"
 cp packaging/linux/lbppc.desktop "$appdir/usr/share/applications/"

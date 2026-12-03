@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "shader_recompiler/frontend/control_flow_graph.h"
@@ -159,8 +161,36 @@ void CFG::EmitLabels() {
     std::ranges::sort(labels);
 }
 
+// lbp3 F91: LBP3_F91=1 (default off for the A/B): a plain S_AND_B64 that writes EXEC
+// ("s_and_b64 exec, s[0:1], s[4:5]" after a VOPC into SGPRs, with the old mask kept in
+// s[0:1] and put back by "s_mov_b64 exec, s[0:1]") also narrows EXEC, like S_ANDN2_B64.
+// Upstream only opened a scope on SAVEEXEC/ANDN2/CMPX, so the VALU instructions after it
+// ran unmasked: LBP3's power-up wheel ps 79f2fc54712620a3 negates its atan2 angle only
+// where x < 0 this way; unmasked, the angle lost its sign and the wedge texture was drawn
+// twice (the selected slot and its mirror). It opens a scope and also closes the one
+// before it, so instructions between a SAVEEXEC and it keep the old mask. S_WQM_B64 EXEC
+// (a no-op in translation) closes a scope opened this way: in the discard sequence
+// "s_and_b64 exec, exec, s[live]; s_wqm_b64 exec, exec" WQM widens EXEC back to whole
+// quads, so the following code (implicit-LOD samples) must not be put under the narrowed
+// mask; that sequence (in most pixel shaders) therefore gets no scope at all.
+static bool F91AndExec() {
+    static const bool on = [] {
+        const char* env = std::getenv("LBP3_F91");
+        const bool v = !env || std::atoi(env) != 0; // default on (Seth OK), =0 off
+        std::printf("Shaders: F91 s_and_b64 exec opens an exec scope %s (LBP3_F91=0 off)\n",
+                    v ? "on" : "off");
+        return v;
+    }();
+    return on;
+}
+
 void CFG::SplitDivergenceScopes() {
-    const auto is_open_scope = [](const GcnInst& inst) {
+    const bool and_exec = F91AndExec();
+    const auto is_and_exec = [and_exec](const GcnInst& inst) {
+        return and_exec && inst.opcode == Opcode::S_AND_B64 &&
+               inst.dst[0].field == OperandField::ExecLo;
+    };
+    const auto is_open_scope = [&](const GcnInst& inst) {
         // An open scope instruction is an instruction that modifies EXEC
         // but also saves the previous value to restore later. This indicates
         // we are entering a scope.
@@ -169,9 +199,13 @@ void CFG::SplitDivergenceScopes() {
                // with SAVEEXEC to mask the threads that didn't pass the condition
                // of initial branch.
                (inst.opcode == Opcode::S_ANDN2_B64 && inst.dst[0].field == OperandField::ExecLo) ||
-               inst.IsCmpx();
+               is_and_exec(inst) || inst.IsCmpx();
     };
-    const auto is_close_scope = [](const GcnInst& inst) {
+    bool and_scope = false; // lbp3 F91: the open scope was started by an S_AND_B64 EXEC
+    const auto is_wqm_exec = [](const GcnInst& inst) {
+        return inst.opcode == Opcode::S_WQM_B64 && inst.dst[0].field == OperandField::ExecLo;
+    };
+    const auto is_close_scope = [&](const GcnInst& inst) {
         // Closing an EXEC scope can be either a branch instruction
         // (typical case when S_AND_SAVEEXEC_B64 is right before a branch)
         // or by a move instruction to EXEC that restores the backup.
@@ -180,19 +214,22 @@ void CFG::SplitDivergenceScopes() {
                // Those instructions need to be wrapped in the condition as well so allow branch
                // as end scope instruction.
                inst.opcode == Opcode::S_CBRANCH_EXECZ || inst.opcode == Opcode::S_ENDPGM ||
-               (inst.opcode == Opcode::S_ANDN2_B64 && inst.dst[0].field == OperandField::ExecLo);
+               (inst.opcode == Opcode::S_ANDN2_B64 && inst.dst[0].field == OperandField::ExecLo) ||
+               is_and_exec(inst) || (and_scope && is_wqm_exec(inst));
     };
 
     for (auto blk = blocks.begin(); blk != blocks.end(); blk++) {
         auto next_blk = std::next(blk);
         s32 curr_begin = -1;
+        and_scope = false;
         for (size_t index = blk->begin_index; index <= blk->end_index; index++) {
             const auto& inst = inst_list[index];
             const bool is_close = is_close_scope(inst);
             if ((is_close || index == blk->end_index) && curr_begin != -1) {
                 // If there are no instructions inside scope don't do anything.
                 if (index - curr_begin == 1 && is_close) {
-                    curr_begin = -1;
+                    curr_begin = is_open_scope(inst) ? static_cast<s32>(index) : -1;
+                    and_scope = curr_begin != -1 && is_and_exec(inst);
                     continue;
                 }
                 // If all instructions in the scope ignore exec masking, we shouldn't insert a
@@ -271,10 +308,12 @@ void CFG::SplitDivergenceScopes() {
                 }
                 // Reset scope begin.
                 curr_begin = -1;
+                and_scope = false;
             }
             // Mark a potential start of an exec scope.
             if (is_open_scope(inst)) {
                 curr_begin = index;
+                and_scope = is_and_exec(inst);
             }
         }
     }

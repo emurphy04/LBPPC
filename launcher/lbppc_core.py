@@ -13,7 +13,7 @@ import subprocess
 import sys
 import threading
 
-VERSION = '0.1.5'
+VERSION = '0.2.0'
 DISCORD = 'https://discord.gg/YqfBQCU4vc'  # the permanent invite: help, bug reports, finding co-op partners
 # Discord Rich Presence (scripts/discord_presence.py): LBPPC's application on the Discord Developer Portal, whose name
 # Discord shows ("Playing LBPPC") and whose art asset "lbppc" is the picture. Empty: no presence.
@@ -37,18 +37,23 @@ import updater  # noqa: E402
 from i18n import N_, t  # noqa: E402
 import i18n  # noqa: E402
 import input_settings  # noqa: E402
+import launcher_options as LO  # noqa: E402  (the Extras/Controls/Debug switch lists, shared with the Tk launcher)
+import upscaling_choice as UC  # noqa: E402  (0.2.0: the Upscaler cell; scripts/upscaling_env.py)
+launcher_options, upscaling_choice = LO, UC
 
 # What the two launchers import. Modules are here too: both use scripts.game_setup, i18n, input_settings, etc., and
 # neither imports the other's toolkit to get them.
 __all__ = ['VERSION', 'DISCORD', 'DISCORD_APP_ID', 'BLURPLE', 'FROZEN', 'ROOT', 'BIN', 'DATA', 'LINUX', 'APPIMAGE',
            'USER', 'SETTINGS', 'INI', 'INPUT_INI', 'LOG', 'ASSETS', 'RESOLUTIONS', 'DISPLAY_MODES', 'FRAME_GENS',
            'UPSCALERS', 'SHARPENING', 'SHARPENING_ATTENUATION', 'LATENCY', 'OPTIONS', 'LANGUAGES', 'DIAGNOSTICS',
-           'OVERLAY', 'DEFAULTS', 'DLSS_FILES', 'SHADER_PROGRESS', 'read_sfo', 'quick_files', 'check_game',
-           'ini_frame_gen', 'ini_values', 'ini_set', 'load_settings', 'save_settings', 'host_environment',
+           'OVERLAY', 'DEFAULTS', 'DLSS_FILES', 'SHADER_PROGRESS', 'FRAME_RATE_LIST', 'FRAME_RATE_DEFAULT',
+           'FRAME_RATE_CUSTOM', 'FRAME_RATES', 'QUALITIES', 'read_sfo', 'quick_files', 'check_game',
+           'ini_frame_gen', 'ini_values', 'ini_set', 'custom_limit', 'frame_rate_name', 'read_ini_choices',
+           'load_settings', 'save_settings', 'host_environment',
            'shutil_which', 'open_path', 'known_players', 'game_environment', 'end_process', 'report_scrubber',
            'scrub_old_logs', 'make_report', 'zipfile_errors', 't', 'N_', 'i18n', 'input_settings', 'online_accounts',
            'lbppc_signin', 'game_setup', 'game_files', 'save_import', 'save_files', 'log_privacy', 'discord_presence',
-           'updater', 'windows_language', 'linux_language', '_FILES_CHECKED']
+           'updater', 'windows_language', 'linux_language', '_FILES_CHECKED', 'launcher_options', 'upscaling_choice']
 # The player's files (user/, out/, lbppc.ini, input.ini): next to the program, or in LBPPC_DATA_DIR, which the Linux
 # AppImage's AppRun sets to ~/.local/share/LBPPC (its program files are read-only). run.py reads the same variable.
 DATA = Path(os.environ['LBPPC_DATA_DIR']).expanduser() if os.environ.get('LBPPC_DATA_DIR') else ROOT
@@ -79,23 +84,40 @@ RESOLUTIONS = [(N_('1280 x 720 (lighter on the GPU)'), '1280x720'), (N_('1920 x 
 # BB_WINDOW_MODE: borderless covers the desktop; exclusive takes the display mode.
 DISPLAY_MODES = [(N_('Windowed'), 'windowed'), (N_('Borderless fullscreen'), 'borderless'),
                  (N_('Exclusive fullscreen'), 'fullscreen')]
-# lbppc.ini frame_gen: the game steps 30 times a second; frame generation shows 60.
-FRAME_GENS = [(N_('Off (30 FPS)'), 'off'), (N_('FSR 3.1 (any GPU)'), 'fsr3'), ('DLSS (GeForce RTX 40/50)', 'dlss')]
-# BB_FSR1: the finished picture scaled to the window with AMD FSR 1 instead of a plain stretch. It only does something
-# when the resolution is below the window's (full screen at a lower resolution): that is upscaling.
-UPSCALERS = [(N_('Off (plain scaling)'), 'off'), (N_('FSR 1 (any GPU)'), 'fsr1')]
-# BB_RCAS / BB_RCAS_ATTENUATION: FSR 1's sharpening (RCAS), in thousandths of a stop: 0 is the sharpest.
-SHARPENING = [(N_('Off'), 'off'), (N_('Low'), 'low'), (N_('Medium'), 'medium'), (N_('High'), 'high'),
-              (N_('Maximum'), 'max')]
+# lbppc.ini frame_gen: frames generated between the game's (the in-game menu's Frame rate page, its names).
+FRAME_GENS = [(N_('Off'), 'off'), (N_('FSR 3.1 (any GPU)'), 'fsr3'), (N_('DLSS (NVIDIA RTX 40/50)'), 'dlss')]
+# BB_FSR1: the finished picture scaled to the window with AMD FSR 1 instead of a plain stretch (the Upscaler's FSR 1;
+# only does something when the resolution is below the window's). BB_RCAS / BB_RCAS_ATTENUATION: FSR 1's sharpening
+# (RCAS), in thousandths of a stop: 0 is the sharpest; the list beside the Upscaler when FSR 1 is chosen (0.2.0).
+SHARPENING = [(N_('No sharpening'), 'off'), (N_('Low sharpening'), 'low'), (N_('Medium sharpening'), 'medium'),
+              (N_('High sharpening'), 'high'), (N_('Maximum sharpening'), 'max')]
 SHARPENING_ATTENUATION = {'low': 800, 'medium': 250, 'high': 100, 'max': 0}
 # BB_LOW_LATENCY: NVIDIA Reflex (AMD Anti-Lag 2 on AMD), with the 30 FPS limit kept before each game frame.
 LATENCY = [(N_('On (NVIDIA Reflex / AMD Anti-Lag 2)'), 'on'), (N_('On + Boost (NVIDIA)'), 'boost'), (N_('Off'), 'off')]
-OPTIONS = [('resolution', N_('Resolution'), RESOLUTIONS, N_('Wider than 16:9 shows more of the level.')),
-           ('display', N_('Display'), DISPLAY_MODES, N_('Borderless suits most screens; a full-size window is shrunk.')),
-           ('frame_gen', N_('Frame generation'), FRAME_GENS, N_('The game runs 30 steps a second; this shows 60.')),
+# lbppc.ini frame_rate_limit (LittleBigPlanet 3 PC's 60 fps, merge step S3): the game draws the in-between frames
+# itself (the menu's names). 60 by default since 0.2.0, online too (LBPPC_60FPS_ONLINE=0: online at 30;
+# scripts/frame_rate_env.py). merge M-R11 (Ethan): a list of its own; frame generation adds its frames between the
+# drawn ones (LBPPC_60FPS_WITH_FG=0: their never-both rule).
+FRAME_RATE_LIST = [(N_('30 (original)'), '30'), (N_('60'), '60'), (N_('120'), '120'),
+                   (N_('Match display'), '0')]
+FRAME_RATES = {'rate60': '60', 'rate120': '120', 'rate0': '0'}  # launcher.json frame_gen values before M-R11
+# A limit the in-game menu set that is not in the list (unlimited, a custom number): shown as itself, kept on save.
+FRAME_RATE_CUSTOM = 'custom'
+# frame_rate_limit when lbppc.ini has no line (scripts/frame_rate_env.py DEFAULT_LIMIT, BbSettings::FrameRateDefault).
+FRAME_RATE_DEFAULT = '60'
+# 0.2.0 (M-R13): the Upscaler cell. Off, FSR 1, FSR 3.1, FSR 4, DLSS, with Quality (or FSR 1's Sharpening) beside it
+# when it means something (launcher/upscaling_choice.py; lbppc.ini upscaling / upscaling_quality).
+UPSCALERS = UC.CHOICES
+QUALITIES = UC.QUALITIES
+OPTIONS = [('resolution', N_('Resolution'), RESOLUTIONS,
+            N_('Lower runs faster; wider than 16:9 shows more.')),
+           ('display', N_('Display mode'), DISPLAY_MODES,
+            N_('Borderless suits most screens; a full-size window is shrunk.')),
+           ('frame_rate', N_('Frame rate'), FRAME_RATE_LIST, N_('Above 30 the game draws extra frames itself.')),
+           ('frame_gen', N_('Frame generation'), FRAME_GENS, N_('Adds generated frames between the game\'s.')),
            ('latency', N_('Low latency'), LATENCY, N_('Less delay between your input and the screen.')),
-           ('upscaling', N_('Upscaling'), UPSCALERS, N_('Sharper when the resolution is below your screen\'s.')),
-           ('sharpening', N_('Sharpening'), SHARPENING, N_('How much FSR 1 sharpens the scaled picture.')),
+           ('upscaling', N_('Upscaler'), UC.CHOICES,
+            N_('Sharper when the resolution is below your screen\'s.')),
            ('language', N_('Language'), None, N_('The game and this launcher. Automatic follows Windows.'))]
 # The game's language: the PS4 system language LittleBigPlanet 3 reads (BB_LANGUAGE, runtime_services.c), numbered as
 # the game's own E_LANG list and the PS4's. The US edition allows only English and French by itself; LBPPC lifts that
@@ -151,24 +173,24 @@ DIAGNOSTICS = [('frame_stats', 'BB_FRAME_STATS', N_('Frame log'), N_('Frame rate
                 N_('What the game waited for in each slow frame, and the CPU each thread used.'), False),
                ('positions', 'LBPPC_POS_LOG', N_('Player positions'),
                 N_('Each player\'s position and buttons at every step. Large logs: for chasing a bug.'), False),
-               ('no_readback', 'LBPPC_WRITE_FAULT_NO_READBACK', N_('Skip GPU readbacks'),
+               ('no_readback', 'LBPPC_WRITE_FAULT_NO_READBACK', N_('Skip slow GPU reads'),
                 N_('Faster in busy levels. Turn it off if something flickers or looks wrong.'), True),
                ('toggles', 'LBPPC_TOGGLES', N_('Optimization switches'),
                 N_('Turns optimizations off while the game runs, from user/toggles.txt. For chasing a bug.'), False),
                ('friends_log', 'LBPPC_FRIENDS_LOG', N_('Friends menu log'),
                 N_('What the game\'s Friends menu holds, every 5 seconds while online.'), False),
                ('async_shaders', 'BB_ASYNC_PIPELINES', N_('Background shader builds'),
-                N_('A shader the game hasn\'t used before is built without pausing the game. Off: no pop-in, but '
-                   'the game can freeze for a moment the first time.'), True)]
-# The Debug page's Performance overlay: lbppc.ini switches, which the in-game menu (Insert) also changes.
-OVERLAY = [('show_fps', N_('Frame rate'), False), ('show_frame_times', N_('Frame times'), False),
-           ('show_latency', N_('Render latency'), False), ('show_vram', N_('Video memory'), False),
-           ('show_gpu', N_('GPU usage'), False), ('show_cpu', N_('CPU usage'), False), ('show_ram', N_('RAM usage'), False),
-           ('show_fps_graph', N_('Frame time graph'), False), ('graph_game_frames', N_('Graph the game\'s own frames'), True),
-           ('counter_colors', N_('Colour-coded values'), True)]
-DEFAULTS = {'game': '', 'update': '', 'language': 'auto', 'logs_scrubbed': False, 'resolution': '1920x1080', 'display': 'borderless', 'frame_gen': 'dlss', 'latency': 'on',
-            'upscaling': 'off', 'sharpening': 'medium', 'beta_notice_seen': False,
-            'online': False, 'online_name': '', 'password': '', 'lbppc_signin': None, 'discord_presence': True, 'save_file': save_files.MAIN, 'discord_app_id': '',
+                N_('Builds new shaders without pausing. Off: no pop-in, but short freezes.'), True)]
+# The stats counter's lbppc.ini switches (0.2.0: the Extras page; Insert > Stats changes them live). Names as the
+# in-game menu's (launcher_options.py).
+OVERLAY = LO.COUNTER_MAIN + LO.COUNTER_MORE
+DEFAULTS = {'game': '', 'update': '', 'language': 'auto', 'logs_scrubbed': False, 'resolution': '1920x1080',
+            'display': 'borderless', 'frame_gen': 'off', 'frame_rate': FRAME_RATE_DEFAULT, 'latency': 'on',
+            'upscaling': 'off', 'upscaling_quality': UC.DEFAULT_QUALITY, 'sharpening': 'medium',
+            'frame_rate_default': '', 'frame_gen_default': '', 'mouse_create_default': '',
+            'trophy_step_seen': False, 'beta_notice_seen': False,
+            'online': False, 'online_name': '', 'password': '', 'lbppc_signin': None, 'discord_presence': True,
+            'save_file': save_files.MAIN, 'discord_app_id': '',
             'diagnostics': {key: on for key, _env, _title, _hint, on in DIAGNOSTICS},
             # Not shown: the LBPPC server unless launcher.json names another (a test server on this PC).
             'server': online_accounts.OFFICIAL_SERVER}
@@ -233,6 +255,17 @@ def ini_frame_gen():
     return value if value in {v for _name, v in FRAME_GENS} else None
 
 
+def custom_limit(limit):
+    """lbppc.ini frame_rate_limit the launcher's list lacks (the in-game menu's unlimited or own number), else ''."""
+    listed = {value for _name, value in FRAME_RATE_LIST}
+    return limit if limit and limit not in listed and re.fullmatch(r'-?\d+', limit) else ''
+
+
+def frame_rate_name(limit):
+    """The list's name for such a limit."""
+    return t('Unlimited (set in the game)') if limit.startswith('-') else t('{limit} (set in the game)', limit=limit)
+
+
 def ini_values():
     """lbppc.ini as key -> value (empty when it does not exist yet)."""
     try:
@@ -272,7 +305,9 @@ def _dpapi(data, protect):
         ctypes.windll.kernel32.LocalFree(result.data)
 
 
-def load_settings():
+def load_settings(sync=True):
+    """launcher.json with lbppc.ini's frame_gen, frame_rate_limit and upscaling. sync=False (Make a report): the
+    launcher's record of the file (_INI_SYNCED) is left as it is."""
     try:
         values = json.loads(SETTINGS.read_text(encoding='utf-8'))
         values.setdefault('password', values.get('shadnet_password', ''))  # 0.0.1 betas' name for it
@@ -290,8 +325,125 @@ def load_settings():
     except (OSError, ValueError, AttributeError, TypeError):
         settings = dict(DEFAULTS)
         settings['diagnostics'] = dict(DEFAULTS['diagnostics'])
-    settings['frame_gen'] = ini_frame_gen() or settings['frame_gen']
+    # merge M-R11: frame generation and the frame rate are two lists, both from lbppc.ini (the in-game menu changes
+    # them there too). Before, the frame rates were frame_gen values ('rate60'...): those mean frame generation off.
+    if settings['frame_gen'] in FRAME_RATES or settings['frame_gen'] == 'rate_custom':
+        settings['frame_gen'] = 'off'
+    if settings.get('frame_rate_default') != FRAME_RATE_DEFAULT:
+        forget_written_frame_rate()
+        settings['frame_rate_default'] = FRAME_RATE_DEFAULT
+    if settings.get('frame_gen_default') != DEFAULTS['frame_gen']:
+        forget_written_frame_gen(settings)
+        settings['frame_gen_default'] = DEFAULTS['frame_gen']
+    if settings.get('mouse_create_default') != 'on':
+        forget_written_mouse_off()
+        settings['mouse_create_default'] = 'on'
+        # Stored at once: the Controls page writes a later "off" straight into lbppc.ini without saving launcher.json,
+        # and a second run of this would drop that choice.
+        store_marker('mouse_create_default', 'on')
+    # An FSR 1 choice from before 0.2.0 was kept only in launcher.json: into lbppc.ini (once), so the default for this PC
+    # (0.2.0-beta2, upscaling_env.default_choice: no line) never replaces it.
+    if settings.get('upscaling') == 'fsr1' and UC.UE.KEY not in ini_values():
+        try:
+            ini_set(UC.UE.KEY, 'fsr1')
+        except OSError:
+            pass
+    read_ini_choices(settings, sync)
     return settings
+
+
+# lbppc.ini's frame_gen and frame_rate_limit as the launcher last read or wrote them (design C1: the in-game menu changes
+# the same two lines; the launcher writes one only when its own list changed since, so closing the game never puts the
+# launcher's older value back). None: the file had no such line.
+_INI_SYNCED = {}
+
+
+def read_ini_choices(settings, sync=True):
+    """frame_gen and frame_rate from lbppc.ini into `settings` (the file wins over launcher.json), and remembered as
+    what the file says (_INI_SYNCED). At start and after the game closes."""
+    ini = ini_values()
+    settings['frame_gen'] = ini_frame_gen() or settings.get('frame_gen', DEFAULTS['frame_gen'])
+    limit = ini.get('frame_rate_limit') or FRAME_RATE_DEFAULT
+    settings['frame_rate'] = FRAME_RATE_CUSTOM if custom_limit(limit) else \
+        limit if limit in {value for _name, value in FRAME_RATE_LIST} else FRAME_RATE_DEFAULT
+    # 0.2.0: the Upscaler and its quality (the in-game menu changes them too); no line: the default for this PC, as
+    # run.py starts the game with it (0.2.0-beta2).
+    UC.from_ini(ini, settings, default=None if UC.UE.KEY in ini else UC.UE.default_choice(DATA, BIN))
+    if sync:
+        _INI_SYNCED.clear()
+        _INI_SYNCED.update(frame_gen=ini.get('frame_gen'), frame_rate_limit=ini.get('frame_rate_limit'))
+    return settings
+
+
+def forget_written_frame_rate():
+    """Once per launcher.json (0.2.0, 60 by default): 0.1.7-beta1 and 0.2.0-beta1's launcher wrote frame_rate_limit=30
+    into lbppc.ini on every save, chosen or not, so a 30 there is the old default and is dropped (no line = 60). The
+    in-game menu writes the line only when the player changes it; after this, an explicit 30 stays 30."""
+    try:
+        lines = INI.read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return False
+    if ini_values().get('frame_rate_limit') != '30':
+        return False
+    INI.write_text('\n'.join(line for line in lines if line.split('=', 1)[0].strip() != 'frame_rate_limit') + '\n',
+                   encoding='utf-8')
+    return True
+
+
+def forget_written_frame_gen(settings):
+    """Once per launcher.json (0.2.0-beta2, frame generation Off by default; marker frame_gen_default): every launcher
+    from 0.0.1 to 0.2.0-beta1 had DLSS frame generation as its default, kept it in launcher.json and wrote
+    frame_gen=dlss into lbppc.ini at its first save, chosen or not, so a DLSS in either is the old default and becomes
+    Off: dropped from lbppc.ini (no line = Off). A player who chose DLSS gets Off once and picks it again."""
+    changed = settings.get('frame_gen') == 'dlss'
+    if changed:
+        settings['frame_gen'] = DEFAULTS['frame_gen']
+    try:
+        lines = INI.read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return changed
+    if ini_values().get('frame_gen') != 'dlss':
+        return changed
+    INI.write_text('\n'.join(line for line in lines if line.split('=', 1)[0].strip() != 'frame_gen') + '\n',
+                   encoding='utf-8')
+    return True
+
+
+def forget_written_mouse_off():
+    """Once per launcher.json (0.2.0-beta2, the Create mode mouse on for everyone; marker mouse_create_default): up to
+    0.2.0-beta1 the mouse was off by default and the game's Save wrote mouse_create=0 into lbppc.ini every time it
+    saved, chosen or not, so a 0 there is the old default and is dropped (no line = on). A player who turned it off
+    gets it on once and turns it off again; after this, off stays off."""
+    try:
+        lines = INI.read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return False
+    if not any(line.split('=', 1)[0].strip() == 'mouse_create' for line in lines if '=' in line) or \
+            ini_values().get('mouse_create') == '1':
+        return False
+    INI.write_text('\n'.join(line for line in lines if line.split('=', 1)[0].strip() != 'mouse_create') + '\n',
+                   encoding='utf-8')
+    return True
+
+
+def store_marker(key, value):
+    """One key set in launcher.json as it is on disk, the rest untouched (a migration's marker, kept even when the
+    launcher closes without saving)."""
+    with _SETTINGS_LOCK:
+        try:
+            stored = json.loads(SETTINGS.read_text(encoding='utf-8'))
+            if not isinstance(stored, dict):
+                return
+        except OSError:
+            stored = {}
+        except ValueError:
+            return  # an unreadable file is left for save_settings to replace
+        stored[key] = value
+        try:
+            USER.mkdir(parents=True, exist_ok=True)
+            SETTINGS.write_text(json.dumps(stored, indent=2), encoding='utf-8')
+        except OSError:
+            pass
 
 
 _SETTINGS_LOCK = threading.Lock()  # the sign-in is saved from the friends list's thread too
@@ -324,11 +476,25 @@ def _save_settings(values):
             os.chmod(SETTINGS, 0o600)
         except OSError:
             pass
-    # lbppc.ini: frame_gen set, its other lines kept.
+    # lbppc.ini: frame_gen and frame_rate_limit, each only when the launcher's list changed since the launcher last read
+    # or wrote the file (_INI_SYNCED): the in-game menu changes the same lines, and its later change must stay (design
+    # C1). frame_rate_limit (merge M-R11: its own list): a limit the list lacks ('custom') is the file's and kept; the
+    # default (60) is not written into a file without the line (no line means the default).
     lines = INI.read_text(encoding='utf-8').splitlines() if INI.is_file() else []
-    lines = [line for line in lines if not line.startswith('frame_gen=')]
-    lines.append(f"frame_gen={values['frame_gen']}")
-    INI.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    current = {line.split('=', 1)[0].strip(): line.split('=', 1)[1].strip() for line in lines if '=' in line}
+    wanted = {'frame_gen': values['frame_gen']}
+    rate = values.get('frame_rate', FRAME_RATE_DEFAULT)
+    if rate != FRAME_RATE_CUSTOM and not (rate == FRAME_RATE_DEFAULT and current.get('frame_rate_limit') is None):
+        wanted['frame_rate_limit'] = rate
+    changed = False
+    for key, value in wanted.items():
+        if current.get(key) is not None and (value == _INI_SYNCED.get(key, value) or current.get(key) == value):
+            continue  # the launcher's list is as the file was: the file's line (maybe the game's newer one) stays
+        lines = [line for line in lines if line.split('=', 1)[0].strip() != key] + [f'{key}={value}']
+        _INI_SYNCED[key] = value
+        changed = True
+    if changed:
+        INI.write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
 
 def host_environment():
@@ -488,7 +654,7 @@ def make_report(friends=None):
     path = reports / time.strftime('LBPPC-report-%Y%m%d-%H%M%S.zip')
     # The same replacements as the logs get while the game runs (scripts/log_privacy.py), one scrubber for the
     # whole report so a label means the same thing in every file. Logs from before 0.1.1 were written unscrubbed.
-    settings = load_settings()
+    settings = load_settings(sync=False)
     scrub = report_scrubber(settings, friends)
 
     logs = sorted((DATA / 'out' / 'logs').glob('run-*.log'))[-3:]

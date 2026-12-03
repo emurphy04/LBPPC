@@ -15,8 +15,10 @@
 #include "sdl_window.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_low_latency.h"
+#include "video_core/renderer_vulkan/vk_present_timing.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
+#include "video_core/buffer_cache/lbppc_drawpos.h"
 #ifdef _WIN32
 #include <cstring>
 #include <windows.h>
@@ -274,6 +276,12 @@ void Swapchain::Create(u32 width_, u32 height_) {
 
     SetupImages();
     RefreshSemaphores();
+    // lbppc: the semaphores are per image of this swapchain. Frame generation switched off takes it from 4 images
+    // to 3: a frame_index of 3 kept from the old one read past image_acquired (the old swapchain's destroyed
+    // semaphore, still in the vector's storage), and the NVIDIA driver crashed in vkQueuePresentKHR on it
+    // (#43 test LBPPC_FG_CYCLE).
+    frame_index = 0;
+    image_index = 0;
 }
 
 // lbppc: AMD's Windows 10 driver refused the swapchain in every report from it (RX 6600 XT to RX
@@ -404,9 +412,13 @@ bool Swapchain::AcquireNextImage() {
         return AcquireHostImage();
     }
     vk::Device device = instance.GetDevice();
-    vk::Result result =
-        device.acquireNextImageKHR(swapchain, std::numeric_limits<u64>::max(),
-                                   image_acquired[frame_index], VK_NULL_HANDLE, &image_index);
+    vk::Result result;
+    {
+        // lbppc (merge M-R10): as in Present, the swapchain is externally synchronized here.
+        std::scoped_lock reflex_lock{LowLatency::SwapchainMutex()};
+        result = device.acquireNextImageKHR(swapchain, std::numeric_limits<u64>::max(),
+                                            image_acquired[frame_index], VK_NULL_HANDLE, &image_index);
+    }
 
     switch (result) {
     case vk::Result::eSuccess:
@@ -431,6 +443,11 @@ bool Swapchain::Present(vk::Queue queue, u64 present_id) {
     if (host_present) {
         return PresentHost(queue ? queue : instance.GetPresentQueue());
     }
+    // lbppc (#71): LBPPC_PRESENT_WAIT: every image gets an id, and its display time is logged.
+    const bool timing = instance.IsPresentWaitEnabled();
+    if (timing) {
+        present_id = PresentTiming::NextId(present_id);
+    }
     const vk::PresentIdKHR present_ids = {
         .swapchainCount = 1,
         .pPresentIds = &present_id,
@@ -444,7 +461,18 @@ bool Swapchain::Present(vk::Queue queue, u64 present_id) {
         .pImageIndices = &image_index,
     };
 
-    auto result = (queue ? queue : instance.GetPresentQueue()).presentKHR(present_info);
+    vk::Result result;
+    {
+        // lbppc (merge M-R10): Reflex markers and the sleep use this swapchain from other threads.
+        std::scoped_lock reflex_lock{LowLatency::SwapchainMutex()};
+        result = (queue ? queue : instance.GetPresentQueue()).presentKHR(present_info);
+    }
+    if (LbppcDrawPos::Enabled()) {
+        LbppcDrawPos::Presented();
+    }
+    if (timing && (result == vk::Result::eSuccess || result == vk::Result::eSuboptimalKHR)) {
+        PresentTiming::Queued(instance.GetDevice(), swapchain, present_id);
+    }
     if (result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR) {
         needs_recreation = true;
     } else {
@@ -613,6 +641,9 @@ void Swapchain::Destroy() {
 
     if (swapchain) {
         LowLatency::OnSwapchain({});
+        if (instance.IsPresentWaitEnabled()) {
+            PresentTiming::Forget(swapchain);
+        }
         device.destroySwapchainKHR(swapchain);
     }
 

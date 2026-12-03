@@ -16,7 +16,7 @@ artifact hashes — are in [linux-testing.md](linux-testing.md).
 | Runtime | Guest fibers (`libSceFiber`) implemented on Linux with POSIX `ucontext`, replacing the Windows-only path that called `exit(21)`. Windows is unchanged. |
 | Game files | Read-only game paths resolve ignoring case when the exact spelling is missing, because the PS4 mounts are case-insensitive and Linux is not. Saves and writable paths keep exact names. |
 | File tracing | `LBPPC_FILE_TRACE=1` logs every open, stat and access with the PS4 path and the host file and folder; `reads` adds every read and pread. |
-| Linux launcher | New PySide6/Qt launcher (`launcher/lbppc_qt.py`), native Wayland with an X11 fallback, with the same settings, game check and options as the Windows launcher. |
+| Linux launcher | New PySide6/Qt launcher (`launcher/lbppc_qt.py`), native Wayland with an X11 fallback, with the same settings, game check and options as the Windows launcher (0.2.0: Frame rate, the Upscaler with Quality/Sharpening, Extras, controllers and Discord modes). |
 | Why a new launcher | The Tk launcher is an X11 application: on Wayland it needs XWayland, its Windows-only window attributes and screen sizing fail on X11, and its fullscreen modes can change the desktop resolution. |
 | Shared launcher code | `launcher/lbppc_core.py` holds the settings, game check, game environment, process stopping and report code used by both launchers. It imports neither Tk nor Qt. |
 | Linux packaging | The AppImage freezes the Qt launcher, bundles PySide6-Essentials, exports a `wayland;xcb` platform fallback and no longer collects the dynamic loader as a library. |

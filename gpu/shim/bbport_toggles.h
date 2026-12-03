@@ -92,6 +92,12 @@ enum : std::uint64_t {
     // LBP friends (the Pod's friends list is empty). For co-op A/B tests. In user/toggles.txt: 9223372036854775808.
     NpDataFriends = 1ull << 63,
     // Bits 20-29 are used as raw debug toggles by the camera/object motion and the upscaler.
+
+    // lbp3 (LittleBigPlanet 3 PC, merge step G1): their toggles whose bits clash with ours above. Our values stay
+    // (players' toggles.txt files hold them); theirs get the one free bit, or none (0: cannot be switched off).
+    PipelinedCompute = 1ull << 31, ///< lbp3 F35 (theirs: bit 58): async-compute packets without a draw-pipe drain
+    FillClear = 0,   ///< lbp3 F36 (theirs: bit 59): a matched compute surface fill refreshes its images by a clear
+    SmallJitter = 0, ///< lbp3 F64 (theirs: bit 56): small scene draws get the jitter
 };
 inline bool Disabled(std::uint64_t bit) {
     return (__atomic_load_n(&runtime_disabled_optimizations, __ATOMIC_RELAXED) & bit) != 0;
@@ -115,6 +121,21 @@ inline std::atomic<std::uint64_t> t_resident{0}, t_protect{0}, t_image_create{0}
     t_read_faults{0}, read_faults{0}, t_write_faults{0};
 /// Faults of guest threads on GPU-written memory: each waits for the GPU thread to read it back.
 inline std::atomic<std::uint64_t> fault_readbacks{0}, t_fault_readbacks{0};
+/// lbp3 (merge step G1): their counters (LittleBigPlanet 3 PC lbp3_toggles.h).
+inline std::atomic<unsigned long> gpu_thread_id{0}; ///< Windows thread id of the GPU command thread
+inline std::atomic<std::uint64_t> t_staging{0}, t_host_wait{0}, t_copy{0}, copy_bytes{0}, t_copy_cpu{0},
+    copy_sys_us{0}, copy_minflt{0}, t_gc{0}, t_readback_wait{0};
+/// lbp3 F43 (Step 0): the end-of-submit path, per guest sceGnmSubmitDone (steady ns).
+/// submit_done_at: the latest SubmitDone; retire_*: SubmitDone -> GPU idle signalled, split into
+/// the rest of the decode, OnSubmit's draw-pipe drain, OnSubmit's ticks/GC, Flush, and the
+/// submission-end drain + deferred signals. guest_idle_*: the guest blocked in WaitGpuIdle.
+inline std::atomic<std::uint64_t> submit_done_at{0};
+inline std::atomic<std::uint64_t> retire_count{0}, retire_ns{0}, retire_max_ns{0}, retire_decode_ns{0},
+    retire_drain_ns{0}, retire_ticks_ns{0}, retire_flush_ns{0}, retire_end_ns{0};
+inline std::atomic<std::uint64_t> guest_idle_waits{0}, guest_idle_wait_ns{0}, guest_idle_wait_max_ns{0};
+/// Option B estimate: when the recording thread last ran a guest-visible label (EOP/EOS/WriteData/
+/// RELEASE_MEM), and the summed time from it to the GPU idle signal (label_tail_*).
+inline std::atomic<std::uint64_t> last_label_ns{0}, label_tail_ns{0}, label_tails{0};
 /// Diagnostics are collected only with BB_FRAME_STATS=1.
 inline const bool enabled = [] {
     const char* env = std::getenv("BB_FRAME_STATS");
@@ -209,4 +230,23 @@ inline std::atomic<std::uint64_t> gpu_signal_faults{0};
 /// Protection changes: calls and pages, those removing write access (TLB shootdowns) apart.
 inline std::atomic<std::uint64_t> protect_calls{0}, protect_pages{0}, protect_revoke_calls{0},
     protect_revoke_pages{0};
+inline std::uint64_t SteadyNs() {
+    return std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                             std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+inline void NoteLabel() {
+    if (enabled) {
+        last_label_ns.store(SteadyNs(), std::memory_order_relaxed);
+    }
+}
+inline void AtomicMax(std::atomic<std::uint64_t>& slot, std::uint64_t value) {
+    std::uint64_t seen = slot.load(std::memory_order_relaxed);
+    while (value > seen && !slot.compare_exchange_weak(seen, value, std::memory_order_relaxed)) {
+    }
+}
 } // namespace BbStats
+
+// lbp3 (merge step G1): the vendored gpu/shadps4 from LittleBigPlanet 3 PC spells these Lbp3Toggle and
+// Lbp3Stats (lbp3_toggles.h); LBPPC keeps its names and their code reads ours.
+namespace Lbp3Toggle = BbToggle;
+namespace Lbp3Stats = BbStats;

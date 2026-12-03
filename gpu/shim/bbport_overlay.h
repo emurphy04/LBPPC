@@ -6,6 +6,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 #include "common/types.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 
@@ -39,6 +40,33 @@ void NoteGameFrame();
 
 /// The menu is open or a text entry is shown: the game's input is held neutral.
 bool CapturesInput();
+
+/// lbp3 (merge M-R6; the menu file, window.cpp): 1 opens the menu, 0 closes it, -1 toggles.
+void SetMenuOpen(int open);
+/// lbp3 (merge M-R6): selects a page on the next menu frame. M-R13: the seven pages ("frame_rate", "display",
+/// "controls", "counter", "game", "capture", "about", a title or a number 0..6); the old pages' names ("picture",
+/// "camera", "players", "trophies", "recording") open the page that now holds their rows. False: no such page.
+bool ShowTab(const std::string& name);
+
+/// lbp3 (merge M-R7): window thread, once per poll: the menu's button mapping wrote input.ini, reload it (as F8).
+bool TakeInputReload();
+/// lbp3 (merge M-R7; their ShowTrophy, lbp3gpu_trophy_notice): a trophy unlock notice in the corner for a few
+/// seconds, queued after one still shown. icon: a PNG path or empty; grade 1 platinum .. 4 bronze, 0 unknown.
+void ShowTrophy(const std::string& icon, const std::string& name, int grade);
+/// lbppc: the same corner notice with a heading and a line of its own (local co-op: how to join). Any thread.
+void ShowNotice(const std::string& title, const std::string& text);
+
+/// lbp3 (merge M-R8; their BeginChoice / PollChoice, lbp3gpu_choice_*): any thread: shows a list to choose from
+/// (the save list), each entry with a PNG picture (path, or empty). False while another list is open.
+bool BeginChoice(const std::string& title, std::vector<std::string> items, std::vector<std::string> pictures,
+                 int initial);
+/// -1 while the list is open, -2 cancelled (Circle / Esc), else the chosen index (once; then -2 until the next list).
+int PollChoice();
+/// A list is being shown (the game's input is held neutral while it is).
+bool ChoiceActive();
+
+/// lbp3 (merge M-R8; their bug report toast): window thread, F12 / the About page's button: a report was asked for.
+void RequestBugReport(const char* trigger);
 
 /// Window thread: the game's text dialog (sceImeDialog). Shown as a box on screen until
 /// `active` is false; typing goes to the window (sdl_window), the box only displays it.

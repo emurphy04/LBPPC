@@ -16,6 +16,7 @@
 #include "video_core/renderer_vulkan/host_passes/pp_pass.h"
 #include "video_core/renderer_vulkan/vk_frame_generation.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_record.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
@@ -55,6 +56,14 @@ struct Frame {
     bool detached_output{};
     u64 latency_id{}; ///< bbport: the submitted game frame shown (LowLatency), 0 for others
     bool pillarbox{}; ///< lbppc: a wide frame without a 3D scene (a movie, a loading screen), shown 16:9
+    /// lbppc (#71): when the game's flip for this frame came (EOP flips), for LBPPC_PRESENT_PACE.
+    std::chrono::steady_clock::time_point flip_time{};
+    /// lbp3 (merge S2, LittleBigPlanet 3 PC): their 60 fps file's present kind ('E', 'R', 'S', 0 = the game's own) and
+    /// F94 timed-flip times (QPC ms: target, queued, the flip before it done, flipped, GPU finished).
+    u8 lbp3_kind{};
+    double lbp3_target_ms{0.0}, lbp3_queued_ms{0.0}, lbp3_start_ms{0.0}, lbp3_flip_ms{0.0}, lbp3_ready_ms{0.0};
+    /// lbp3 F75 (merge M-R8): this present's index in their effect capture (lbp3_drawdiff.h), -1 when not capturing.
+    int drawdiff_index{-1};
 };
 
 enum SchedulerType {
@@ -116,6 +125,8 @@ public:
     Frame* PrepareBlankFrame(bool present_thread);
 
     void Present(Frame* frame, bool is_reusing_frame = false, bool is_game_frame = true);
+    /// lbp3 (merge S2): waits until the GPU has finished a frame (their F94 timed flips).
+    void WaitRendered(vk::Semaphore ready, u64 tick);
     Frame* PrepareLastFrame();
 
 private:
@@ -157,6 +168,9 @@ private:
     Scheduler flip_scheduler;
     Swapchain swapchain;
     Runtime runtime;
+    /// lbp3 (merge M-R7): video recording (lbp3_record.h), fed from PrepareFrame: the game's own frames.
+    RecordPass record_pass{instance, draw_scheduler};
+    double record_last_prepare = 0.0;
     std::unique_ptr<Rasterizer> rasterizer;
     VideoCore::TextureCache& texture_cache;
     vk::UniqueCommandPool command_pool;
@@ -181,6 +195,8 @@ private:
     // Present thread: the share of the frame interval spent presenting, the pause after
     // presenting fell behind, and whether the swapchain was made for frame generation.
     double present_busy{};
+    /// Since when presenting has been behind without a break (zero: it is not).
+    std::chrono::steady_clock::time_point present_behind_since{};
     int frame_gen_hold_seconds{5};
     std::chrono::steady_clock::time_point frame_gen_hold_until{};
     bool swapchain_frame_gen{};

@@ -11,18 +11,20 @@
 #include <functional>
 #include <memory>
 #include <span>
+#include <source_location>
 #include <utility>
 #include <vector>
 #include <mutex>
 #include <thread>
 #include <queue>
 
-#include "bbport_toggles.h"
+#include "lbp3_toggles.h"
 #include "common/assert.h"
 #include "common/interval_set.h"
 #include "common/unique_function.h"
 #include "video_core/amdgpu/regs_color.h"
 #include "video_core/amdgpu/regs_primitive.h"
+#include "video_core/renderer_vulkan/vk_record_check.h"
 #include "video_core/renderer_vulkan/vk_resource_pool.h"
 #include "video_core/renderer_vulkan/vk_semaphore.h"
 
@@ -72,6 +74,12 @@ struct SubmitInfo {
     vk::Fence fence;
     u32 num_wait_semas;
     u32 num_signal_semas;
+    /// lbp3 (as bbport 0.5): queue operations that go out right before the submission, in
+    /// queue order (sparse binds). They run once the recording thread is idle: a
+    /// vkQueueBindSparse while that thread still records commands using the same buffer
+    /// breaks the buffer's host synchronization (NVIDIA: access violation in
+    /// vkCmdBindVertexBuffers on the recording thread).
+    std::vector<std::function<void()>> before_submit;
 
     void AddWait(vk::Semaphore semaphore, u64 tick = 1) {
         wait_semas[num_wait_semas] = semaphore;
@@ -178,7 +186,7 @@ struct DynamicState {
     /// flags that committing clears).
     void Commit(const Instance& instance, const vk::CommandBuffer& cmdbuf);
 
-    /// bbport: passes each dirty state change to `emit` as a small command closure holding only
+    /// lbp3: passes each dirty state change to `emit` as a small command closure holding only
     /// its own values (recording a copy of the whole state per draw was a hot spot), and clears
     /// the flags it emitted. Flags whose test is disabled stay dirty, as in Commit.
     template <typename Emit>
@@ -345,7 +353,7 @@ struct DynamicState {
         }
     }
 
-    /// bbport: true when Commit() would record anything. Flags that Commit() defers (their
+    /// lbp3: true when Commit() would record anything. Flags that Commit() defers (their
     /// test is disabled) do not count.
     [[nodiscard]] bool AnyDirty() const noexcept {
         auto pending = dirty_state;
@@ -370,7 +378,7 @@ struct DynamicState {
 
     /// Invalidates all dynamic state to be flushed into the next command buffer.
     void Invalidate() {
-        // bbport: named flags only; padding bits set by a memset made AnyDirty() always true.
+        // lbp3: named flags only; padding bits set by a memset made AnyDirty() always true.
         dirty_state.viewports = true;
         dirty_state.scissors = true;
         dirty_state.depth_test_enabled = true;
@@ -576,7 +584,7 @@ struct DynamicState {
 
 using SubmitFunc = Common::UniqueFunction<void, SubmitInfo&>;
 
-/// bbport: a block of deferred Vulkan commands. Commands are closures placed in
+/// lbp3: a block of deferred Vulkan commands. Commands are closures placed in
 /// fixed storage (no allocation per command) and run in order on the recording thread.
 class RecordChunk {
 public:
@@ -638,7 +646,7 @@ private:
     /// it back from that core. Requesting ownership a few lines ahead overlaps those
     /// transfers instead of stalling on each (RecordPrefetch).
     void PrefetchAhead() const {
-        if (!BbToggle::Disabled(BbToggle::RecordPrefetch)) {
+        if (!Lbp3Toggle::Disabled(Lbp3Toggle::RecordPrefetch)) {
             __builtin_prefetch(storage + used + 384, 1, 3);
             __builtin_prefetch(storage + used + 448, 1, 3);
         }
@@ -670,10 +678,21 @@ public:
     /// `threaded_recording`: Vulkan commands passed to Record() are recorded by a worker thread.
     explicit Scheduler(const Instance& instance, bool threaded_recording = false,
                        vk::Queue execution_queue = {});
-    // Called by this scheduler's recording thread between presentations; retires the old queue.
+    // bbport (merge G1: kept on their scheduler): called by this scheduler's recording thread
+    // between presentations; retires the old queue (frame generation's present queue switch).
     void SetExecutionQueue(vk::Queue queue);
-    vk::Queue ExecutionQueue() const { return execution_queue; }
+    vk::Queue ExecutionQueue() const {
+        return execution_queue;
+    }
     ~Scheduler();
+
+    // bbport: applied to the next submission, before it can consume external GPU output
+    // (FSR 4.1.x / FG 4.0.x on DX12).
+    void WaitExternal(vk::Semaphore semaphore, u64 value) {
+        ASSERT(!pending_external_wait);
+        pending_external_wait = semaphore;
+        pending_external_value = value;
+    }
 
     /// Sends the current execution context to the GPU
     /// and increments the scheduler timeline semaphore.
@@ -684,23 +703,17 @@ public:
     void Flush();
 
     /// Sends the current execution context to the GPU and waits for it to complete.
-    void Finish(const char* file = __builtin_FILE(), u32 line = __builtin_LINE());
+    void Finish(std::source_location caller = std::source_location::current());
 
-    // Applied to the next submission, before it can consume external GPU output.
-    void WaitExternal(vk::Semaphore semaphore, u64 value) {
-        ASSERT(!pending_external_wait);
-        pending_external_wait = semaphore;
-        pending_external_value = value;
-    }
-
-    /// bbport: waits for the work submitted so far but leaves the command buffer being
+    /// lbp3: waits for the work submitted so far but leaves the command buffer being
     /// recorded open, so a CommandBuffer() the caller holds stays valid (Finish() submits it:
     /// recording into a submitted buffer crashes AMD's driver).
-    void WaitSubmitted(const char* file = __builtin_FILE(), u32 line = __builtin_LINE());
+    void WaitSubmitted(std::source_location caller = std::source_location::current());
 
     /// Waits for the given tick to trigger on the GPU. The caller's place is kept for the
-    /// stall report (BB_FRAME_STATS).
-    void Wait(u64 tick, const char* file = __builtin_FILE(), u32 line = __builtin_LINE());
+    /// stall report (BB_FRAME_STATS) and their wait diagnostics.
+    void Wait(u64 tick, std::source_location caller = std::source_location::current(),
+              u64 submit_ns = 0);
 
     /// Attempts to execute operations whose tick the GPU has caught up with.
     void PopPendingOperations();
@@ -731,6 +744,7 @@ public:
     /// records directly (Record() included, so callers may mix both) until the next
     /// KickRecording() or submission.
     [[gnu::noinline]] vk::CommandBuffer CommandBuffer() {
+        RecordCheck::ProducerScope producer{producer_owner, "CommandBuffer"};
         if (recording_threaded && !direct_mode) {
             SyncRecording();
             direct_mode = true;
@@ -740,18 +754,19 @@ public:
         return current_cmdbuf;
     }
 
-    /// BB_RECORDER_TRACE=1: prints the most frequent CommandBuffer() callers every 2000 calls.
+    /// LBP3_RECORDER_TRACE=1: prints the most frequent CommandBuffer() callers every 2000 calls.
     static void TraceDirectRecording(void* caller);
 
     /// Records `func(vk::CommandBuffer)` in order with other commands. The closure must own
     /// everything it uses (capture by value): it may run later on the recording thread.
     template <typename Func>
     void Record(Func&& func) {
+        RecordCheck::ProducerScope producer{producer_owner, "Record"};
         if (!recording_threaded || direct_mode) {
             func(current_cmdbuf);
             return;
         }
-        if (BbToggle::Disabled(BbToggle::ThreadedRecording)) {
+        if (Lbp3Toggle::Disabled(Lbp3Toggle::ThreadedRecording)) {
             SyncRecording();
             direct_mode = true;
             func(current_cmdbuf);
@@ -764,18 +779,10 @@ public:
         }
     }
 
-    /// bbport: replaces the current chunk with a fresh one. The replacement is taken first, so
-    /// `record_chunk` is never null: code that re-enters the recording side (a guest memory
-    /// fault handled inline on this thread) used to find it null between the two steps.
-    void RetireChunk() {
-        auto next = AcquireChunk();
-        full_chunks.push_back(std::exchange(record_chunk, std::move(next)));
-    }
-
     /// True when Record() defers commands (and RecordData() copies into chunks).
     [[nodiscard]] bool IsRecordingDeferred() const noexcept {
         return recording_threaded && !direct_mode &&
-               !BbToggle::Disabled(BbToggle::ThreadedRecording);
+               !Lbp3Toggle::Disabled(Lbp3Toggle::ThreadedRecording);
     }
 
     /// Makes room for `bytes` of RecordData() plus the command that uses them in the current
@@ -784,6 +791,7 @@ public:
         if (!IsRecordingDeferred()) {
             return;
         }
+        RecordCheck::ProducerScope producer{producer_owner, "ReserveRecordData"};
         ASSERT(bytes + 1024 <= RecordChunk::Capacity);
         if (RecordChunk::Capacity - record_chunk->Size() < bytes + 1024) {
             RetireChunk();
@@ -797,6 +805,7 @@ public:
         if (!IsRecordingDeferred() || data.empty()) {
             return data;
         }
+        RecordCheck::ProducerScope producer{producer_owner, "RecordData"};
         // Room for the data and the command that follows it, so both stay in one chunk.
         const size_t bytes = data.size_bytes();
         ReserveRecordData(bytes + alignof(T));
@@ -812,8 +821,8 @@ public:
     /// Waits until every recorded command is in the command buffer.
     void SyncRecording();
 
-    /// bbport: guest memory copies on the recording thread (small ones, RecordHostCopy) or the
-    /// copy threads (BbCopy::Async) must be done before the guest learns the GPU is past them
+    /// lbp3: guest memory copies on the recording thread (small ones, RecordHostCopy) or the
+    /// copy threads (Lbp3Copy::Async) must be done before the guest learns the GPU is past them
     /// (it may then rewrite the memory, e.g. UI vertices: flickering) and before the
     /// submission that reads them. Waits for all.
     void WaitHostCopies();
@@ -829,16 +838,31 @@ public:
         });
     }
 
-    /// bbport: runs `signal` once the guest memory copies issued so far are done, without
+    /// lbp3: runs `signal` once the guest memory copies issued so far are done, without
     /// waiting here: the recording thread reaches it after the copies queued before it and hands
-    /// it to the copy threads' completion (BbCopy::AfterCopies).
+    /// it to the copy threads' completion (Lbp3Copy::AfterCopies).
     void SignalAfterHostCopies(std::function<void()> signal);
 
-    /// bbport: before a guest-visible write that is not deferred (WriteData, end-of-shader
+    /// lbp3: before a guest-visible write that is not deferred (WriteData, end-of-shader
     /// fences, flip): waits until every signal handed to SignalAfterHostCopies ran, so that
     /// the write cannot overtake an earlier fence. Otherwise the guest, seeing the later value,
     /// may free memory the earlier fence then writes into (corrupted heap, guest fault).
-    void WaitDeferredSignals();
+    void WaitDeferredSignals(std::source_location caller = std::source_location::current());
+
+    /// lbppc (LBPPC_ASYNC_DOWNLOADS, lbppc_async_downloads.h): `write` runs on the guest-write thread
+    /// once the GPU reached `tick` (submitted), after every guest write queued before it. Counts as a
+    /// deferred signal: WaitDeferredSignals() waits for it. Called by the thread recording (A or B).
+    void QueueGuestWrite(u64 tick, std::function<void()> write);
+    /// lbppc: runs `write` now when no guest write is queued, else queues it behind them (labels
+    /// stay behind the download bytes written before them).
+    void RunOrQueueGuestWrite(std::function<void()> write);
+    /// lbppc: waits until every queued guest write ran.
+    void WaitGuestWrites();
+
+    /// lbp3: breadcrumb id of the open render pass (light breadcrumbs), 0 when none.
+    [[nodiscard]] u32 CrumbPass() const noexcept {
+        return crumb_pass;
+    }
 
     /// Whether a render pass with exactly this state is open.
     [[nodiscard]] bool IsRenderingWith(const RenderState& state) const {
@@ -850,7 +874,7 @@ public:
         return !(is_rendering && render_state == state);
     }
 
-    /// CommandBuffer() calls that waited for a recording thread (BB_FRAME_STATS).
+    /// CommandBuffer() calls that waited for a recording thread (LBP3_FRAME_STATS).
     static inline std::atomic<u64> direct_recordings{0};
 
     /// Returns the current command buffer tick.
@@ -866,6 +890,10 @@ public:
         work_semaphore.Refresh();
         return work_semaphore.IsFree(tick);
     }
+
+    /// LBP3_RECORD_CHECK: reports a queue operation on resources (`what`) that runs while the
+    /// recording thread still replays commands.
+    void CheckQueueOperation(const char* what);
 
     /// Returns the scheduler timeline semaphore.
     [[nodiscard]] Semaphore* GetWorkSemaphore() noexcept {
@@ -906,13 +934,13 @@ private:
 private:
     const Instance& instance;
     vk::Queue execution_queue;
+    vk::Semaphore pending_external_wait{};
+    u64 pending_external_value{};
     Semaphore work_semaphore;
     CommandPool command_pool;
     DynamicState dynamic_state;
     SubmitFunc on_submit{};
     vk::CommandBuffer current_cmdbuf;
-    vk::Semaphore pending_external_wait{};
-    u64 pending_external_value{};
     std::condition_variable_any event_cv;
     struct PendingOp {
         Common::UniqueFunction<void> callback;
@@ -920,16 +948,26 @@ private:
     };
     std::queue<PendingOp> pending_ops;
     std::recursive_mutex pending_ops_mutex;
-    u32 pending_polls = 0; // bbport
-    std::atomic<u32> num_pending_ops{0}; ///< bbport: pending_ops.size(), checked without the lock
+    u32 pending_polls = 0; // lbp3
+    std::atomic<u32> num_pending_ops{0}; ///< lbp3: pending_ops.size(), checked without the lock
     std::queue<PendingOp> priority_pending_ops;
     std::mutex priority_pending_ops_mutex;
     std::condition_variable_any priority_pending_ops_cv;
     std::jthread priority_pending_ops_thread;
     RenderState render_state;
     bool is_rendering = false;
-    // bbport: threaded recording
+    u32 crumb_pass = 0; ///< lbp3: breadcrumb id of the open render pass (light mode), 0 = none
+    // lbp3: threaded recording
     std::unique_ptr<RecordChunk> record_chunk;
+
+    /// Moves the full current chunk aside; a new one is swapped in first, so record_chunk is
+    /// never null, not even for a fault handler recording on this thread meanwhile (bbport
+    /// 0.5-pre4, issue #100: a read of RecordChunk::Capacity at a null chunk).
+    void RetireChunk() {
+        auto full = AcquireChunk();
+        record_chunk.swap(full);
+        full_chunks.push_back(std::move(full));
+    }
     std::vector<std::unique_ptr<RecordChunk>> full_chunks;
     std::mutex recorder_mutex;
     std::condition_variable_any recorder_cv;
@@ -940,16 +978,32 @@ private:
     std::atomic<size_t> queued_chunks{0}; ///< recorder_queue.size() for lock-free polling
     bool recorder_sleeping = false; ///< waiting on recorder_cv (guarded by recorder_mutex)
     bool direct_mode = false; ///< the command buffer is recorded on the caller's thread
+    /// LBP3_RECORD_CHECK: the thread inside Record()/CommandBuffer()/kicks/submission.
+    std::atomic<const void*> producer_owner{nullptr};
     u64 host_copies_issued = 0;
     std::atomic<u64> host_copies_done{0};
     std::atomic<u64> deferred_signals_issued{0}; ///< by the thread recording (A or B)
     std::shared_ptr<std::atomic<u64>> deferred_signals_done =
         std::make_shared<std::atomic<u64>>(0);
-    // bbport: whether recorder_thread runs, read on every Record(). std::jthread::joinable()
+    // lbp3: whether recorder_thread runs, read on every Record(). std::jthread::joinable()
     // compares thread ids, which on Windows (libc++ over winpthreads) costs two system calls.
     bool recording_threaded{false};
     std::jthread recorder_thread;
     tracy::VkCtxScope* profiler_scope{};
+
+    // lbppc (LBPPC_ASYNC_DOWNLOADS): guest writes that wait for the GPU, in order. Declared last:
+    // the thread stops (and joins) before the rest of the scheduler goes.
+    void GuestWriterThread(std::stop_token stoken);
+    struct GuestWrite {
+        u64 tick;
+        std::function<void()> write;
+    };
+    std::mutex gw_mutex;
+    std::condition_variable_any gw_cv;
+    std::deque<GuestWrite> gw_queue;
+    bool gw_busy = false;              ///< the thread runs an entry (guarded by gw_mutex)
+    std::atomic<bool> gw_started{false};
+    std::jthread gw_thread;
 };
 
 } // namespace Vulkan

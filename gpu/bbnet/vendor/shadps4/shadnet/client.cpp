@@ -1040,7 +1040,11 @@ void ShadNetClient::HandleLoginReply(const std::vector<u8>& payload) {
                 m_state = ShadNetState::FailureAuth;
                 break;
             }
-            LOG_ERROR(ShadNet, "Login rejected error code {}", static_cast<u8>(res.error));
+            // bbport: "already logged in" is retried quietly (NpHandler::ScheduleAlreadyInRetry).
+            if (res.error == ErrorType::LoginAlreadyLoggedIn)
+                LOG_WARNING(ShadNet, "Login rejected error code {}", static_cast<u8>(res.error));
+            else
+                LOG_ERROR(ShadNet, "Login rejected error code {}", static_cast<u8>(res.error));
             m_sem_authenticated.release();
             DoDisconnect();
         }

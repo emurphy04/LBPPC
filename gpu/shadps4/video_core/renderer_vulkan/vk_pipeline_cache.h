@@ -4,6 +4,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <filesystem>
 #include <thread>
@@ -81,6 +82,13 @@ struct DrawIndirectParams {
     u32 instance_sgpr_offset;
 };
 
+/// lbppc (#39): some of LBP3's screen passes have the 1080p screen size (or the quarter-size
+/// targets' 480x270) built into their code. With LBPPC_RENDER_RES those constants of the listed
+/// programs become the session's sizes in the module given to the driver (`spv` unchanged, the
+/// stored binary stays the game's). Returns `spv` or `scratch` holding the scaled copy.
+std::span<const u32> ScaleScreenConstants(std::span<const u32> spv, u64 pgm_hash,
+                                          std::vector<u32>& scratch);
+
 } // namespace Vulkan
 
 namespace AmdGpu {
@@ -138,8 +146,11 @@ public:
     bool LoadGraphicsPipeline(Serialization::Archive& ar);
     bool LoadPipelineStage(Serialization::Archive& ar, size_t stage);
 
+    /// `indirect` (merge G1): their rasterizer passes it for their async policy (A4); LBPPC's
+    /// background builds do not use it.
     const GraphicsPipeline* GetGraphicsPipeline(const DrawIndirectParams params = {},
-                                                const PreparedDraw* prepared = nullptr);
+                                                const PreparedDraw* prepared = nullptr,
+                                                bool indirect = false);
 
     /// bbport: worker side of draw preparation: selects the pipeline key for `sel.regs` without
     /// creating anything. False when a program or permutation does not exist yet.
@@ -228,6 +239,12 @@ private:
     std::unordered_map<u64, std::vector<std::vector<u8>>> list_metas; ///< by program hash
     std::vector<std::vector<u8>> list_keys;
     std::unordered_set<u64> list_ready; ///< permutation hashes with metadata and SPIR-V cached
+
+    /// lbppc (A10): the permutation hashes the pipeline keys on disk name (read by the preload),
+    /// and the index a new permutation is saved under (never another specialization's files).
+    std::unordered_set<u64> key_perms;
+    size_t ChoosePermIndex(u64 pgm_hash, const Program* program,
+                           const Shader::StageSpecialization& spec, bool& cacheable);
     bool list_build_pending = false;
     std::filesystem::path list_code_dir; ///< the game's code of such programs, kept by the player
     std::unordered_map<u64, Shader::Gcn::RecordedSharps> list_sharps; ///< by permutation hash
@@ -257,6 +274,27 @@ private:
     std::atomic<u32> async_done{};
     u32 async_seen{};
     void FinishAsyncBuilds();
+    /// lbppc (#68): a pass whose pipeline stays unusable (building, or refused by the driver) is
+    /// not drawn, and its target keeps what was there before: the picture can turn into another
+    /// pass's output (red and green anti-aliasing edges). Said once per pipeline in the log when
+    /// its draws have been skipped for seconds. GPU thread only.
+    struct Unusable {
+        std::chrono::steady_clock::time_point first, last;
+    };
+    std::unordered_map<u64, Unusable> unusable_since;
+    std::unordered_set<u64> unusable_reported;
+    std::unordered_set<u64> retried_pipelines; ///< lbppc (#68): made again once (GPU thread)
+    std::unordered_set<u64> cache_suspects; ///< lbppc (#68): unusable as loaded from the cache
+    std::unordered_set<u64> cache_healed;   ///< lbppc (#68): their stages' metadata removed
+    void NoteUnusable(const GraphicsPipelineKey& key, const GraphicsPipeline* pipeline);
+    /// lbppc (#76): a draw whose pipeline is still building in the background waits for it a
+    /// little (a budget per 33 ms, LBPPC_PIPELINE_WAIT_MS), so new things are drawn the first
+    /// time instead of popping in a moment later. Counts per second in the log. GPU thread only.
+    bool WaitForBuild(const GraphicsPipeline* pipeline);
+    std::chrono::steady_clock::time_point wait_window{}, wait_report{};
+    std::chrono::steady_clock::duration wait_spent{};
+    u32 wait_count{}, wait_made{}, skipped_building{};
+    u64 wait_us{};
     struct BuildWorkers;
     std::unique_ptr<BuildWorkers> build_workers; ///< last: stopped before the pipelines go
 

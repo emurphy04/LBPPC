@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "video_core/renderer_vulkan/vk_object_motion.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
 #include <vk_mem_alloc.h>
-#include "bbport_settings.h"
-#include "bbport_toggles.h"
+#include "lbp3_settings.h"
+#include "lbp3_toggles.h"
 #include "shader_recompiler/runtime_info.h"
+#include "video_core/renderer_vulkan/scene_profile.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 
@@ -53,8 +55,15 @@ ObjectMotion::ObjectMotion(const Instance& instance_, Scheduler& scheduler_)
     : instance{instance_}, scheduler{scheduler_} {
     // Pipeline selection limits the extra attachment and vertex stores to likely
     // animated draws. A setting or environment override can still disable the path.
+    // lbppc (merge G1): our rule kept (off with the upscaler off at start); theirs also keeps it on
+    // for their LBP3 scene profile (A7 decides).
+    // lbppc (blur/smear fix, 0.2.0): with LittleBigPlanet 3's object motion forced on (LBPPC_LBP3_OBJECT_MOTION=1) frame
+    // generation chosen at start gets the vectors too, without a temporal upscaler (Sackboy's idle: vectors reach DLSS
+    // FG, but its generated frames stayed as soft; G1-NOTES "Smear in motion and Sackboy idle blur").
+    const bool for_frame_gen =
+        SceneProfile::Lbp3ObjectMotion() && BbSettings::Get().frame_gen != BbSettings::FrameGenOff;
     if (!BbSettings::Get().object_motion ||
-        BbSettings::Get().upscaler == BbSettings::UpscalerOff) {
+        (BbSettings::Get().upscaler == BbSettings::UpscalerOff && !for_frame_gen)) {
         std::puts("Object motion: off (turn it on in the in-game menu)");
         return;
     }
@@ -66,7 +75,8 @@ ObjectMotion::ObjectMotion(const Instance& instance_, Scheduler& scheduler_)
     // AMD before RDNA3 (RX 6000 and older, device ids below 0x7440): the GPU is lost at the first
     // frame of the world with object motion on (RX 6600, 6650 XT, 6700 XT, 6900 XT), also with
     // its stores made plain. Off there unless BB_OBJECT_MOTION=1 asks for it; the upscalers work
-    // without it, with motion from the camera only.
+    // without it, with motion from the camera only. (lbppc merge G1b: restored, their tree had
+    // dropped it.)
     const auto props = instance.GetPhysicalDevice().getProperties();
     const char* forced = std::getenv("BB_OBJECT_MOTION");
     if (props.vendorID == 0x1002 && props.deviceID < 0x7440 && !(forced && forced[0] == '1')) {
@@ -130,7 +140,7 @@ void ObjectMotion::OnFrameStart() {
     if (!enabled) {
         return;
     }
-    if (BbStats::enabled && (frame % 600) == 0 && history.stats.draws) {
+    if (Lbp3Stats::enabled && (frame % 600) == 0 && history.stats.draws) {
         const auto& s = history.stats;
         std::printf("Object motion: %llu draws, %llu stored, %llu with history, %llu unmatched, "
                     "%llu capacity skips, %llu invalid, %llu still (600 frames); last frame %u/%u vertices; "
@@ -172,11 +182,13 @@ void ObjectMotion::OnFrameStart() {
     });
 }
 
-u32 ObjectMotion::PrepareDraw(const DrawInfo& draw) {
-    if (!enabled || BbToggle::Disabled(1u << 29) || params_used >= ParamsPerFrame) {
+u32 ObjectMotion::PrepareDraw(const DrawInfo& draw, bool moving) {
+    if (!enabled || Lbp3Toggle::Disabled(1u << 29) || !Lbp3Settings::Get().object_motion ||
+        params_used >= ParamsPerFrame) {
         return 0;
     }
     const auto allocation = history.Prepare(draw);
+    last_flags = 0;
     u32 flags = (allocation.store ? Shader::MotionVectors::FlagStore : 0) |
                 (allocation.load ? Shader::MotionVectors::FlagLoad : 0);
     if (!flags) {
@@ -192,7 +204,8 @@ u32 ObjectMotion::PrepareDraw(const DrawInfo& draw) {
     param[4] = allocation.first_vertex;
     param[5] = allocation.first_instance;
     param[6] = allocation.instances;
-    param[7] = 0;
+    param[7] = moving ? 1u : 0u;
+    last_flags = flags;
     params_ticks[slot] = scheduler.CurrentTick();
     return index;
 }
@@ -260,7 +273,7 @@ void ObjectMotion::EnsureImage(u32 width, u32 height) {
         .samples = vk::SampleCountFlagBits::e1,
         .tiling = vk::ImageTiling::eOptimal,
         .usage = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled |
-                 vk::ImageUsageFlagBits::eTransferSrc,
+                 vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eStorage,
         .initialLayout = vk::ImageLayout::eUndefined,
     });
     view = Check(device.createImageViewUnique({
@@ -304,6 +317,68 @@ void ObjectMotion::Attach(RenderState& state, u32 width, u32 height) {
         attachment.is_clear = !written;
         written = true;
     }
+    state.num_color_attachments = std::max<u16>(state.num_color_attachments, slot + 1);
+}
+
+void ObjectMotion::AttachScratch(RenderState& state, u32 width, u32 height) {
+    constexpr u32 slot = Shader::MotionVectors::Output;
+    Scratch* entry = nullptr;
+    for (auto& s : scratch_targets) {
+        if (vk::Image(s.image) && s.width == width && s.height == height) {
+            entry = &s;
+            break;
+        }
+    }
+    if (!entry) {
+        entry = &scratch_targets[scratch_next++ % scratch_targets.size()];
+        const auto device = instance.GetDevice();
+        if (vk::Image(entry->image)) {
+            scheduler.Finish();
+        }
+        entry->view.reset();
+        entry->image = VideoCore::UniqueImage(device, instance.GetAllocator());
+        entry->image.Create(vk::ImageCreateInfo{
+            .imageType = vk::ImageType::e2D,
+            .format = vk::Format::eR32G32B32A32Sfloat,
+            .extent = {width, height, 1},
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = vk::SampleCountFlagBits::e1,
+            .tiling = vk::ImageTiling::eOptimal,
+            .usage = vk::ImageUsageFlagBits::eColorAttachment,
+            .initialLayout = vk::ImageLayout::eUndefined,
+        });
+        entry->view = Check(device.createImageViewUnique({
+            .image = vk::Image(entry->image),
+            .viewType = vk::ImageViewType::e2D,
+            .format = vk::Format::eR32G32B32A32Sfloat,
+            .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+        }));
+        entry->width = width;
+        entry->height = height;
+        entry->initialized = false;
+    }
+    if (!entry->initialized) {
+        scheduler.EndRendering();
+        const vk::ImageMemoryBarrier2 barrier{
+            .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .srcAccessMask = vk::AccessFlagBits2::eNone,
+            .dstStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+            .dstAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite,
+            .oldLayout = vk::ImageLayout::eUndefined,
+            .newLayout = vk::ImageLayout::eColorAttachmentOptimal,
+            .image = vk::Image(entry->image),
+            .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+        };
+        scheduler.Record([barrier](vk::CommandBuffer cmd) {
+            cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &barrier});
+        });
+        entry->initialized = true;
+    }
+    auto& attachment = state.color_attachments[slot];
+    attachment = {};
+    attachment.image_view = *entry->view;
+    attachment.image_layout = vk::ImageLayout::eColorAttachmentOptimal;
     state.num_color_attachments = std::max<u16>(state.num_color_attachments, slot + 1);
 }
 

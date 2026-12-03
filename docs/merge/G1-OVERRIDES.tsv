@@ -1,0 +1,69 @@
+# path	label	status	note
+gpu/shim/common/logging/log.cpp	*	G2	step G2 (gpu/shim)
+gpu/shim/common/logging/log.h	*	G2	step G2 (gpu/shim)
+gpu/shim/core/emulator_settings.h	*	G2	step G2 (gpu/shim)
+gpu/shim/sdl_window.h	*	G2	step G2 (gpu/shim)
+gpu/shim/window.cpp	*	G2	step G2 (gpu/shim)
+gpu/shim/bbgpu.cpp	*	G2	step G2 (gpu/shim)
+gpu/shim/bbport_copy.cpp	*	G2	step G2 (gpu/shim)
+gpu/shim/bbport_toggles.h	*	G2	step G2 (gpu/shim)
+gpu/shim/bbport_write_log.cpp	*	G2	step G2 (gpu/shim)
+gpu/shim/bbport_write_log.h	*	G2	step G2 (gpu/shim)
+gpu/shim/bbport_mouse.cpp	*	G2	step G2 (gpu/shim)
+gpu/shim/bbport_mouse.h	*	G2	step G2 (gpu/shim)
+gpu/shim/bbport_overlay.cpp	*	G2	step G2 (gpu/shim)
+gpu/shim/bbport_overlay.h	*	G2	step G2 (gpu/shim)
+gpu/shim/bbport_pc_menu.cpp	*	G2	step G2 (gpu/shim)
+gpu/shim/bbport_prompt_icons.cpp	*	G2	step G2 (gpu/shim)
+gpu/shim/bbport_prompt_icons.h	*	G2	step G2 (gpu/shim)
+gpu/shim/bbport_prompts.cpp	*	G2	step G2 (gpu/shim)
+gpu/shim/bbport_prompts.h	*	G2	step G2 (gpu/shim)
+gpu/shim/bbport_settings.cpp	*	G2	step G2 (gpu/shim)
+gpu/shim/bbport_settings.h	*	G2	step G2 (gpu/shim)
+gpu/shim/bloodborne_cam.cpp	*	G2	step G2 (gpu/shim)
+gpu/shim/bloodborne_cam.h	*	G2	step G2 (gpu/shim)
+gpu/shim/core/bloodborne_re.h	*	G2	step G2 (gpu/shim)
+gpu/shim/core/user_manager.h	*	G2	step G2 (gpu/shim)
+gpu/shim/bbport_invite.cpp	*	G2	step G2 (gpu/shim)
+gpu/shim/bbport_invite.h	*	G2	step G2 (gpu/shim)
+gpu/shadps4/core/libraries/kernel/equeue.cpp	*	theirs	row 17: their kqueues_mutex + shared_ptr queues (sgdc3 403d8d4) replace our lock; our handler-captures-handle fix (P3.1f) re-applied on theirs
+gpu/shadps4/core/libraries/kernel/equeue.cpp	L164-165	adapted	P3.1f handler takes the handle, re-applied on their ScheduleEvent
+gpu/shadps4/core/libraries/kernel/equeue.cpp	L167-168	adapted	P3.1f handler takes the handle, re-applied on their ScheduleEvent
+gpu/shadps4/core/libraries/kernel/equeue.cpp	L178	adapted	P3.1f handler takes the handle, re-applied on their ScheduleEvent
+gpu/shadps4/video_core/renderer_vulkan/liverpool_to_vk.cpp	L128-136	theirs	row 18: their LineLoop as LineStrip (same mapping, no warning)
+gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp	L36	adapted	cache version bump: ShaderBinaryVersion 21, meta 10, key 8 (above both trees)
+gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp	L341	adapted	their source_location waits; our BB_FRAME_STATS wait sites fed from it
+gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp	L346	adapted	their source_location waits; our BB_FRAME_STATS wait sites fed from it
+gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp	L349	adapted	their source_location waits; our BB_FRAME_STATS wait sites fed from it
+gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp	L352	adapted	their source_location waits; our BB_FRAME_STATS wait sites fed from it
+gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp	L356	adapted	their source_location waits; our BB_FRAME_STATS wait sites fed from it
+gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h	L687	adapted	their source_location signature
+gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h	L699	adapted	their source_location signature
+gpu/shadps4/video_core/texture_cache/texture_cache.cpp	L812-831	theirs	their F44 VolumeServesSliceTargets + stale volume rebuild decide the 3D-vs-2D overlap; our resolve log dropped; our ClampViewRange kept (LBPPC_VIEW_CLAMP=0 for A3)
+gpu/shadps4/video_core/texture_cache/texture_cache.cpp	L1128	theirs	their AssociateStencil + stencil alias colour copies (sgdc3) replace our 8-bit stencil plane rule; R1 checks the 270k-image and device-lost cases
+gpu/shadps4/video_core/texture_cache/texture_cache.cpp	L1130-1135	theirs	their AssociateStencil + stencil alias colour copies (sgdc3) replace our 8-bit stencil plane rule; R1 checks the 270k-image and device-lost cases
+gpu/shadps4/video_core/texture_cache/texture_cache.cpp	L1138-1141	theirs	their AssociateStencil (re-looks the depth image up after Insert)
+gpu/shadps4/video_core/texture_cache/texture_cache.cpp	L1899-1910	dropped	InsertImage is gone with their slot_images.Insert and Image without allocation_failed; LBPPC_IMAGE_LOG diagnostic not re-added
+gpu/shadps4/video_core/texture_cache/texture_cache.cpp	L1912	adapted	WatchImage created moved to FindImage's insert
+gpu/shadps4/video_core/texture_cache/texture_cache.cpp	L1987	adapted	WatchImage deleted in their DeleteImage
+gpu/shadps4/core/libraries/videoout/driver.cpp	*	kept	file kept as ours for G1; their version waits for G3/S2
+gpu/shadps4/core/libraries/videoout/video_out.cpp	*	kept	file kept as ours for G1; their version waits for G3/S2
+gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp	*	kept	file kept as ours for G1; their version waits for G3/S2
+gpu/shadps4/video_core/renderer_vulkan/vk_presenter.h	*	kept	file kept as ours for G1; their version waits for G3/S2
+gpu/shadps4/video_core/renderer_vulkan/vk_swapchain.cpp	*	kept	file kept as ours for G1; their version waits for G3/S2
+gpu/shadps4/video_core/renderer_vulkan/vk_swapchain.h	*	kept	file kept as ours for G1; their version waits for G3/S2
+gpu/shadps4/video_core/renderer_vulkan/vk_frame_generation.cpp	*	kept	file kept as ours for G1; their version waits for G3/S2
+gpu/shadps4/video_core/renderer_vulkan/vk_frame_generation.h	*	kept	file kept as ours for G1; their version waits for G3/S2
+gpu/shadps4/video_core/renderer_vulkan/vk_temporal_upscaler.cpp	*	kept	file kept as ours for G1; their version waits for G3/S2
+gpu/shadps4/video_core/renderer_vulkan/vk_temporal_upscaler.h	*	kept	file kept as ours for G1; their version waits for G3/S2
+gpu/shadps4/video_core/renderer_vulkan/vk_dlss.cpp	*	kept	file kept as ours for G1; their version waits for G3/S2
+gpu/shadps4/video_core/renderer_vulkan/vk_dlss.h	*	kept	file kept as ours for G1; their version waits for G3/S2
+gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp	*	kept	file kept as ours for G1; their version waits for G3/S2
+gpu/shadps4/video_core/renderer_vulkan/vk_low_latency.cpp	*	kept	file kept as ours for G1; their version waits for G3/S2
+gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp	*	kept	file kept as ours for G1; their async compiler waits for A4
+gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.h	*	kept	file kept as ours for G1; their async compiler waits for A4
+gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.h	*	kept	file kept as ours for G1; their async compiler waits for A4
+gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp	*	kept	file kept as ours for G1; their async compiler waits for A4
+gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.h	*	kept	file kept as ours for G1; their async compiler waits for A4
+gpu/shadps4/video_core/renderer_vulkan/vk_compute_pipeline.cpp	*	kept	file kept as ours for G1; their async compiler waits for A4
+gpu/shadps4/video_core/renderer_vulkan/ui_composition.h	*	kept	ours (Sharp UI, GPL-3.0 Lantern Engine part) kept; they removed Sharp UI

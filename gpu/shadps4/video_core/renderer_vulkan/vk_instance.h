@@ -160,6 +160,22 @@ public:
         return shader_stencil_export;
     }
 
+    /// lbp3 (merge G1): VK_KHR_maintenance5 (their bindIndexBuffer2 path for unmapped index memory).
+    bool IsMaintenance5Supported() const {
+        return maintenance_5;
+    }
+
+    /// lbp3 (merge G1): storage views of multisampled images (their image.cpp).
+    bool IsMultisampleStorageImageSupported() const {
+        return features.shaderStorageImageMultisample;
+    }
+
+    /// lbp3 F79 (merge G1): coarse shading (lbp3_vrs.h). LBPPC's device does not enable
+    /// VK_KHR_fragment_shading_rate yet, so their VRS stays off (PLAN section 2: off by default).
+    bool IsFragmentShadingRateSupported() const {
+        return false;
+    }
+
     /// Returns true when VK_EXT_depth_clip_control is supported
     bool IsDepthClipControlSupported() const {
         return depth_clip_control;
@@ -323,6 +339,11 @@ public:
     /// bbport: VK_KHR_present_id is enabled (present ids for the latency markers).
     bool IsPresentIdEnabled() const {
         return present_id;
+    }
+
+    /// lbppc (#71): VK_KHR_present_wait is enabled (only with LBPPC_PRESENT_WAIT or LBPPC_PRESENT_PACE).
+    bool IsPresentWaitEnabled() const {
+        return present_wait;
     }
 
     /// bbport: NVIDIA Reflex (VK_NV_low_latency2) is enabled.
@@ -609,6 +630,7 @@ private:
     bool image_view_min_lod{};
     bool shader_clock{};
     bool present_id{};
+    bool present_wait{};
     bool nv_low_latency{};
     bool amd_anti_lag{};
     bool compute_shader_derivatives{};

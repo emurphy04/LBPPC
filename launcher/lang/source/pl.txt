@@ -437,3 +437,44 @@
 435|Wylogowano.
 436|Zalogowano przez lbppc.com jako {name}.
 437|Wyloguj
+438|8 lub więcej znaków. Inne urządzenia zalogowane na to konto będą musiały zalogować się ponownie.
+439|Najpierw wpisz obecne hasło w polu Hasło albo zresetuj je e-mailem.
+440|Zmień hasło
+441|Nie pamiętasz? Zresetuj e-mailem
+442|Nowe hasło dla {name}. Będzie używane wszędzie: tutaj, w grze i na lbppc.com.
+443|Nowe hasło
+444|Powtórz nowe hasło
+445|Konto online
+446|Zmienianie hasła...
+447|Pokaż
+448|Wyczyść pamięć podręczną shaderów
+449|Dwa nowe hasła nie są takie same.
+450|Najpierw wpisz swoją nazwę w sieci.
+451|Hasło zmienione. Używaj nowego w launcherze, w grze i na lbppc.com.
+452|Usunąć pamięć podręczną shaderów?\n\nGra zbuduje ją ponownie przy następnym uruchomieniu: przez pierwsze kilka minut możliwe są przycięcia. Twoje zapisy pozostaną nietknięte.
+453|Pamięć podręczna shaderów wyczyszczona. Zostanie odbudowana, gdy następnym razem naciśniesz Graj.
+454|Nie udało się zmienić hasła: {error}
+455|Nie udało się zmienić hasła.
+456|Ukryj
+457|Zamknij grę przed wyczyszczeniem pamięci podręcznej shaderów.
+458|Pamięć podręczna shaderów jest już pusta.
+459|Nie udało się wyczyścić pamięci podręcznej shaderów: {error}
+460|Brakujące lub inne pliki głosów ({languages}): {count}. Są potrzebne tylko do gry w tym języku (tam, gdzie brakuje pliku, używany jest głos angielski).
+461|{file} różni się od wersji 1.28 (uszkodzony lub zmodyfikowany)
+462|Pliki gry: {problems}. Na przykład: {example}. {what}
+463|języki: {count}
+464|{file}: brak pliku
+465|{file} nazywa się w twojej kopii {found} (Linux rozróżnia wielkość liter: zmień nazwę)
+466|{file} ma {found} bajtów, a w 1.28 ma {expected}
+467|{file}: nie udało się odczytać (błąd dysku, dysku sieciowego lub antywirusa)
+468|Rozpakuj go ponownie z tego samego źródła albo sprawdź dysk.
+469|Oraz inne pliki: {count}, na przykład {file}.
+470|eboot.bin jest nadal zaszyfrowany, jak w pakiecie prosto z PlayStation Store: nie da się go uruchomić na PC. LBPPC potrzebuje twojej gry i jej aktualizacji 1.28 zrzuconych (dump) z twojej własnej PS4, gdzie są odszyfrowywane.
+471|eboot.bin nie pochodzi z LittleBigPlanet 3 1.28 (to inna wersja). Wybierz folder aktualizacji 1.28 i sprawdź, czy eboot.bin pochodzi z niej.
+472|eboot.bin pochodzi z wersji 1.28, ale jest miejscami zmieniony (przez patch, moda lub narzędzie, które przebudowało pakiet). Poprawki LBPPC są zrobione dla niezmienionego pliku, a zmienione wysypywały się przy starcie: użyj eboot.bin z niezmodyfikowanej aktualizacji 1.28.
+473|Nie da się odczytać eboot.bin jako programu PS4: jest uszkodzony lub ucięty. Rozpakuj ponownie aktualizację 1.28.
+474|nie do odczytania: {count}
+475|z inną wielkością liter: {count}
+476|Zmień ich nazwy na takie, jakich używa gra, albo rozpakuj narzędziem, które zachowuje nazwy.
+477|Rozpakuj ponownie grę i aktualizację 1.28.
+478|Brak pliku eboot.bin w tym folderze. „{name}” to jedna z części pobrania, które Dysk Google podzielił na kilka plików zip: wypakuj wszystkie części do tego samego folderu, a potem wybierz folder z plikiem eboot.bin.

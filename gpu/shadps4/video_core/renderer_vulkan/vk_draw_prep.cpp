@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// bbport: speculative draw preparation on worker threads (see vk_draw_prep.h).
+// lbp3: speculative draw preparation on worker threads (see vk_draw_prep.h).
 
 #include <algorithm>
 #include <chrono>
@@ -7,8 +7,8 @@
 #include <cstdlib>
 #include <cstring>
 
-#include "bbport_threads.h"
-#include "bbport_toggles.h"
+#include "lbp3_threads.h"
+#include "lbp3_toggles.h"
 #include "common/thread.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/pm4_cmds.h"
@@ -48,12 +48,12 @@ void ForEachPacket(std::span<const u32> commands, Func&& func) {
 }
 
 u32 DefaultWorkerCount() {
-    if (const char* env = std::getenv("BB_PREP_WORKERS")) {
+    if (const char* env = std::getenv("LBP3_PREP_WORKERS")) {
         return static_cast<u32>(std::clamp(std::atoi(env), 0, 16));
     }
     // Workers are SCHED_IDLE and claim whole buffers, so more of them only use more idle
     // cores: half the hardware threads (Steam Deck 4, 16-thread desktop 8).
-    return std::clamp<u32>(BbThreads::Available() / 2, 1, 8);
+    return std::clamp<u32>(Lbp3Threads::Available() / 2, 1, 8);
 }
 
 /// Flattened user data of one submission: chunks never move, so the GPU thread can read a
@@ -132,7 +132,9 @@ void PrepareVertexInputs(const Shader::Info& vs, const Shader::Gcn::FetchShaderD
     ranges.clear();
     merged.clear();
     range_index.clear();
-    for (const auto& attrib : fetch.attributes) {
+    for (u32 semantic = 0; semantic < fetch.attributes.size(); ++semantic) {
+        // The semantic index is the attribute's position (upstream #5112 dropped the field).
+        const auto& attrib = fetch.attributes[semantic];
         const auto step_rate = attrib.GetStepRate();
         const auto buffer = attrib.GetSharp(vs);
         // The V# may come from user data the guest is still writing: an unknown format leaves
@@ -146,13 +148,13 @@ void PrepareVertexInputs(const Shader::Info& vs, const Shader::Gcn::FetchShaderD
             return;
         }
         attributes.push_back({
-            .location = attrib.semantic,
-            .binding = attrib.semantic,
+            .location = semantic,
+            .binding = semantic,
             .format = format,
             .offset = 0,
         });
         bindings.push_back({
-            .binding = attrib.semantic,
+            .binding = semantic,
             .stride = buffer.GetStride(),
             .inputRate = step_rate == InstanceIdType::None ? vk::VertexInputRate::eVertex
                                                            : vk::VertexInputRate::eInstance,
@@ -206,7 +208,7 @@ DrawPreparation::DrawPreparation(PipelineCache& pipeline_cache_)
         workers.emplace_back([this, i](std::stop_token stop) { WorkerLoop(stop, i); });
     }
     std::printf("GPU: draw preparation workers: %u (+1 scanner, %u hardware threads)\n",
-                worker_count, BbThreads::Available());
+                worker_count, Lbp3Threads::Available());
 }
 
 DrawPreparation::~DrawPreparation() {
@@ -298,7 +300,7 @@ const PreparedDraw* DrawPreparation::NextDraw() {
         return nullptr;
     }
     const PreparedDraw* draw = &current->draws[current_draw++];
-    if (BbToggle::Disabled(BbToggle::DrawPreparation)) {
+    if (Lbp3Toggle::Disabled(Lbp3Toggle::DrawPreparation)) {
         return nullptr;
     }
     return draw;
@@ -325,8 +327,8 @@ void DrawPreparation::Collect() {
 }
 
 void DrawPreparation::ScannerLoop(std::stop_token stop) {
-    Common::SetCurrentThreadName("bb:DrawScan");
-    BbThreads::MakeBackground();
+    Common::SetCurrentThreadName("lbp3:DrawScan");
+    Lbp3Threads::MakeBackground();
     std::unique_ptr<AmdGpu::Regs> regs;
     u64 checksum = 0;
     u64 next_seq = 0;
@@ -379,8 +381,8 @@ void DrawPreparation::ScannerLoop(std::stop_token stop) {
 }
 
 void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
-    Common::SetCurrentThreadName(("bb:DrawPrep" + std::to_string(index)).c_str());
-    BbThreads::MakeBackground();
+    Common::SetCurrentThreadName(("lbp3:DrawPrep" + std::to_string(index)).c_str());
+    Lbp3Threads::MakeBackground();
     auto regs = std::make_unique<AmdGpu::Regs>();
     constexpr u64 NoPosition = ~0ull;
     u64 position = NoPosition; ///< `regs` holds the state at the start of this buffer
@@ -485,7 +487,7 @@ void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
 
 void DrawPreparation::Count(bool was_used) {
     ++(was_used ? used : unused);
-    static const bool stats = std::getenv("BB_FRAME_STATS") != nullptr;
+    static const bool stats = std::getenv("LBP3_FRAME_STATS") != nullptr;
     // The clock is read every 1024 draws: per draw it was 8% of the GPU thread.
     if (!stats || ((used + unused) & 1023) != 0) {
         return;

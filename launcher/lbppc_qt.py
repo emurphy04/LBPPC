@@ -756,6 +756,44 @@ class ControlsPage(QWidget):
         reset.clicked.connect(self._reset)
         top.addWidget(reset)
         layout.addLayout(top)
+
+        # Controllers (0.2.0): lbppc.ini switches the in-game menu's Controls and Players pages also change.
+        controllers_box = QGroupBox(core.t('Controllers'))
+        controllers_layout = QVBoxLayout(controllers_box)
+        self.ini_values = core.ini_values()
+        self.ini_switches = {}
+        self.ini_defaults = {}
+        for key, title, on in core.launcher_options.CONTROLS:
+            box = QCheckBox(core.t(title))
+            box.setChecked(self.ini_values.get(key, '1' if on else '0') == '1')
+            box.toggled.connect(lambda checked, k=key: self._set_ini(k, checked))
+            self.ini_switches[key] = box
+            self.ini_defaults[key] = on
+            controllers_layout.addWidget(box)
+            if key == 'mouse_create':
+                self.mouse_online = label('')
+                controllers_layout.addWidget(self.mouse_online)
+            elif key == 'local_coop':
+                self.coop_hint = label('')
+                controllers_layout.addWidget(self.coop_hint)
+        gyro_row = QHBoxLayout()
+        gyro_row.addWidget(QLabel(core.t('Motion sensitivity')))
+        self.gyro = QDoubleSpinBox()
+        self.gyro.setRange(0.0, core.launcher_options.GYRO_RANGE[1])
+        self.gyro.setSingleStep(0.25)
+        try:
+            gyro = float(self.ini_values.get('gyro_sensitivity', '1'))
+        except ValueError:
+            gyro = 1.0
+        self.gyro.setValue(gyro)
+        self.gyro.valueChanged.connect(self._gyro_changed)
+        gyro_row.addWidget(self.gyro)
+        gyro_row.addStretch(1)
+        controllers_layout.addLayout(gyro_row)
+        controllers_layout.addWidget(label(core.launcher_options.CONTROLLERS_HINT))
+        layout.addWidget(controllers_box)
+        self._refresh_controllers()
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         content = QWidget()
@@ -893,16 +931,67 @@ class ControlsPage(QWidget):
         self.refresh()
         self._save(core.t('Controls reset to the defaults.'))
 
+    # Controllers (lbppc.ini): the Create mouse, local co-op and background input; Insert in the game changes them too.
+    def _set_ini(self, key, on):
+        try:
+            core.ini_set(key, '1' if on else '0')
+        except OSError as error:
+            self._say(core.t('lbppc.ini could not be saved: {error}', error=error), '#ff7b6b')
+            return
+        self.ini_values[key] = '1' if on else '0'
+        self._say(core.t('Saved. Used the next time the game starts, or press Insert in the game.')
+                  if self.launcher.process else core.t('Saved.'), '#9ccc65')
+        self._refresh_controllers()
+
+    def _gyro_changed(self, value):
+        try:
+            core.ini_set('gyro_sensitivity', f'{value:.2f}')
+        except OSError as error:
+            self._say(core.t('lbppc.ini could not be saved: {error}', error=error), '#ff7b6b')
+            return
+        self.ini_values['gyro_sensitivity'] = f'{value:.2f}'
+        self._say(core.t('Saved.'), '#9ccc65')
+
+    def _refresh_controllers(self):
+        if 'local_coop' in self.ini_switches:
+            on = self.ini_switches['local_coop'].isChecked()
+            self.coop_hint.setText(core.t(core.launcher_options.LOCAL_COOP_HINT[on]))
+        if 'mouse_create' in self.ini_switches:
+            allowed = os.environ.get('LBPPC_MOUSE_ONLINE') != '0' and \
+                os.environ.get('LBPPC_MOUSE_FREECAM_OFFLINE_ONLY') != '1'
+            online = self.launcher.online.isChecked()
+            if online and not allowed:
+                self.mouse_online.setText(core.t('Offline only (beta.env)'))
+            elif online and self.ini_switches['mouse_create'].isChecked():
+                self.mouse_online.setText(core.t('Online: new, tell us if co-op goes out of step'))
+            else:
+                self.mouse_online.setText('')
+
+    def reload_ini(self):
+        """The switches and the motion sensitivity as lbppc.ini has them now (the in-game menu changed them)."""
+        self.ini_values = core.ini_values()
+        for key, box in self.ini_switches.items():
+            on = self.ini_values.get(key, '1' if self.ini_defaults.get(key) else '0') == '1'
+            box.blockSignals(True)
+            box.setChecked(on)
+            box.blockSignals(False)
+        try:
+            self.gyro.blockSignals(True)
+            self.gyro.setValue(float(self.ini_values.get('gyro_sensitivity', '1')))
+        except ValueError:
+            pass
+        finally:
+            self.gyro.blockSignals(False)
+        self._refresh_controllers()
+
 
 class DebugPage(QWidget):
-    """The Debug page: the in-game performance overlay's switches (lbppc.ini, also changed by Insert in the game) and
-    the diagnostics the game logs, passed to it on Play."""
+    """The Debug page: the diagnostic switches that are lbppc.ini lines (also changed by Insert in the game) and the
+    diagnostics the game logs, passed to it on Play."""
 
     def __init__(self, launcher):
         super().__init__()
         self.launcher = launcher
-        self.overlay = {key: core.ini_values().get(key, '1' if on else '0') == '1'
-                        for key, _title, on in core.OVERLAY}
         self._build()
 
     def _build(self):
@@ -914,19 +1003,23 @@ class DebugPage(QWidget):
         layout = QVBoxLayout(content)
         layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(10)
-        overlay_box = QGroupBox(core.t('Performance overlay'))
-        overlay_grid = QGridLayout(overlay_box)
-        overlay_grid.setSpacing(8)
-        rows = (len(core.OVERLAY) + 1) // 2
-        for index, (key, title, _on) in enumerate(core.OVERLAY):
+        fixes_box = QGroupBox(core.t('Extras'))
+        fixes_layout = QVBoxLayout(fixes_box)
+        values = core.ini_values()
+        self.effect = {}
+        self.effect_defaults = {}
+        for key, title, on, hint in core.launcher_options.DEBUG:
             box = QCheckBox(core.t(title))
-            box.setChecked(self.overlay[key])
-            box.toggled.connect(lambda on, k=key: self._toggle_overlay(k, on))
-            overlay_grid.addWidget(box, index % rows, index // rows)
-        self.overlay_status = label(core.t('Shown in the top right of the game. Insert in the game changes these '
-                                           'while you play.'))
-        overlay_grid.addWidget(self.overlay_status, rows, 0, 1, 2)
-        layout.addWidget(overlay_box)
+            box.setChecked(values.get(key, '1' if on else '0') == '1')
+            box.toggled.connect(lambda checked, k=key: self._toggle_effect(k, checked))
+            self.effect[key] = box
+            self.effect_defaults[key] = on
+            fixes_layout.addWidget(box)
+            fixes_layout.addWidget(label(hint))
+        clear = QPushButton(core.t('Clear shader cache'))
+        clear.clicked.connect(self._clear_shader_cache)
+        fixes_layout.addWidget(clear, 0, Qt.AlignLeft)
+        layout.addWidget(fixes_box)
 
         diagnostics_box = QGroupBox(core.t('Diagnostics'))
         diagnostics_layout = QVBoxLayout(diagnostics_box)
@@ -945,18 +1038,44 @@ class DebugPage(QWidget):
         scroll.setWidget(content)
         outer.addWidget(scroll)
 
-    def _toggle_overlay(self, key, on):
-        self.overlay[key] = on
+    def _toggle_effect(self, key, on):
         try:
             core.ini_set(key, '1' if on else '0')
         except OSError as error:
-            self.overlay_status.setText(core.t('lbppc.ini could not be saved: {error}', error=error))
-            self.overlay_status.setStyleSheet('color: #ff7b6b;')
+            self.diag_status.setText(core.t('lbppc.ini could not be saved: {error}', error=error))
+            self.diag_status.setStyleSheet('color: #ff7b6b;')
             return
         text = core.t('Saved. Used the next time the game starts, or press Insert in the game.') if self.launcher.process \
             else core.t('Saved.')
-        self.overlay_status.setText(text)
-        self.overlay_status.setStyleSheet('color: #9ccc65;')
+        self.diag_status.setText(text)
+        self.diag_status.setStyleSheet('color: #9ccc65;')
+
+    def _clear_shader_cache(self):
+        """Delete the game's shader/pipeline cache (user/cache/CUSA...), after asking; the next start rebuilds it."""
+        if self.launcher.process:
+            self.diag_status.setText(core.t('Close the game before clearing the shader cache.'))
+            self.diag_status.setStyleSheet('color: #f2a33a;')
+            return
+        folders = [path for path in (core.USER / 'cache').glob('CUSA*') if path.is_dir()]
+        if not folders:
+            self.diag_status.setText(core.t('The shader cache is already empty.'))
+            self.diag_status.setStyleSheet('color: #9ccc65;')
+            return
+        if QMessageBox.question(self, core.t('Clear shader cache'),
+                                core.t('Delete the shader cache?\n\nThe game builds it again the next time it '
+                                       'starts: expect some stutter for the first few minutes. Your saves are not '
+                                       'touched.')) != QMessageBox.Yes:
+            return
+        import shutil
+        try:
+            for folder in folders:
+                shutil.rmtree(folder)
+        except OSError as error:
+            self.diag_status.setText(core.t('The shader cache could not be cleared: {error}', error=error))
+            self.diag_status.setStyleSheet('color: #ff7b6b;')
+            return
+        self.diag_status.setText(core.t('Shader cache cleared. It is rebuilt the next time you press Play.'))
+        self.diag_status.setStyleSheet('color: #9ccc65;')
 
     def _toggle_diagnostic(self, key, on):
         self.launcher.settings['diagnostics'][key] = on
@@ -964,6 +1083,234 @@ class DebugPage(QWidget):
         text = core.t('Saved. Used the next time you press Play.') if self.launcher.process else core.t('Saved.')
         self.diag_status.setText(text)
         self.diag_status.setStyleSheet('color: #9ccc65;')
+
+    def reload_ini(self):
+        """The lbppc.ini switches as the file has them now (the in-game menu changed them while the game ran)."""
+        values = core.ini_values()
+        for key, box in self.effect.items():
+            box.blockSignals(True)
+            box.setChecked(values.get(key, '1' if self.effect_defaults.get(key) else '0') == '1')
+            box.blockSignals(False)
+
+
+class ExtrasPage(QWidget):
+    """Extras (0.2.0): the stats counter, recording and reports, and the game's extras (trophies, the save list,
+    the in-game menu look). lbppc.ini switches are written at once, as the in-game menu (Insert) does."""
+
+    def __init__(self, launcher):
+        super().__init__()
+        self.launcher = launcher
+        self.values = {}
+        self.switches = {}
+        self.defaults = {}
+        self._build()
+        self.reload()
+
+    def _build(self):
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(10)
+        LO = core.launcher_options
+
+        stats_box = QGroupBox(core.t('Stats'))
+        stats_layout = QVBoxLayout(stats_box)
+        main_grid = QGridLayout()
+        self.counter_more = []
+        for index, (key, title, on) in enumerate(LO.COUNTER_MAIN):
+            box = QCheckBox(core.t(title))
+            box.toggled.connect(lambda checked, k=key: self._toggle(k, checked))
+            self.switches[key] = box
+            self.defaults[key] = on
+            main_grid.addWidget(box, index // 3, index % 3)
+        stats_layout.addLayout(main_grid)
+        self.more_button = QPushButton(core.t('More items ({count})', count=len(LO.COUNTER_MORE)))
+        self.more_button.setCheckable(True)
+        self.more_button.toggled.connect(self._show_more)
+        stats_layout.addWidget(self.more_button, 0, Qt.AlignLeft)
+        self.more_grid = QGridLayout()
+        self.more_widget = QWidget()
+        self.more_widget.setLayout(self.more_grid)
+        for index, (key, title, on) in enumerate(LO.COUNTER_MORE):
+            box = QCheckBox(core.t(title))
+            box.toggled.connect(lambda checked, k=key: self._toggle(k, checked))
+            self.switches[key] = box
+            self.defaults[key] = on
+            self.counter_more.append(box)
+            self.more_grid.addWidget(box, index // 3, index % 3)
+        self.more_widget.setVisible(False)
+        stats_layout.addWidget(self.more_widget)
+        stats_layout.addWidget(label(core.t('Their corner, size and layout: in the game, Insert > Stats.')))
+        layout.addWidget(stats_box)
+
+        recording_box = QGroupBox(core.t('Recording and reports'))
+        recording_layout = QVBoxLayout(recording_box)
+        self.record_generated = None
+        for key, title, on in LO.RECORDING:
+            box = QCheckBox(core.t(title))
+            box.toggled.connect(lambda checked, k=key: self._toggle(k, checked))
+            self.switches[key] = box
+            self.defaults[key] = on
+            if key == 'record_generated':
+                self.record_generated = box
+                box.setToolTip(core.t('Frame generation is off') if on else '')
+        # LO.RECORDING is (recording, record_generated): add them in order, indenting the second.
+        for index, (key, title, on) in enumerate(LO.RECORDING):
+            box = self.switches[key]
+            recording_layout.addWidget(box)
+            if key == 'recording':
+                recording_layout.addWidget(label(LO.RECORDING_HINT))
+        for key, title, on in LO.REPORTS:
+            box = QCheckBox(core.t(title))
+            box.toggled.connect(lambda checked, k=key: self._toggle(k, checked))
+            self.switches[key] = box
+            self.defaults[key] = on
+            recording_layout.addWidget(box)
+        recording_layout.addWidget(label(LO.REPORTS_HINT))
+        layout.addWidget(recording_box)
+
+        extras_box = QGroupBox(core.t('Menus and trophies'))
+        extras_layout = QVBoxLayout(extras_box)
+        for key, title, on in LO.GAME_EXTRAS:
+            box = QCheckBox(core.t(title))
+            box.toggled.connect(lambda checked, k=key: self._toggle(k, checked))
+            self.switches[key] = box
+            self.defaults[key] = on
+            extras_layout.addWidget(box)
+            if key in LO.GAME_EXTRAS_HINTS:
+                extras_layout.addWidget(label(LO.GAME_EXTRAS_HINTS[key]))
+        look_row = QHBoxLayout()
+        look_row.addWidget(QLabel(core.t('In-game menu look')))
+        self.look = QComboBox()
+        self.look.currentIndexChanged.connect(self._look_changed)
+        look_row.addWidget(self.look, 1)
+        extras_layout.addLayout(look_row)
+        extras_layout.addWidget(label(core.t('The look of the Insert menu and the stats.')))
+
+        key_row = QHBoxLayout()
+        key_row.addWidget(QLabel(core.t('Trophy key')))
+        self.trophy_key = QLineEdit()
+        self.trophy_key.setEchoMode(QLineEdit.Password)
+        self.trophy_key.setPlaceholderText(core.t('Your own PS4\'s trophy key (optional)'))
+        key_row.addWidget(self.trophy_key, 1)
+        self.trophy_show = QCheckBox(core.t('Show'))
+        self.trophy_show.toggled.connect(lambda shown: self.trophy_key.setEchoMode(
+            QLineEdit.Normal if shown else QLineEdit.Password))
+        key_row.addWidget(self.trophy_show)
+        save = QPushButton(core.t('Save'))
+        save.clicked.connect(self._save_trophy_key)
+        key_row.addWidget(save)
+        extras_layout.addLayout(key_row)
+        self.trophy_status = label('')
+        extras_layout.addWidget(self.trophy_status)
+        extras_layout.addWidget(label(core.t("Your own PS4's trophy key, as shadPS4 uses (32 hex digits): it gives "
+                                             "trophies their names. LBPPC never ships it or asks for it online.")))
+        layout.addWidget(extras_box)
+        self.status = label(core.t('Insert in the game changes these while you play.'))
+        layout.addWidget(self.status)
+        layout.addStretch(1)
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+        self.trophy_key.returnPressed.connect(self._save_trophy_key)
+
+    def _show_more(self, shown):
+        self.more_widget.setVisible(shown)
+        self.more_button.setText(core.t('Fewer items') if shown else
+                                 core.t('More items ({count})', count=len(core.launcher_options.COUNTER_MORE)))
+
+    def _toggle(self, key, on):
+        try:
+            core.ini_set(key, '1' if on else '0')
+        except OSError as error:
+            self._say(core.t('lbppc.ini could not be saved: {error}', error=error), '#ff7b6b')
+            return
+        self.values[key] = '1' if on else '0'
+        self._say(core.t('Saved. Used the next time the game starts, or press Insert in the game.')
+                  if self.launcher.process else core.t('Saved.'), '#9ccc65')
+        self.refresh()
+
+    def _look_changed(self, _index):
+        if not self.look.currentData():
+            return
+        try:
+            core.ini_set('menu_style_seen', str(core.launcher_options.MENU_LOOK_DEFAULT))
+            core.ini_set('menu_style', str(self.look.currentData()))
+        except OSError as error:
+            self._say(core.t('lbppc.ini could not be saved: {error}', error=error), '#ff7b6b')
+            return
+        self.values['menu_style'] = str(self.look.currentData())
+        self.values['menu_style_seen'] = str(core.launcher_options.MENU_LOOK_DEFAULT)
+        self._say(core.t('Saved. Used the next time the game starts, or press Insert in the game.')
+                  if self.launcher.process else core.t('Saved.'), '#9ccc65')
+
+    def _save_trophy_key(self):
+        import trophies
+        key, problem = trophies.normalize_key(self.trophy_key.text())
+        if problem == 'not-hex':
+            self._say(core.t('Only 0-9 and A-F (spaces and 0x are fine).'), '#ff7b6b')
+            return
+        if problem == 'length':
+            digits = len(re.sub(r'[^0-9A-Fa-f]', '', re.sub(r'0[xX]', '', self.trophy_key.text())))
+            self._say(core.t('A trophy key is 32 hex digits; this has {count}.', count=digits), '#ff7b6b')
+            return
+        try:
+            trophies.write_keys_file(core.DATA / 'keys.json', key or '')
+        except OSError as error:
+            self._say(core.t('keys.json could not be saved: {error}', error=error), '#ff7b6b')
+            return
+        self.trophy_key.setText(key or '')
+        self._show_trophy_key_state(saved=True)
+
+    def _show_trophy_key_state(self, saved=False):
+        import trophies
+        key = trophies.normalize_key(trophies.read_keys_file(core.DATA / 'keys.json'))[0]
+        if not key:
+            text, colour = core.t('No key: trophies still unlock, without names'), '#aab2c4'
+        elif not self.launcher.settings.get('game'):
+            text, colour = core.t('Key saved. It is checked once your game is set up.'), '#aab2c4'
+        else:
+            state = trophies.check_key(bytes.fromhex(key), self.launcher.settings['game'], core.DATA / 'trophy')
+            text, colour = {
+                'fits': (core.t('Trophy names: on'), '#9ccc65'),
+                'wrong': (core.t("This key doesn't open your game's trophy file"), '#ff7b6b'),
+                'unknown': (core.t('Key saved. It is checked once your game is set up.'), '#aab2c4'),
+            }[state]
+            if saved and state == 'fits' and self.launcher.process:
+                text = core.t('Trophy names: on from the next time you press Play.')
+        self.trophy_status.setText(text)
+        self.trophy_status.setStyleSheet(f'color: {colour};')
+
+    def reload(self):
+        """The boxes as lbppc.ini has them now (the in-game menu changes the same lines)."""
+        self.values = core.ini_values()
+        for key, box in self.switches.items():
+            on = self.values.get(key, '1' if self.defaults.get(key) else '0') == '1'
+            box.blockSignals(True)
+            box.setChecked(on)
+            box.blockSignals(False)
+        names, styles, index = core.launcher_options.menu_looks(self.values)
+        fill_combo(self.look, [(name, style) for name, style in zip(names, styles)], styles[index])
+        self._show_trophy_key_state()
+        self.refresh()
+
+    def refresh(self):
+        """'Frame generation's frames too' only does something with recording on and frame generation on."""
+        if self.record_generated is None:
+            return
+        recording = self.values.get('recording', '0') == '1'
+        generated = self.launcher.settings.get('frame_gen', 'off') != 'off'
+        reason = None if recording and generated else (
+            core.t('Needs video recording') if not recording else core.t('Frame generation is off'))
+        self.record_generated.setEnabled(reason is None)
+        self.record_generated.setToolTip(reason or '')
+
+    def _say(self, text, colour='#aab2c4'):
+        self.status.setText(text)
+        self.status.setStyleSheet(f'color: {colour};')
 
 
 class FriendsPage(QWidget):
@@ -1272,6 +1619,8 @@ class LauncherWindow(QWidget):
         self.tabs.addTab(self.friends, core.t('Friends'))
         self.controls = ControlsPage(self)
         self.tabs.addTab(self.controls, core.t('Controls'))
+        self.extras = ExtrasPage(self)
+        self.tabs.addTab(self.extras, core.t('Extras'))
         self.debug = DebugPage(self)
         self.tabs.addTab(self.debug, core.t('Debug'))
         outer.addWidget(self.tabs, 1)
@@ -1331,13 +1680,21 @@ class LauncherWindow(QWidget):
         game_grid.addWidget(self.setup_button, 2, 0, 1, 2, Qt.AlignLeft)
         layout.addWidget(game_box)
 
-        # Every graphics setting the Tk launcher offers
+        # Every graphics setting the Tk launcher offers (0.2.0: Frame rate, the Upscaler and its Quality/Sharpening)
         settings_box = QGroupBox(core.t('Settings'))
         form = QFormLayout(settings_box)
         form.setSpacing(8)
         self.setting_combos = {}
+        self.frame_rate_combo = None
+        self.upscale_combo = None
         for key, title, values, hint in core.OPTIONS:
+            if key == 'upscaling':
+                self._upscaler_row(form, title)
+                continue
             combo = QComboBox()
+            if key == 'frame_rate':
+                self.frame_rate_combo = combo
+                values = self._frame_rate_values()
             fill_combo(combo, values, self.settings.get(key))
             combo.currentIndexChanged.connect(lambda _index, k=key: self._setting_changed(k))
             self.setting_combos[key] = combo
@@ -1368,9 +1725,14 @@ class LauncherWindow(QWidget):
         self.online = QCheckBox(core.t('Play online on the LBPPC server'))
         self.online.toggled.connect(self._online_changed)
         online_layout.addWidget(self.online)
-        self.discord_presence = QCheckBox(core.t('Show what I\'m playing on Discord'))
-        self.discord_presence.toggled.connect(self._presence_changed)
-        online_layout.addWidget(self.discord_presence)
+        discord_row = QHBoxLayout()
+        discord_row.addWidget(QLabel(core.t('Discord status')))
+        self.discord = QComboBox()
+        fill_combo(self.discord, [(name, value) for name, value in core.launcher_options.DISCORD],
+                   self._discord_choice())
+        self.discord.currentIndexChanged.connect(self._presence_changed)
+        discord_row.addWidget(self.discord, 1)
+        online_layout.addLayout(discord_row)
         account_form = QFormLayout()
         account_form.setSpacing(6)
         self.online_name = QLineEdit()
@@ -1431,17 +1793,118 @@ class LauncherWindow(QWidget):
             layout.addWidget(label(hint))
         return box
 
+    # 0.2.0 (M-R13): the Upscaler cell, as the Tk launcher's: the list (what this PC can run, named so) and, beside it
+    # only when it means something, Quality (FSR 3.1 / FSR 4 / DLSS) or FSR 1's Sharpening (launcher/upscaling_choice.py).
+    def _upscaler_row(self, form, title):
+        self.upscale_combo = QComboBox()
+        self.upscale_detail_combo = QComboBox()
+        self.upscale_detail_label = QLabel(core.t('Quality'))
+        self.upscale_hint = label('')
+        self.upscale_hint.setStyleSheet('color: #aab2c4;')
+        row = QWidget()
+        row_layout = QHBoxLayout(row)
+        row_layout.setContentsMargins(0, 0, 0, 0)
+        row_layout.setSpacing(8)
+        row_layout.addWidget(self.upscale_combo, 3)
+        row_layout.addWidget(self.upscale_detail_label)
+        row_layout.addWidget(self.upscale_detail_combo, 2)
+        box = QWidget()
+        box_layout = QVBoxLayout(box)
+        box_layout.setContentsMargins(0, 0, 0, 0)
+        box_layout.setSpacing(2)
+        box_layout.addWidget(row)
+        box_layout.addWidget(self.upscale_hint)
+        self.upscale_combo.currentIndexChanged.connect(lambda _index: self._upscaling_changed())
+        self.upscale_detail_combo.currentIndexChanged.connect(lambda _index: self._upscale_detail_changed())
+        self._fill_upscaler_combo()
+        self._refresh_upscale_detail()
+        form.addRow(core.t(title), box)
+
+    def _upscaler_availability(self):
+        """choice -> the reason it can't run here (upscalers.ini from the game's last start; the DLSS files)."""
+        files = [name if name != 'lbppc_dlss.dll' or (core.BIN / name).is_file() else 'bbport_dlss.dll'
+                 for name in core.DLSS_FILES]
+        return core.upscaling_choice.availability(core.DATA, all((core.BIN / name).is_file() for name in files))
+
+    def _fill_upscaler_combo(self):
+        values = core.upscaling_choice.choice_names(self._upscaler_availability())
+        fill_combo(self.upscale_combo, values, self.settings.get('upscaling'))
+
+    def _frame_rate_values(self):
+        values = list(next(values for key, _title, values, _hint in core.OPTIONS if key == 'frame_rate'))
+        limit = core.custom_limit(core.ini_values().get('frame_rate_limit', ''))
+        if limit:
+            values.append((core.frame_rate_name(limit), core.FRAME_RATE_CUSTOM))
+        return values
+
+    def _refresh_upscale_detail(self):
+        """The second list, its name and the hint, for the current Upscaler choice."""
+        UC = core.upscaling_choice
+        choice = self.settings.get('upscaling', 'off')
+        kind = UC.detail(choice)
+        values = [(name, code) for name, code in UC.QUALITIES] if kind == 'quality' else \
+            list(core.SHARPENING) if kind == 'sharpening' else []
+        self.upscale_detail_label.setText(core.t('Quality') if kind == 'quality' else core.t('Sharpening'))
+        for widget in (self.upscale_detail_label, self.upscale_detail_combo):
+            widget.setVisible(bool(kind))
+        if kind:
+            current = self.settings.get('upscaling_quality' if kind == 'quality' else 'sharpening')
+            fill_combo(self.upscale_detail_combo, values, current)
+        text, fields, warn = UC.hint(choice, self.settings.get('upscaling_quality', UC.DEFAULT_QUALITY),
+                                     self.settings.get('resolution'), self._upscaler_availability())
+        self.upscale_hint.setText(core.t(text, **fields))
+        self.upscale_hint.setStyleSheet('color: #f2a33a;' if warn else 'color: #aab2c4;')
+
+    def _upscaling_changed(self):
+        if self._loading or self.upscale_combo.currentData() is None:
+            return
+        choice = self.upscale_combo.currentData()
+        self.settings['upscaling'] = choice
+        self._save()
+        try:
+            core.ini_set(core.upscaling_choice.UE.KEY, choice)
+        except OSError as error:
+            self._set_status(core.t('lbppc.ini could not be saved: {error}', error=error), 'error')
+        self._refresh_upscale_detail()
+        if self.process:
+            self._set_status(core.t('Used the next time the game starts.'), 'busy')
+
+    def _upscale_detail_changed(self):
+        if self._loading or self.upscale_detail_combo.currentData() is None:
+            return
+        kind = core.upscaling_choice.detail(self.settings.get('upscaling', 'off'))
+        value = self.upscale_detail_combo.currentData()
+        if kind == 'quality':
+            self.settings['upscaling_quality'] = value
+            try:
+                core.ini_set(core.upscaling_choice.UE.QUALITY_KEY, value)
+            except OSError as error:
+                self._set_status(core.t('lbppc.ini could not be saved: {error}', error=error), 'error')
+        elif kind == 'sharpening':
+            self.settings['sharpening'] = value
+        self._save()
+        self._refresh_upscale_detail()
+        if self.process:
+            self._set_status(core.t('Used the next time the game starts.'), 'busy')
+
     def _load(self):
         self.game.setText(self.settings.get('game', ''))
         for key, combo in self.setting_combos.items():
-            fill_combo(combo, next(values for k, _title, values, _hint in core.OPTIONS if k == key),
-                       self.settings.get(key))
+            values = self._frame_rate_values() if key == 'frame_rate' else \
+                next(values for k, _title, values, _hint in core.OPTIONS if k == key)
+            fill_combo(combo, values, self.settings.get(key))
+        if self.upscale_combo is not None:
+            self._fill_upscaler_combo()
+            self._refresh_upscale_detail()
         self.online.setChecked(bool(self.settings.get('online')))
-        self.discord_presence.setChecked(bool(self.settings.get('discord_presence', True)))
+        fill_combo(self.discord, [(name, value) for name, value in core.launcher_options.DISCORD],
+                   self._discord_choice())
         self.online_name.setText(self.settings.get('online_name', ''))
         self.password.setText(self.settings.get('password', ''))
         self._fill_save_files()
         self._refresh()
+        if hasattr(self, 'controls'):
+            self.controls._refresh_controllers()
 
     def _fill_save_files(self):
         current = self.settings.get('save_file') or core.save_files.MAIN
@@ -1534,11 +1997,29 @@ class LauncherWindow(QWidget):
         for key, combo in self.setting_combos.items():
             self.settings[key] = combo.currentData()
         self.settings['online'] = self.online.isChecked()
-        self.settings['discord_presence'] = self.discord_presence.isChecked()
+        self.settings['discord_presence'] = self.discord.currentData() == 'launcher'
         self.settings['online_name'] = self.online_name.text().strip()
         self.settings['password'] = self.password.text()
         core.save_settings(self.settings)
         self._stored = self.settings['game']
+
+    def _reload_ini_choices(self):
+        """Frame rate, frame generation and the Upscaler as lbppc.ini has them now (the in-game menu changes the same
+        lines while the game runs), and the Extras/Controls switches it changed."""
+        core.read_ini_choices(self.settings)
+        for key, combo in self.setting_combos.items():
+            values = self._frame_rate_values() if key == 'frame_rate' else \
+                next(values for k, _title, values, _hint in core.OPTIONS if k == key)
+            fill_combo(combo, values, self.settings.get(key))
+        if self.upscale_combo is not None:
+            self._fill_upscaler_combo()
+            self._refresh_upscale_detail()
+        if hasattr(self, 'extras'):
+            self.extras.reload()
+        if hasattr(self, 'controls'):
+            self.controls.reload_ini()
+        if hasattr(self, 'debug'):
+            self.debug.reload_ini()
 
     def _set_status(self, text, state):
         self.status.setText(text)
@@ -1585,6 +2066,12 @@ class LauncherWindow(QWidget):
         if self._loading:
             return
         self._save()
+        if key == 'resolution' and self.upscale_combo is not None:
+            self._refresh_upscale_detail()
+        if key == 'frame_gen' and hasattr(self, 'extras'):
+            self.extras.refresh()
+        if self.process and key != 'language':
+            self._set_status(core.t('Used the next time the game starts.'), 'busy')
         if key == 'language' and self._language_differs():
             if self.process:
                 self._set_status(core.t('The launcher changes language the next time it starts.'), 'busy')
@@ -1616,11 +2103,31 @@ class LauncherWindow(QWidget):
         if self._loading:
             return
         self._save()
+        if hasattr(self, 'controls'):
+            self.controls._refresh_controllers()
         self.friends.account_changed()
 
-    def _presence_changed(self, _checked):
-        if not self._loading:
-            self._save()
+    def _presence_changed(self, _index=None):
+        if self._loading:
+            return
+        self._save()
+        choice = self.discord.currentData()
+        try:
+            core.ini_set('discord_in_game', '1' if choice == 'game' else '0')
+        except OSError as error:
+            self._set_status(core.t('lbppc.ini could not be saved: {error}', error=error), 'error')
+        if self.process and choice != 'launcher':
+            self._stop_presence()
+        if choice == 'game':
+            self._set_status(core.t('Discord will show where you are in the game on your profile.'), 'busy')
+        elif self.process:
+            self._set_status(core.t('Used the next time the game starts.'), 'busy')
+
+    def _discord_choice(self):
+        """'game' (lbppc.ini discord_in_game=1), 'launcher' (launcher.json discord_presence) or 'off'."""
+        if core.ini_values().get('discord_in_game') == '1':
+            return 'game'
+        return 'launcher' if self.settings.get('discord_presence', True) else 'off'
 
     def _account_changed(self):
         if self._loading:
@@ -1852,6 +2359,9 @@ class LauncherWindow(QWidget):
         app_id = self.settings.get('discord_app_id') or core.DISCORD_APP_ID
         if not (app_id and self.settings.get('discord_presence', True)):
             return
+        # The game's own status (where the player is) replaces the launcher's when switched on: never both.
+        if core.ini_values().get('discord_in_game') == '1':
+            return
         presence = core.discord_presence.Presence(app_id)
 
         def work():
@@ -1954,6 +2464,7 @@ class LauncherWindow(QWidget):
         self.stop_button.setEnabled(False)
         self.friends.game_running(False)
         self._stop_presence()
+        self._reload_ini_choices()
         if stopped:
             self._set_status(core.t('Stopped'), 'busy')
         elif code == 0:

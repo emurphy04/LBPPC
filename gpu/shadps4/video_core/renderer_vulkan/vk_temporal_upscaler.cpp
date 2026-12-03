@@ -6,10 +6,12 @@
 #include "video_core/renderer_vulkan/ui_composition.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 
 #include <vk_mem_alloc.h>
@@ -17,8 +19,12 @@
 #include "bbport_settings.h"
 #include "bbport_toggles.h"
 #include "ffx_vk_portable.h"
+#include "lbppc_upscaling.h"
+#include "video_core/host_shaders/sr_compose_comp.h"
 #include "video_core/host_shaders/upscale_merge_comp.h"
+#include "video_core/host_shaders/upscale_merge_ldr_comp.h"
 #include "video_core/host_shaders/upscale_reactive_comp.h"
+#include "video_core/renderer_vulkan/scene_profile.h"
 #include "video_core/host_shaders/taa_comp.h"
 #include "video_core/host_shaders/taa_sharpen_comp.h"
 #include "video_core/host_shaders/taa_sharpen_ldr_comp.h"
@@ -33,6 +39,14 @@
 #include "video_core/texture_cache/texture_cache.h"
 
 namespace Vulkan {
+
+namespace {
+
+} // namespace
+
+/// lbppc (blur/smear fix): the upscaler dump of the frame being drawn, for the flip that shows it (driver.cpp prints
+/// its present kind: 'E' extra, 'R' real); -1 none.
+std::atomic<int> g_upscaler_dumped{-1};
 
 namespace {
 
@@ -212,12 +226,130 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
         std::printf("Upscaler: shaderStorageImageWriteWithoutFormat unsupported, FSR 3 off\n");
         enabled = false;
     }
-    if (enabled) {
+    // lbppc (M-R13): LittleBigPlanet 3 with a temporal upscaler: the scene profile's inputs (run.py sets
+    // LBPPC_UPSCALE_PROFILE=lbp3 with LBPPC_UPSCALING=fsr3|fsr4|dlss), and F108 super resolution when the render
+    // size (LBPPC_RENDER_RES) is below the display buffers' (LBPPC_OUTPUT_RES, src/probe.c).
+    profile = SceneProfile::UpscaleProfile();
+    trigger_ps = SceneProfile::TriggerPs();
+    if (profile) {
+        const char* out = std::getenv("LBPPC_OUTPUT_RES"); // src/probe.c: the display buffers' size
+        if (!out || !*out) out = std::getenv("LBP3_UPSCALE_OUTPUT");
+        u32 ow = 0, oh = 0, rw = 1920, rh = 1080;
+        if (const char* rs = std::getenv("LBPPC_RENDER_RES"); rs && *rs) {
+            std::sscanf(rs, "%ux%u", &rw, &rh);
+        }
+        if (out && std::sscanf(out, "%ux%u", &ow, &oh) == 2 && ow && oh && rw && rh &&
+            (rw < ow || rh < oh)) {
+            sr_session = true;
+            sr_render_width = rw;
+            sr_render_height = rh;
+            sr_out_width = ow;
+            sr_out_height = oh;
+            std::printf("Upscaler: F108 super resolution %ux%u -> %ux%u (%.3fx), at the display pass\n", rw,
+                        rh, ow, oh, double(ow) / rw);
+        }
+    }
+    ResolveLbpChoice();
+    if (enabled && profile) {
+        std::printf("Upscaler: %s (%s) on the LBP3 scene colour before pixel shader %016llx (%s)\n",
+                    BbSettings::UpscalerName(BbSettings::Get().upscaler),
+                    Active() ? "on" : "off", static_cast<unsigned long long>(trigger_ps),
+                    sr_session ? "super resolution" : "native-resolution anti-aliasing");
+    } else if (enabled) {
         std::printf("Upscaler: FSR 3.1 available (%s) on scene color before compute shader "
                     "%016llx\n",
                     BbSettings::Get().upscaler != BbSettings::UpscalerOff ? "on" : "off",
                     static_cast<unsigned long long>(trigger_hash));
     }
+}
+
+void TemporalUpscaler::ResolveLbpChoice() {
+    // What this GPU can run, for the menu and the launcher (upscalers.ini beside lbppc.ini: the game's working
+    // directory; the launcher greys what it cannot run, with this reason).
+    auto& s = BbSettings::Get();
+    LbpUpscaling::Support support;
+    FfxVkPortableDeviceCapabilities caps{};
+    caps.structSize = sizeof(caps);
+    const bool caps_ok =
+        ffxVkPortableQueryDeviceCapabilities(instance.GetPhysicalDevice(), &caps) == FFX_VK_PORTABLE_OK;
+    support.fsr3 = enabled && caps_ok && caps.fsr3ComputePrerequisites;
+    support.fsr3_reason = "your GPU driver lacks what FSR 3.1 needs: update the driver";
+    const bool fsr41 = s.FsrMethodSupported(BbSettings::UpscalerFsr412, BbSettings::Fsr411Vulkan) ||
+                       s.FsrMethodSupported(BbSettings::UpscalerFsr412, BbSettings::Fsr411Dx12);
+    // The INT8 model also needs its files (vk_fsr4.cpp's folder, BB_FSR4_DIR or fsr4_shaders): without them it would
+    // only fail on the first frame and fall back (seen on an RTX 4090, M-R13).
+    const char* fsr4_dir = std::getenv("BB_FSR4_DIR");
+    std::error_code ec;
+    const std::filesystem::path int8_dir = fsr4_dir && fsr4_dir[0] ? fsr4_dir : "fsr4_shaders";
+    const bool int8_files = std::filesystem::is_directory(int8_dir, ec) && !std::filesystem::is_empty(int8_dir, ec);
+    const bool int8 = s.fsr4_supported.load() && int8_files;
+    const bool int8_gpu = s.fsr4_supported.load();
+    s.fsr4_supported = int8; // the menus' FSR 4 entries follow (greyed without the files)
+    support.fsr4 = int8 || s.fsr411_supported.load() || fsr41;
+    // 0.2.0: players see the GPU requirement, the same reason as the in-game menu's (the INT8 model's files are not
+    // shipped, so "not installed" told them nothing they could act on); the files case goes to the log.
+    support.fsr4_reason = "needs an AMD Radeon RX 9000 GPU";
+    if (int8_gpu && !int8_files && !support.fsr4) {
+        std::printf("Upscalers: FSR 4 INT8 model files not found: FSR 4 not offered\n");
+    }
+    support.dlss = s.dlss_supported.load();
+    static std::string dlss_reason;
+    const char* dlss_problem = s.dlss_problem.load();
+    dlss_reason = instance.GetVendorID() != 0x10de ? "needs an NVIDIA RTX GPU"
+                  : dlss_problem && std::strstr(dlss_problem, "not installed") ? "the DLSS files are not installed"
+                  : dlss_problem ? dlss_problem
+                                 : "DLSS couldn't start on this GPU";
+    support.dlss_reason = dlss_reason.c_str();
+    if (FILE* f = std::fopen("upscalers.ini", "w")) {
+        std::fprintf(f, "# Written by the game at each start: the upscalers this PC can run (the launcher reads it).\n");
+        for (const int choice : {LbpUpscaling::Fsr3, LbpUpscaling::Fsr4, LbpUpscaling::Dlss}) {
+            const char* reason = LbpUpscaling::Unavailable(choice, support);
+            std::fprintf(f, "%s=%s\n", LbpUpscaling::ChoiceKeys[choice], reason ? reason : "ok");
+        }
+        // 0.2.0-beta2: the GPU this session uses, for the default Upscaler (scripts/upscaling_env.py default_choice:
+        // FSR 4 only on an AMD GPU).
+        const auto properties = instance.GetPhysicalDevice().getProperties();
+        std::fprintf(f, "gpu_vendor=0x%04x\ngpu=%s\n", unsigned(instance.GetVendorID()),
+                     properties.deviceName.data());
+        std::fclose(f);
+    }
+    const char* env = std::getenv("LBPPC_UPSCALING");
+    const int asked = env ? LbpUpscaling::ParseChoice(env) : -1;
+    if (!profile || asked < 0) {
+        return; // as before 0.2.0: BbSettings' upscaler, which nothing on LBP3 triggers
+    }
+    lbp_choice = LbpUpscaling::Effective(asked, support);
+    if (lbp_choice != asked) {
+        std::printf("Upscaler: %s unavailable (%s): %s instead\n", LbpUpscaling::ChoiceNames[asked],
+                    LbpUpscaling::Unavailable(asked, support), LbpUpscaling::ChoiceNames[lbp_choice]);
+    }
+    int upscaler = BbSettings::UpscalerOff;
+    switch (lbp_choice) {
+    case LbpUpscaling::Fsr3:
+        upscaler = BbSettings::UpscalerFsr3;
+        break;
+    case LbpUpscaling::Fsr4:
+        // The FSR 4 that runs here: 4.1.2 (AMD driver or DX12 bridge), the INT8 model, 4.1.1 (Vulkan model).
+        upscaler = fsr41 ? BbSettings::UpscalerFsr412
+                   : int8 ? BbSettings::UpscalerFsr4
+                          : BbSettings::UpscalerFsr411;
+        if (upscaler == BbSettings::UpscalerFsr412) {
+            s.fsr411_backend = s.FsrMethodSupported(BbSettings::UpscalerFsr412, BbSettings::Fsr411Vulkan)
+                                   ? BbSettings::Fsr411Vulkan
+                                   : BbSettings::Fsr411Dx12;
+        }
+        break;
+    case LbpUpscaling::Dlss:
+        upscaler = BbSettings::UpscalerDlss;
+        break;
+    default:
+        break;
+    }
+    s.upscaler = upscaler;
+    s.startup_upscaler = upscaler;
+    s.jitter = true;
+    std::printf("Upscaler: LBP3 %s -> %s\n", LbpUpscaling::ChoiceNames[lbp_choice],
+                BbSettings::UpscalerName(upscaler));
 }
 
 TemporalUpscaler::~TemporalUpscaler() {
@@ -229,6 +361,10 @@ TemporalUpscaler::~TemporalUpscaler() {
 }
 
 bool TemporalUpscaler::Active() const {
+    // Profiles: the native TAA pass reads the Bloodborne camera layout (TaaDepthParameters).
+    if (profile && BbSettings::Get().upscaler == BbSettings::UpscalerTaa) {
+        return false;
+    }
     // Toggle 1 << 24 switches it off at run time (A/B); history restarts after.
     return enabled && !failed &&
            (BbSettings::Get().upscaler == BbSettings::UpscalerFsr3 ||
@@ -247,17 +383,6 @@ bool TemporalUpscaler::ReactiveOn() const {
 void TemporalUpscaler::OnSceneColor(VideoCore::ImageId color) {
     scene_color = color;
 }
-
-namespace {
-float Halton(u32 index, u32 base) {
-    float f = 1.0f, result = 0.0f;
-    for (u32 i = index; i > 0; i /= base) {
-        f /= float(base);
-        result += f * float(i % base);
-    }
-    return result;
-}
-} // namespace
 
 bool TemporalUpscaler::ReducedScene(const VideoCore::Image& color) const {
     return !scaled_session && scene_targets.Reduced() && scene_targets.EligibleScene(color);
@@ -290,10 +415,14 @@ bool TemporalUpscaler::OnFrameStart() {
             std::fclose(f);
         }
     }
+    sr_captured = false; // lbp3: F108: a new frame (OnDisplayPass has used it)
     const auto& settings = BbSettings::Get();
     // The guest's startup resolution patch remains in effect until restart. Keep the FSR
     // model at the applied preset while the menu saves the requested one for run.sh.
-    const int preset = BbSettings::RenderPreset();
+    // lbppc (M-R13): the LBP3 profile anti-aliases at the game's render size (the render-size patch scales it,
+    // src/probe.c): no host-side scene reduction; the preset (FSR 4's model) is the session's quality.
+    const int preset = profile && !sr_session ? int(BbSettings::NativeAA) : BbSettings::RenderPreset();
+    const int scene_preset = profile ? int(BbSettings::NativeAA) : preset;
     if (applied_preset != preset || settings.upscaler == BbSettings::UpscalerOff) failed = false;
     const bool active = Active();
     const bool jitter_on = active && settings.jitter && !BbToggle::Disabled(1u << 25);
@@ -304,7 +433,7 @@ bool TemporalUpscaler::OnFrameStart() {
                                 applied_fsr_backend != backend;
     const int output = settings.output_res.load();
     // Ultrawide outputs apply after a restart (startup patch), not live.
-    const bool output_changed = !scaled_session && applied_output != output &&
+    const bool output_changed = !profile && !scaled_session && applied_output != output &&
                                 !BbSettings::Ultrawide(output);
     if (output_changed) {
         target_width = BbSettings::OutputWidths[output];
@@ -327,7 +456,7 @@ bool TemporalUpscaler::OnFrameStart() {
     // Dynamic scene resolution scaling (live preset switching) works on all GPUs.
     // On GPUs without D32S8 blit support, UI depth is cleared instead of copied from scene.
     if (!scaled_session) {
-        scene_targets.SetSize(SceneResolution::ForPreset(active ? preset : 0,
+        scene_targets.SetSize(SceneResolution::ForPreset(active ? scene_preset : 0,
                                                         {target_width, target_height}));
         render_width = scene_targets.Size().width;
         render_height = scene_targets.Size().height;
@@ -356,6 +485,7 @@ bool TemporalUpscaler::OnFrameStart() {
     snapshot_taken = false;
     opaque_valid = false;
     mask_ready = false;
+    resolve_copy = {};
     // Halton(2, 3); the menu or toggle 1 << 25 disables it.
     if (!jitter_on) {
         jitter = {};
@@ -363,10 +493,12 @@ bool TemporalUpscaler::OnFrameStart() {
     }
     // CameraMotion::OnDisplayPass has already cleared Depth(). Use the context's render
     // size, which survives the frame boundary (Performance 960 -> 1920 needs 32 phases).
-    const u32 phases = Scaled() ? Motion::JitterPhases(render_width, target_width)
+    // lbp3: F108: 8 x (output / render)^2 phases for super resolution (NVIDIA's guidance).
+    const u32 phases = sr_session ? LbpUpscaling::JitterPhases(sr_render_width, sr_out_width)
+        : Scaled() ? Motion::JitterPhases(render_width, target_width)
         : Motion::JitterPhases(scene_targets.Size().width, 1920);
     jitter_index = jitter_index % phases + 1;
-    jitter = {Halton(jitter_index, 2) - 0.5f, Halton(jitter_index, 3) - 0.5f};
+    jitter = LbpUpscaling::Jitter(jitter_index);
     return changed;
 }
 
@@ -625,6 +757,7 @@ void TemporalUpscaler::CreatePipelines() {
         }));
     }
     merge_pipeline = compute(UPSCALE_MERGE_COMP, *merge_pipeline_layout);
+    merge_ldr_pipeline = compute(UPSCALE_MERGE_LDR_COMP, *merge_pipeline_layout);
     storage_layout(3, reactive_desc_layout, reactive_pipeline_layout, 3 * sizeof(float));
     reactive_pipeline = compute(UPSCALE_REACTIVE_COMP, *reactive_pipeline_layout);
     storage_layout(2, taa_sharpen_desc_layout, taa_sharpen_pipeline_layout, sizeof(float));
@@ -841,8 +974,19 @@ void TemporalUpscaler::ExtraSharpen(vk::CommandBuffer cmdbuf, vk::Image target, 
                                     u32 h, vk::ImageView supplied_view) {
     const auto& settings = BbSettings::Get();
     // fsr4vk has no internal RCAS. Its full sharpening range is applied here.
-    const bool host_sharpen = BbSettings::UsesHostSharpen(settings.upscaler, UseFsr4());
-    const float extra = std::clamp(settings.sharpness.load(), 0.0f, 2.0f) - (host_sharpen ? 0.0f : 1.0f);
+    // lbppc (smear report, 0.2.0-beta1): DLSS has ignored its InSharpness since DLSS 2.5.1, so the menu's Sharpness
+    // (0.30 by default, RCAS in FSR 3.1) did nothing with DLSS: DLSS was the only unsharpened upscaler.
+    // DLSS now gets the full range here, as FSR 4 has (measured: G1-NOTES "DLSS smear report");
+    // LBPPC_DLSS_SHARPEN=0: none, as before.
+    static const bool dlss_sharpen = [] {
+        const char* v = std::getenv("LBPPC_DLSS_SHARPEN");
+        return !(v && v[0] == '0');
+    }();
+    const bool host_sharpen =
+        BbSettings::UsesHostSharpen(settings.upscaler, UseFsr4()) || (dlss_sharpen && UseDlss());
+    // 0.2.0-beta2: DLSS's own Sharpness (dlss_sharpness, 0.50 by default); the shared one for the others.
+    const float extra = std::clamp(BbSettings::SharpnessFor(settings, UseDlss()), 0.0f, 2.0f) -
+                        (host_sharpen ? 0.0f : 1.0f);
     if (!settings.sharpen || extra <= 0.0f) {
         return;
     }
@@ -1107,31 +1251,47 @@ bool TemporalUpscaler::RecordReactive(vk::ImageView color_view) {
 
 void TemporalUpscaler::Run() {
     if (auto* profiler = GpuProfiler::Get()) {
-        const char* label = BbSettings::Get().upscaler == BbSettings::UpscalerTaa
-            ? "upscaler Run (TAA)" : "upscaler Run (FSR)";
+        const char* label = BbSettings::Get().upscaler == BbSettings::UpscalerTaa ? "upscaler Run (TAA)"
+                            : UseDlss()                                         ? "upscaler Run (DLSS)"
+                                                                                : "upscaler Run (FSR)";
         profiler->Mark(0xF5A0'0000ull ^ std::hash<std::string_view>{}(label),
                        [label] { return std::string{label}; });
     }
     auto& color = texture_cache.GetImage(scene_color);
-    auto& depth = texture_cache.GetImage(camera_motion.Depth());
-    const u32 ow = color.info.size.width, oh = color.info.size.height;
-    const bool reduced = ReducedScene(color) && scene_targets.EligibleScene(depth);
-    const u32 w = reduced ? scene_targets.Size().width : ow;
-    const u32 h = reduced ? scene_targets.Size().height : oh;
-    if (color.info.pixel_format != vk::Format::eR16G16B16A16Sfloat ||
-        depth.info.size.width != ow || depth.info.size.height != oh ||
+    // lbppc (M-R13): F108 super resolution: the depth noted at the trigger, render size in, the display buffers'
+    // (output) size out. The LBP3 profile's scene colour is RGBA8 (tonemapped, after SMAA).
+    const bool sr = sr_session;
+    auto& depth = texture_cache.GetImage(sr ? sr_scene_depth : camera_motion.Depth());
+    const u32 cw = color.info.size.width, ch = color.info.size.height;
+    const u32 ow = sr ? sr_out_width : cw, oh = sr ? sr_out_height : ch;
+    const bool reduced = !sr && ReducedScene(color) && scene_targets.EligibleScene(depth);
+    const u32 w = reduced ? scene_targets.Size().width : cw;
+    const u32 h = reduced ? scene_targets.Size().height : ch;
+    const bool ldr = profile && color.info.pixel_format == vk::Format::eR8G8B8A8Unorm;
+    if ((color.info.pixel_format != vk::Format::eR16G16B16A16Sfloat && !ldr) ||
+        depth.info.size.width != cw || depth.info.size.height != ch || ow < w || oh < h ||
         !(color.usage_flags & vk::ImageUsageFlagBits::eStorage)) {
+        static bool warned = false;
+        if (profile && !warned) {
+            warned = true;
+            std::printf("Upscaler: scene colour %s %ux%u / depth %ux%u not usable, skipped\n",
+                        vk::to_string(color.info.pixel_format).c_str(), cw, ch, depth.info.size.width,
+                        depth.info.size.height);
+        }
         return;
     }
-    if (!EnsureResources(w, h, ow, oh, true)) {
+    if (!EnsureResources(w, h, ow, oh, !ldr)) {
         failed = true;
         return;
+    }
+    if (profile) {
+        CameraCutReset();
     }
     const auto depth_format = depth.info.pixel_format;
     const auto depth_view =
         CachedView(depth, depth_format, vk::ImageAspectFlagBits::eDepth);
     const auto color_view =
-        CachedView(color, vk::Format::eR16G16B16A16Sfloat, vk::ImageAspectFlagBits::eColor);
+        CachedView(color, color.info.pixel_format, vk::ImageAspectFlagBits::eColor);
 
     scheduler.EndRendering();
     runtime.Transit(&depth, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eComputeShader,
@@ -1203,13 +1363,13 @@ void TemporalUpscaler::Run() {
         dispatched = RecordFsr4(
             cmdbuf, {input_color, input_color_view, w, h, color.info.pixel_format},
             {input_depth, input_depth_view, w, h, depth_format, vk::ImageAspectFlagBits::eDepth}, w,
-            h, ow, oh, frame_ms, true, &produced);
+            h, ow, oh, frame_ms, !ldr, &produced);
     } else if (UseDlss()) {
         dispatched = RecordDlss(
             cmdbuf,
             {input_color, input_color_view, color.info.pixel_format, vk::ImageAspectFlagBits::eColor, w, h},
             {input_depth, input_depth_view, depth_format, vk::ImageAspectFlagBits::eDepth, w, h}, w, h,
-            ow, oh, frame_ms, true);
+            ow, oh, frame_ms, !ldr);
     } else {
         FfxVkPortableUpscaleDispatchInfo info{};
         info.structSize = sizeof(info);
@@ -1249,7 +1409,7 @@ void TemporalUpscaler::Run() {
         info.frameTimeMilliseconds = frame_ms;
         info.preExposure = 1.0f;
         info.cameraNear = camera_motion.Near();
-        info.cameraFar = 3000.0f;
+        info.cameraFar = profile ? camera_motion.FarPlane(100000.0f) : 3000.0f;
         info.cameraVerticalFovRadians = camera_motion.VerticalFov();
         info.viewSpaceToMeters = 1.0f;
         // RCAS strength 0..1 (menu, BB_FSR_SHARPNESS); jitter at 1:1 softens the image slightly.
@@ -1261,7 +1421,8 @@ void TemporalUpscaler::Run() {
     
         FfxVkPortableUpscaleCreateInfo create_info{};
         create_info.structSize = sizeof(create_info);
-        create_info.flags = FFX_VK_PORTABLE_CONTEXT_HDR_COLOR_INPUT | FFX_VK_PORTABLE_CONTEXT_AUTO_EXPOSURE;
+        create_info.flags = ldr ? 0u
+                                : FFX_VK_PORTABLE_CONTEXT_HDR_COLOR_INPUT | FFX_VK_PORTABLE_CONTEXT_AUTO_EXPOSURE;
         create_info.maxRenderSize = {w, h};
         create_info.maxOutputSize = {ow, oh};
         if (const u64 issues = ffxVkPortableValidateUpscaleDispatchInfo(&create_info, &info)) {
@@ -1279,11 +1440,39 @@ void TemporalUpscaler::Run() {
             dispatched = true;
         }
     }
+    if (auto* profiler = GpuProfiler::Get()) {
+        // lbppc (smear fix): the upscaler's own GPU time ends here (DLSS K vs M cost, LBP3_GPU_PROFILE=1).
+        profiler->Mark(0xF5A0'0001ull, [] { return std::string{"after the upscaler"}; });
+    }
     if (dispatched) {
-        reset = false;
-        dispatched_last_frame = true;
         if (BbSettings::Get().upscaler != BbSettings::UpscalerTaa) {
             ExtraSharpen(cmdbuf, produced.image, false, ow, oh, produced.view);
+        }
+        // lbppc (smear fix): BB_DUMP_TRIGGER=<file>: the upscaler's inputs and (sharpened, as shown) output of the next
+        // BB_DUMP_FRAMES frames (numbers only; tools read them), with this frame's jitter and camera step in the log.
+        if (const int dump = DumpFrame(); dump >= 0) {
+            float move = -1.0f, turn = -1.0f;
+            camera_motion.FrameStep(move, turn);
+            std::printf("Upscaler dump %d: %s %ux%u -> %ux%u, jitter %.4f %.4f, reset %d, camera step %.3f %.4f deg, "
+                        "jitter sign %d\n",
+                        dump, UseDlss() ? "dlss" : UseFsr4() ? "fsr4" : "fsr3", w, h, ow, oh, jitter[0], jitter[1],
+                        int(reset), move, turn, BbToggle::Disabled(1u << 26) ? -1 : 1);
+            g_upscaler_dumped = dump;
+            DumpImages(instance, scheduler, cmdbuf, dump,
+                       {{input_color, w, h, 4, "input", "rgba"},
+                        {vk::Image(motion_image), w, h, 4, "motion", "rg16f"},
+                        {produced.image, ow, oh, 8, "output", "rgba16f"}});
+            DumpImages(instance, scheduler, cmdbuf, dump,
+                       {{input_depth, w, h, 4, "depth", "f32", vk::ImageAspectFlagBits::eDepth}});
+        }
+        reset = false;
+        dispatched_last_frame = true;
+        if (sr) {
+            // lbp3: F108: the result stays at the output size; the display pass reads it.
+            RecordSrCompose(cmdbuf, produced.view, color_view, w, h, ow, oh);
+            if (fsr4)
+                fsr4->ReleaseOutput(cmdbuf);
+            return;
         }
         // The result replaces the scene color's RGB (its alpha carries data for the post).
         own_barrier(produced.image, vk::ImageLayout::eGeneral, all, rw, vk::ImageLayout::eGeneral,
@@ -1334,7 +1523,8 @@ void TemporalUpscaler::Run() {
                              ? 1
                          : debug_view == BbSettings::DebugMotion ? 2
                                                                  : 0;
-        cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, *merge_pipeline);
+        cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute,
+                            ldr ? *merge_ldr_pipeline : *merge_pipeline);
         cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, *merge_pipeline_layout, 0,
                                     writes);
         cmdbuf.pushConstants(*merge_pipeline_layout, vk::ShaderStageFlagBits::eCompute, 0,
@@ -1342,6 +1532,28 @@ void TemporalUpscaler::Run() {
         cmdbuf.dispatch((ow + 7) / 8, (oh + 7) / 8, 1);
         if (fsr4)
             fsr4->ReleaseOutput(cmdbuf);
+        // lbp3 F51 RESOLVEDCOPY: the SMAA blend target still holds the jittered scene; the pause menu's
+        // see-through panels draw their UI over it and composite it (the background behind the Settings menu
+        // shook). It gets the resolved scene too.
+        if (ldr && resolve_copy && resolve_copy != scene_color && ResolvedCopyOn()) {
+            auto& copy = texture_cache.GetImage(resolve_copy);
+            if (copy.info.size.width == ow && copy.info.size.height == oh &&
+                copy.info.pixel_format == color.info.pixel_format) {
+                runtime.Transit(&color, vk::ImageLayout::eTransferSrcOptimal,
+                                vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferRead);
+                runtime.Transit(&copy, vk::ImageLayout::eTransferDstOptimal,
+                                vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferWrite);
+                runtime.FlushBarriers();
+                const vk::ImageCopy region{
+                    .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                    .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                    .extent = {ow, oh, 1},
+                };
+                scheduler.CommandBuffer().copyImage(color.GetImage(), vk::ImageLayout::eTransferSrcOptimal,
+                                                    copy.GetImage(), vk::ImageLayout::eTransferDstOptimal,
+                                                    region);
+            }
+        }
     }
 }
 
@@ -1386,7 +1598,16 @@ void TemporalUpscaler::CaptureFrameGen() {
     const auto cmdbuf = scheduler.CommandBuffer();
     // The motion vectors the upscaler gets: camera and object motion, previous minus current.
     if (const vk::ImageView motion = frame_generator->BeginCapture(cmdbuf, depth_view, w, h)) {
-        camera_motion.RecordMotion(cmdbuf, depth_view, motion, w, h);
+        // lbppc: DLSS Frame Generation reads its vectors as screen fractions (the bridge's mvecScale
+        // is 1; NGX "normalizes [them] to [-1,1]" with it): pixels were 1920 times too long.
+        // LBPPC_DLSS_FG_MVEC=pixels gives it pixels as before.
+        static const bool dlss_pixels = [] {
+            const char* env = std::getenv("LBPPC_DLSS_FG_MVEC");
+            return env && std::strcmp(env, "pixels") == 0;
+        }();
+        const bool normalized = !dlss_pixels &&
+            BbSettings::Get().ActiveFrameGen() == BbSettings::FrameGenDlss;
+        camera_motion.RecordMotion(cmdbuf, depth_view, motion, w, h, normalized);
         // The camera the upscalers get (far plane 3000 when the projection's is infinite), and
         // its motion as clip-space matrices.
         FrameGenCamera camera{camera_motion.Near(), camera_motion.FarPlane(3000.0f),
@@ -1511,12 +1732,23 @@ std::array<u32, 2> TemporalUpscaler::SceneSize(u32 w, u32 h) const {
 
 float TemporalUpscaler::SceneMipBias() const {
     if (!Active() || BbSettings::Get().upscaler == BbSettings::UpscalerTaa) return 0.0f;
+    // lbp3: F108: textures at the output's detail, log2(render / output) (LBPPC_SR_MIPBIAS=0 off).
+    if (sr_session) {
+        static const bool on = [] {
+            const char* v = std::getenv("LBPPC_SR_MIPBIAS");
+            return !(v && v[0] == '0');
+        }();
+        return on ? std::log2(float(sr_render_width) / float(sr_out_width)) : 0.0f;
+    }
+    if (profile) return 0.0f;
     const float render = float(BbSettings::Get().active_render_width.load());
     const float output = float(Scaled() ? target_width : 1920u);
     return render > 0.0f && render < output ? std::log2(render / output) : 0.0f;
 }
 
 bool TemporalUpscaler::Scaled() const {
+    // Profiles anti-alias (or super-resolve) at the game's own render size; output and UI stay the game's.
+    if (profile) return false;
     return scaled_session || target_width != 1920 || target_height != 1080;
 }
 
@@ -2153,6 +2385,20 @@ bool TemporalUpscaler::RedirectDepth(VideoCore::ImageId depth, Target& target) {
 bool TemporalUpscaler::RedirectSampled(VideoCore::ImageId image,
                                        const VideoCore::ImageViewInfo& info, vk::ImageView& view,
                                        vk::ImageLayout& layout) {
+    if (sr_redirect && image == sr_source && sr_image) {
+        // lbp3: F108: the composed output-size scene, in the game's view format and swizzle.
+        view = Mirror(vk::Image(sr_image), sr_views, info.format, info.mapping);
+        layout = vk::ImageLayout::eGeneral;
+        static int logged = 0;
+        if (logged < 3) {
+            ++logged;
+            const auto& src = texture_cache.GetImage(image);
+            std::printf("Upscaler: F108 display pass reads the %ux%u output for %s %ux%u\n", sr_width,
+                        sr_height, vk::to_string(src.info.pixel_format).c_str(), src.info.size.width,
+                        src.info.size.height);
+        }
+        return true;
+    }
     if (!display_redirect || image != ui_color) {
         return false;
     }
@@ -2289,7 +2535,20 @@ bool TemporalUpscaler::RecordDlss(vk::CommandBuffer cmdbuf, const Dlss::Resource
                                   const Dlss::Resource& depth, u32 w, u32 h, u32 ow, u32 oh,
                                   float frame_ms, bool hdr) {
     Dlss* dlss = Dlss::Get();
-    const Dlss::FeatureDesc desc{w, h, ow, oh, Dlss::QualityForScale(float(ow) / float(w)), hdr};
+    // lbp3 F113 (merge G3): the DLSS model, lbppc.ini dlss_model; LBPPC_F113_DLSS_MODEL (LBP3_F113_DLSS_MODEL)
+    // overrides it: a number or E/F/J/K/L/M. 0 = DLSS 4.5 (M; L at Ultra Performance), 1 = NVIDIA's own choice (K
+    // at DLAA / Quality / Balanced): LbpUpscaling::DlssPreset. A change makes a new feature (FeatureDesc differs), as
+    // a size change does.
+    static const int env_model = [] {
+        const char* e = std::getenv("LBPPC_F113_DLSS_MODEL");
+        if (!e || !e[0]) return -1;
+        if (e[0] >= 'A' && e[0] <= 'O') return e[0] - 'A' + 1;
+        if (e[0] >= 'a' && e[0] <= 'o') return e[0] - 'a' + 1;
+        return std::atoi(e);
+    }();
+    const int model = env_model >= 0 ? env_model : BbSettings::Get().dlss_model.load();
+    const int quality = Dlss::QualityForScale(float(ow) / float(w));
+    const Dlss::FeatureDesc desc{w, h, ow, oh, quality, hdr, LbpUpscaling::DlssPreset(model, quality)};
     bool ok = true;
     if (!dlss->HasFeature(desc)) {
         // The previous feature may still be in use by submitted work; `cmdbuf` stays open.
@@ -2297,6 +2556,11 @@ bool TemporalUpscaler::RecordDlss(vk::CommandBuffer cmdbuf, const Dlss::Resource
         dlss->ReleaseFeature();
         ok = dlss->CreateFeature(cmdbuf, desc);
         reset = true;
+        // NGX has no way to read the preset back (nvngx_dlss.dll 310.9.1 has only the Hint keys): this is what was
+        // asked; the GPU time (LBP3_GPU_PROFILE=1, "upscaler Run (DLSS)") tells K from M.
+        std::printf("DLSS: model asked: %s (dlss_model %d, %s)\n", LbpUpscaling::DlssPresetName(desc.preset), model,
+                    std::array{"DLAA", "Quality", "Balanced", "Performance", "Ultra Performance"}[std::clamp(
+                        quality, 0, 4)]);
     }
     if (ok) {
         // The jitter and motion vectors FSR 3 gets: render pixels, current to previous.
@@ -2313,7 +2577,7 @@ bool TemporalUpscaler::RecordDlss(vk::CommandBuffer cmdbuf, const Dlss::Resource
             .jitter_y = sign * jitter[1],
             .reset = reset,
             .frame_ms = frame_ms,
-            .sharpness = settings.sharpen ? std::min(settings.sharpness.load(), 1.0f) : 0.0f,
+            .sharpness = settings.sharpen ? std::min(BbSettings::SharpnessFor(settings, true), 1.0f) : 0.0f,
         });
         // A DLSS interposer (OptiScaler's Vulkan-on-D3D12 bridge) may continue the recording in
         // another command buffer; dynamic state set before Evaluate is then undefined there.

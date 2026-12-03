@@ -15,6 +15,8 @@
 #define _GNU_SOURCE
 #include "runtime.h"
 #include "gpu/bbgpu.h"
+/* gpu/shim/lbp3_record.cpp (merge M-R7): every buffer the game outputs, after volume, for a video's sound. */
+void lbp3_record_audio(int port, const void *data, int frames, int channels, int is_float);
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -291,6 +293,9 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
             }
         }
         if (p->dump) fwrite(converted,1,out_bytes,p->dump);
+        /* Video recording's sound (gpu/shim/lbp3_record.cpp, from LittleBigPlanet 3 PC; merge M-R7): nothing
+         * unless a recording with audio runs. */
+        lbp3_record_audio((int)(p-ports),converted,p->frames,p->out_channels,p->is_float);
         if (p->stats) {
             uint64_t now=now_ns();
             if (!p->stat_start_ns) { p->stat_start_ns=now; p->stat_min_queued=1<<30; }

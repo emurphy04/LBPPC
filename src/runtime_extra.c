@@ -68,7 +68,6 @@ static ABI int32_t safe_area(SafeArea *info) {
     info->ratio=1.0f;
     return ORBIS_OK;
 }
-static ABI int32_t pad_light_bar(int32_t handle,const void *color) { (void)handle; (void)color; return ORBIS_OK; }
 static ABI int32_t voice_port_attr(uint32_t port,int32_t attr,void *value,uint32_t size) {
     (void)port; (void)attr;
     if (value && size) memset(value,0,size);
@@ -164,7 +163,9 @@ static ABI int32_t error_dialog_open(const int32_t *param) {
 }
 static ABI int32_t dialog_ready(void) { return 1; }
 typedef struct { int32_t mode, result, button; uint8_t rest[60]; } SaveDialogResult;
+int runtime_save_dialog_result(unsigned char *out); /* runtime_services.c (merge M-R8: the save list) */
 static ABI int32_t save_dialog_result(SaveDialogResult *result) {
+    if (result && runtime_save_dialog_result((unsigned char *)result)) return ORBIS_OK; /* the list's answer */
     if (result) { result->result=0; result->button=0; }
     return ORBIS_OK;
 }
@@ -424,12 +425,6 @@ static ABI int32_t thread_set_param(void *thread,int32_t policy,const void *para
 }
 
 /* Trophies Bloodborne never used: nothing is unlocked yet. */
-static ABI int32_t trophy_unlock_state(int32_t ctx,int32_t handle,uint32_t *flags,uint32_t *count) {
-    (void)ctx; (void)handle;
-    if (flags) memset(flags,0,16); /* SceNpTrophyFlagArray: 128 bits */
-    if (count) *count=0;
-    return ORBIS_OK;
-}
 /* Store icon, commerce dialog and in-game messages: offline, nothing to show or send. */
 static ABI int32_t zero_result(void *result) { if (result) memset(result,0,32); return ORBIS_OK; }
 static ABI int32_t np_new_id(void) { static int32_t next=1; return next++; }
@@ -439,6 +434,23 @@ static ABI int32_t np_new_id(void) { static int32_t next=1; return next++; }
 static ABI int32_t np_message_local(void) {
     const char *user=getenv("LBPPC_NP_USER"), *shadnet=getenv("BB_SHADNET_NPID");
     return (user && *user) || (shadnet && *shadnet) ? ORBIS_OK : NP_SIGNED_OUT;
+}
+/* sceNpInGameMessageSendData(context, to, data): data is SceNpInGameMessageData, 512 bytes and their size. Dropped as
+ * above; online the log says so (the first 5, then every 100th), to see in co-op logs whether LBP3 sends any (#34,
+ * #49, #72: a player held, or "failed to load your profile"). */
+static ABI int32_t np_message_send(int32_t context,const void *to,const unsigned char *data) {
+    (void)context; (void)to;
+    static int online=-1;
+    static unsigned long sent;
+    if (online<0) { const char *v=getenv("BB_ONLINE"); online=v && v[0]=='1'; }
+    const unsigned long n=__atomic_add_fetch(&sent,1,__ATOMIC_RELAXED);
+    if (online && (n<=5 || n%100==0)) {
+        uint64_t size=0;
+        if (data) memcpy(&size,data+512,sizeof(size));
+        printf("Co-op: in-game message %lu dropped (%llu bytes; there is no PSN to carry it)\n",n,
+               (unsigned long long)(size<=512 ? size : 0));
+    }
+    return np_message_local();
 }
 static ABI int32_t coredump_write(const void *data,uint64_t size) { (void)data; return (int32_t)size; }
 /* Content search (other installed content): nothing besides this game. */
@@ -1143,13 +1155,11 @@ static const RuntimeExport exports[]={
     {"sceNpWebApiCreateHandle",new_object}, {"sceNpWebApiDeleteHandle",ok_void},
     {"sceNpWebApiCreateServicePushEventFilter",new_object}, {"sceNpWebApiDeleteServicePushEventFilter",ok_void},
     {"sceNpWebApiRegisterServicePushEventCallback",new_object}, {"sceNpWebApiGetErrorCode",webapi_error},
-    {"sceNpTrophyDestroyHandle",ok_void}, {"sceNpTrophyDestroyContext",ok_void},
-    {"sceNpTrophyGetTrophyUnlockState",trophy_unlock_state},
     {"sceNpCommerceDialogGetResult",zero_result}, {"sceNpCommerceShowPsStoreIcon",ok_void},
     {"sceNpCommerceHidePsStoreIcon",ok_void},
     {"sceNpInGameMessageInitialize",np_new_id}, {"sceNpInGameMessageTerminate",ok_void},
     {"sceNpInGameMessageCreateHandle",np_new_id}, {"sceNpInGameMessageDeleteHandle",ok_void},
-    {"sceNpInGameMessagePrepare",np_message_local}, {"sceNpInGameMessageSendData",np_message_local},
+    {"sceNpInGameMessagePrepare",np_message_local}, {"sceNpInGameMessageSendData",np_message_send},
     {"sceCoredumpWriteUserData",coredump_write},
     {"sceGameCustomDataDialogInitialize",ok_void}, {"sceGameCustomDataDialogTerminate",ok_void},
     {"sceGameCustomDataDialogOpen",custom_dialog_open}, {"sceGameCustomDataDialogClose",ok_void},
@@ -1169,7 +1179,7 @@ static const RuntimeExport exports[]={
     {"sceFiberOptParamInitialize",fiber_opt_init}, {"_sceFiberInitializeImpl",fiber_init},
     {"sceFiberFinalize",fiber_finalize}, {"sceFiberRun",fiber_run}, {"sceFiberReturnToThread",fiber_return_to_thread},
     {"sceFiberGetSelf",fiber_get_self}, {"sceFiberGetInfo",fiber_get_info},
-    {"sceSystemServiceGetDisplaySafeAreaInfo",safe_area}, {"scePadSetLightBar",pad_light_bar},
+    {"sceSystemServiceGetDisplaySafeAreaInfo",safe_area},
     {"sceVoiceGetPortAttr",voice_port_attr},
     {"sceRtcCheckValid",rtc_check_valid}, {"sceRtcTickAddMinutes",rtc_add_minutes},
     {"sceCameraIsAttached",camera_attached}, {"sceCameraOpen",camera_open}, {"sceCameraClose",camera_not_open},

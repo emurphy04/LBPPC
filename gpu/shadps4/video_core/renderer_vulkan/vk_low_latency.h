@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <mutex>
+
 #include "common/types.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 
@@ -29,6 +31,10 @@ void Init(const Instance& instance);
 
 /// Reflex: the swapchain the markers and the sleep go to (null while it is recreated).
 void OnSwapchain(vk::SwapchainKHR swapchain);
+/// lbppc (merge M-R10): held around vkQueuePresentKHR. The present externally synchronizes the swapchain, and the
+/// markers and the sleep use it from other threads (validation: Threading-MultipleThreads, vkSetLatencyMarkerNV
+/// against vkQueuePresentKHR, during live window resizes).
+std::mutex& SwapchainMutex();
 /// Reflex: chained into the swapchain's create info while Reflex is on.
 const void* SwapchainCreateNext();
 

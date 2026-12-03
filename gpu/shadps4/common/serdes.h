@@ -80,8 +80,27 @@ struct Writer {
     template <typename T>
         requires(!Container<T>)
     void Write(const T& value) {
-        const auto size = sizeof(value);
-        Write(&value, size);
+        // lbppc: written as a copy without its padding (and unused bitfield bits), which hold
+        // whatever was in that memory before: the cache files, and the shader list made from
+        // them (tools/shader_list.py), hold the fields only.
+        alignas(T) u8 copy[sizeof(T)];
+        std::memcpy(copy, &value, sizeof(T));
+        ClearPadding(reinterpret_cast<T*>(copy));
+        Write(copy, sizeof(T));
+    }
+
+    /// The padding bits of a T in place (zeroed).
+    template <typename T>
+    static void ClearPadding(T* value) {
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_clear_padding)
+        __builtin_clear_padding(value);
+#define LBPPC_CLEAR_PADDING 1
+#endif
+#endif
+#ifndef LBPPC_CLEAR_PADDING
+#error "the pipeline cache needs __builtin_clear_padding (Clang 16 or GCC 11 and later)"
+#endif
     }
 
     void Write(const auto& v) {

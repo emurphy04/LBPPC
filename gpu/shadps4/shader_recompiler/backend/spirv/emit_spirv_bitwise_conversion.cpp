@@ -231,7 +231,11 @@ Id EmitUnpackSnorm2_10_10_10(EmitContext& ctx, Id value) {
     const auto as_float{ctx.OpConvertSToF(ctx.F32[4], unpacked)};
     const auto snorm_div{ctx.ConstantComposite(ctx.F32[4], ctx.ConstF32(511.f), ctx.ConstF32(511.f),
                                                ctx.ConstF32(511.f), ctx.ConstF32(1.f))};
-    return ctx.OpFDiv(ctx.F32[4], as_float, snorm_div);
+    // lbp3 P6: GCN (and VK A2B10G10R10_SNORM) clamp to -1: -512/511 and a 2-bit W of -2
+    // (often a tangent's bitangent sign) must read -1.0, not -1.002 / -2.0.
+    const auto snorm_min{ctx.ConstantComposite(ctx.F32[4], ctx.ConstF32(-1.f), ctx.ConstF32(-1.f),
+                                               ctx.ConstF32(-1.f), ctx.ConstF32(-1.f))};
+    return ctx.OpFMax(ctx.F32[4], ctx.OpFDiv(ctx.F32[4], as_float, snorm_div), snorm_min);
 }
 
 Id EmitPackUint2_10_10_10(EmitContext& ctx, Id value) {

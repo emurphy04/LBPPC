@@ -1,0 +1,142 @@
+diff --git a/src/ffx_vk_fsr3_3_1_6_framegen.cpp b/src/ffx_vk_fsr3_3_1_6_framegen.cpp
+index 0b276c8..72ed585 100644
+--- a/src/ffx_vk_fsr3_3_1_6_framegen.cpp
++++ b/src/ffx_vk_fsr3_3_1_6_framegen.cpp
+@@ -12,6 +12,7 @@
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <new>
+ #include <vector>
+@@ -320,6 +321,14 @@ struct FfxVkFsr3_3_1_6FrameGenerationContext {
+         std::vector<FfxVkFsr3_3_1_5Resource> imports;
+     };
+     std::vector<RetainedFrame> retainedFrames;
++    /* lbppc diagnostics: LBPPC_FSR3_SCD_LOG=1: the optical flow's scene-change texels read back every
++     * frame (ring of 8), printed every 30th frame. */
++    VkBuffer scdBuffer = VK_NULL_HANDLE;
++    VkDeviceMemory scdMemory = VK_NULL_HANDLE;
++    uint32_t* scdMapped = nullptr;
++    VkBuffer ofBuffer = VK_NULL_HANDLE;
++    VkDeviceMemory ofMemory = VK_NULL_HANDLE;
++    int16_t* ofMapped = nullptr;
+ };
+ 
+ extern "C" FfxVkFsr3_3_1_6FrameGenerationResult
+@@ -364,6 +373,9 @@ ffxVkFsr3_3_1_6FrameGenerationContextCreate(
+     interpolationDescription.displaySize = {createInfo->displayWidth, createInfo->displayHeight};
+     interpolationDescription.backBufferFormat = to_ffx_format(context->colorFormat);
+     interpolationDescription.previousInterpolationSourceFormat = to_ffx_format(context->colorFormat);
++    /* lbppc test: LBPPC_FSR3_FI_FLAGS=<n>: frame interpolation's context flags (1 depth inverted, 2 infinite far). */
++    if (const char* flags = std::getenv("LBPPC_FSR3_FI_FLAGS"))
++        interpolationDescription.flags = static_cast<uint32_t>(std::strtoul(flags, nullptr, 0));
+     if (result == FFX_OK)
+         result = ffxFrameInterpolationContextCreate(&context->interpolation, &interpolationDescription);
+     if (result != FFX_OK)
+@@ -642,9 +654,104 @@ ffxVkFsr3_3_1_6FrameGenerationContextRecordDispatch(
+     dispatch.dilatedMotionVectors = context->dilatedMotionVectors.resource;
+     dispatch.reconstructedPrevDepth = context->reconstructedPreviousDepth.resource;
+     dispatch.distortionField = distortionResource;
++    /* lbppc test: LBPPC_FSR3_FI_DISPATCH_FLAGS=<n>: FI's debug drawing (1 tear lines, 2 reset/scene-change bars). */
++    static const uint32_t debugFlags = [] {
++        const char* env = std::getenv("LBPPC_FSR3_FI_DISPATCH_FLAGS");
++        return env ? static_cast<uint32_t>(std::strtoul(env, nullptr, 0)) : 0u;
++    }();
++    dispatch.flags = debugFlags;
++    if (debugFlags && info->frameId % 30u == 0u) {
++        std::fprintf(stdout, "FSR 3.1 dispatch: frame %llu (prepared %llu) reset %d\n",
++                     (unsigned long long)info->frameId, (unsigned long long)context->frameId, int(dispatch.reset));
++        std::fflush(stdout);
++    }
+     const FfxErrorCode result = ffxFrameInterpolationDispatch(&context->interpolation, &dispatch);
+     if (result != FFX_OK)
+         return result_from_ffx(result);
++    static const bool scdLog = [] {
++        const char* env = std::getenv("LBPPC_FSR3_SCD_LOG");
++        return env && env[0] == '1';
++    }();
++    if (scdLog && context->opticalFlowScd.image) {
++        if (!context->scdBuffer) {
++            VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
++            bufferInfo.size = 8u * 16u;
++            bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
++            vkCreateBuffer(context->device, &bufferInfo, nullptr, &context->scdBuffer);
++            VkMemoryRequirements requirements{};
++            vkGetBufferMemoryRequirements(context->device, context->scdBuffer, &requirements);
++            VkMemoryAllocateInfo allocationInfo{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
++            allocationInfo.allocationSize = requirements.size;
++            allocationInfo.memoryTypeIndex = find_memory_type(
++                context->physicalDevice, requirements.memoryTypeBits,
++                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
++            vkAllocateMemory(context->device, &allocationInfo, nullptr, &context->scdMemory);
++            vkBindBufferMemory(context->device, context->scdBuffer, context->scdMemory, 0u);
++            void* mapped = nullptr;
++            vkMapMemory(context->device, context->scdMemory, 0u, VK_WHOLE_SIZE, 0u, &mapped);
++            context->scdMapped = static_cast<uint32_t*>(mapped);
++            std::memset(mapped, 0xff, 8u * 16u);
++            /* and the optical flow's vectors (R16G16_SINT, one per 8x8 block), every 30th frame */
++            const uint32_t ofw = context->opticalFlowVector.resource.description.width;
++            const uint32_t ofh = context->opticalFlowVector.resource.description.height;
++            bufferInfo.size = VkDeviceSize(ofw) * ofh * 4u;
++            vkCreateBuffer(context->device, &bufferInfo, nullptr, &context->ofBuffer);
++            vkGetBufferMemoryRequirements(context->device, context->ofBuffer, &requirements);
++            allocationInfo.allocationSize = requirements.size;
++            allocationInfo.memoryTypeIndex = find_memory_type(
++                context->physicalDevice, requirements.memoryTypeBits,
++                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
++            vkAllocateMemory(context->device, &allocationInfo, nullptr, &context->ofMemory);
++            vkBindBufferMemory(context->device, context->ofBuffer, context->ofMemory, 0u);
++            vkMapMemory(context->device, context->ofMemory, 0u, VK_WHOLE_SIZE, 0u, &mapped);
++            context->ofMapped = static_cast<int16_t*>(mapped);
++        }
++        const uint32_t ofw = context->opticalFlowVector.resource.description.width;
++        const uint32_t ofh = context->opticalFlowVector.resource.description.height;
++        if (context->frameId % 30u == 10u) {
++            /* copied at frame % 30 == 0; read 10 frames later */
++            double sum = 0.0;
++            uint32_t nonzero = 0u;
++            for (uint32_t k = 0; k < ofw * ofh; ++k) {
++                const int x = context->ofMapped[2u * k], y = context->ofMapped[2u * k + 1u];
++                sum += std::sqrt(double(x) * x + double(y) * y);
++                nonzero += (x | y) != 0;
++            }
++            std::fprintf(stdout, "FSR 3.1 optical flow: %ux%u blocks, mean length %.2f, nonzero %.1f%%\n", ofw, ofh,
++                         sum / (ofw * ofh), 100.0 * nonzero / (ofw * ofh));
++        }
++        if (context->frameId % 30u == 0u && context->frameId >= 8u) {
++            const uint32_t* v = context->scdMapped + ((context->frameId - 4u) % 8u) * 4u;
++            float change = 0.0f;
++            std::memcpy(&change, &v[0], sizeof(change));
++            std::fprintf(stdout, "FSR 3.1 scene change: frame %llu value %.3f history %#x groups %u\n",
++                         (unsigned long long)(context->frameId - 4u), change, v[1], v[2]);
++            std::fflush(stdout);
++        }
++        const VkCommandBuffer cmd = info->commandBuffer;
++        VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
++        barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
++        barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
++        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0u, 1u,
++                             &barrier, 0u, nullptr, 0u, nullptr);
++        VkBufferImageCopy copy{};
++        copy.bufferOffset = (context->frameId % 8u) * 16u;
++        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u};
++        copy.imageExtent = {3u, 1u, 1u};
++        vkCmdCopyImageToBuffer(cmd, context->opticalFlowScd.image, VK_IMAGE_LAYOUT_GENERAL, context->scdBuffer, 1u,
++                               &copy);
++        if (context->frameId % 30u == 0u) {
++            VkBufferImageCopy ofCopy{};
++            ofCopy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u};
++            ofCopy.imageExtent = {ofw, ofh, 1u};
++            vkCmdCopyImageToBuffer(cmd, context->opticalFlowVector.image, VK_IMAGE_LAYOUT_GENERAL, context->ofBuffer,
++                                   1u, &ofCopy);
++        }
++        barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
++        barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
++        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0u, 1u,
++                             &barrier, 0u, nullptr, 0u, nullptr);
++    }
+     context->retainedFrames.push_back({context->frameId, std::move(context->pendingImports)});
+     context->color = {};
+     context->prepared = false;

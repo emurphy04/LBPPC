@@ -92,8 +92,68 @@ public:
     /// This frame's sub-pixel jitter in pixels (screen x right, y down); zero when off and after
     /// the upscale (post and UI are not jittered).
     [[nodiscard]] std::array<float, 2> Jitter() const noexcept {
-        return done_this_frame ? std::array<float, 2>{} : jitter;
+        // lbp3: F108: in super resolution the scene ends at the trigger pixel shader too (sr_captured).
+        return done_this_frame || sr_captured ? std::array<float, 2>{} : jitter;
     }
+
+    // lbppc (0.2.0, M-R13): LittleBigPlanet 3 through the LBP3 scene profile (SceneProfile::UpscaleProfile, run.py
+    // sets it with a temporal upscaler), ported from LittleBigPlanet 3 PC's upscaler (sethlikepie, GPL-2.0-or-later):
+    // native-resolution anti-aliasing before the post composite (their profile path, F51 RESOLVEDCOPY) and F108/F109
+    // super resolution at the display pass with F114 UI depth and F116 alpha. Inputs: the profile's scene colour
+    // and depth, LBPPC's camera (LbpCamera) and object motion. Their F51 STABLEDEPTH and F61 OVERLAYAA (both off by
+    // default in their tree) stay out. docs/merge/G1-NOTES.md "Temporal upscalers (M-R12)".
+    /// Before a draw (the profile): the trigger pixel shader runs the native AA, or notes the SR inputs.
+    void OnPixelShader(u64 ps_hash);
+    /// A game profile (scene_profile.h) drives the inputs, not the Bloodborne detection.
+    [[nodiscard]] bool Profile() const noexcept {
+        return profile;
+    }
+    /// lbp3: F108: the jitter of a scene-depth draw into `color` with `depth`. In super resolution the upscale runs
+    /// at the display pass, so the overlays the game draws into the scene colour with the scene depth after the
+    /// trigger (level badges, the keyhole ring) keep the jitter (LBPPC_SR_OVERLAYJITTER=0: none).
+    [[nodiscard]] std::array<float, 2> JitterFor(VideoCore::ImageId color, VideoCore::ImageId depth) const noexcept {
+        if (sr_captured && !done_this_frame) {
+            static const bool on = [] {
+                const char* v = std::getenv("LBPPC_SR_OVERLAYJITTER");
+                return !(v && v[0] == '0');
+            }();
+            return on && color == sr_scene_color && depth == sr_scene_depth ? jitter : std::array<float, 2>{};
+        }
+        return Jitter();
+    }
+    /// The upscaler has run this frame (later draws are post / UI).
+    [[nodiscard]] bool Resolved() const noexcept {
+        return done_this_frame;
+    }
+    bool StableDepth(VideoCore::ImageId, vk::ImageView&) const {
+        return false;
+    }
+    static bool StableDepthOn() {
+        return false;
+    }
+    /// F51 RESOLVEDCOPY: a draw of pixel shader `ps_hash` into `color` (the LBP3 SMAA blend pass names the image
+    /// holding a copy of the anti-aliased scene; the native AA writes the resolved scene there too).
+    void OnResolveTarget(u64 ps_hash, VideoCore::ImageId color);
+    static bool ResolvedCopyOn();
+    static u32 OverlayAAMode() {
+        return 0;
+    }
+    void OnPostDraw(VideoCore::ImageId, VideoCore::ImageId) {}
+    /// lbp3: F108: the display pass draw starts: the upscaler runs on this frame's scene colour (render size) into
+    /// an output-size image, and the display pass samples that image instead of the scene colour.
+    void OnDisplayPass();
+    /// lbp3: F108: any draw or dispatch after the display pass reads the scene colour again.
+    void EndDisplayRedirect() noexcept {
+        sr_redirect = false;
+    }
+    /// lbp3: F109 (LBPPC_F109_SRDISPLAY=0 off): the redirect lasts for every display-buffer draw of the display pass.
+    static bool SrDisplayOn();
+    /// An F108 super-resolution session (the render size below the display buffers' output size).
+    [[nodiscard]] bool SuperResolution() const noexcept {
+        return sr_session;
+    }
+    /// lbp3: F114 (LBPPC_F114_UIDEPTH=0 off).
+    static bool SrDisplayDepthOn();
 
     // Scaled presets.
 
@@ -118,12 +178,16 @@ public:
     bool RedirectColor(VideoCore::ImageId color, const VideoCore::ImageViewInfo& view,
                        Target& target);
     bool RedirectDepth(VideoCore::ImageId depth, Target& target);
+    /// lbp3 F114 UIDEPTH: in a super-resolution session the game draws UI into the output-size display buffer with
+    /// the render-size scene depth bound; `target` gets an output-size nearest copy of `depth` (refreshed once per
+    /// display pass), layout General. False when not applicable.
+    bool SrDisplayDepth(VideoCore::ImageId depth, u32 out_w, u32 out_h, Target& target);
     /// A sampled image replaced by the upscaled frame (the display pass).
     bool RedirectSampled(VideoCore::ImageId image, const VideoCore::ImageViewInfo& info,
                          vk::ImageView& view, vk::ImageLayout& layout);
     /// Whether RedirectSampled would replace `image` (it may record a barrier then).
     [[nodiscard]] bool RedirectsSampled(VideoCore::ImageId image) const {
-        return display_redirect && image == ui_color;
+        return (display_redirect && image == ui_color) || (sr_redirect && image == sr_source);
     }
 
     /// Presenter: the output-size display buffer standing in for the guest one at `address`.
@@ -313,6 +377,45 @@ private:
     vk::UniqueImageView extra_sharpen_view;
     u32 extra_sharpen_width = 0, extra_sharpen_height = 0;
     vk::UniqueImageView ui_storage_view;
+
+    // lbppc (M-R13): the LBP3 profile and F108 super resolution (ported from LittleBigPlanet 3 PC).
+    bool profile = false;     ///< SceneProfile::UpscaleProfile()
+    u64 trigger_ps = 0;       ///< the pixel shader the native AA runs before (the post composite)
+    int lbp_choice = 0;       ///< LbpUpscaling::Choice of this session (LBPPC_UPSCALING)
+    vk::UniquePipeline merge_ldr_pipeline; ///< RGBA8 scene colour (the profile)
+    VideoCore::ImageId resolve_copy{};     ///< F51 RESOLVEDCOPY: this frame's SMAA blend target
+    /// Camera cut (CUTRESET, their F90): history starts over when the camera jumps.
+    void CameraCutReset();
+    float cut_last_move = 0.0f, cut_last_turn = 0.0f;
+    u32 cut_resets = 0;
+    bool sr_session = false;
+    u32 sr_render_width = 0, sr_render_height = 0; ///< the patched render size
+    u32 sr_out_width = 0, sr_out_height = 0;       ///< the display buffers' (output) size
+    bool sr_redirect = false;                      ///< the display pass reads sr_image
+    bool sr_captured = false; ///< the scene colour / depth were noted at the trigger pixel shader
+    VideoCore::ImageId sr_scene_color{}, sr_scene_depth{};
+    VideoCore::ImageId sr_source{}; ///< the scene colour sr_image stands in for
+    VideoCore::UniqueImage sr_image;
+    vk::UniqueImageView sr_storage_view;
+    std::vector<MirrorView> sr_views;
+    u32 sr_width = 0, sr_height = 0;
+    u64 sr_runs = 0;
+    u64 display_passes = 0;
+    u64 sr_depth_pass = ~0ull;
+    VideoCore::ImageId sr_depth_src{};
+    VideoCore::UniqueImage sr_depth_image;
+    vk::UniqueImageView sr_depth_view;
+    u32 sr_depth_width = 0, sr_depth_height = 0;
+    vk::Format sr_depth_format{};
+    u64 sr_depth_copies = 0;
+    vk::UniqueDescriptorSetLayout sr_desc_layout;
+    vk::UniquePipelineLayout sr_pipeline_layout;
+    vk::UniquePipeline sr_pipeline;
+    /// Composes output_image (RGB) and the scene colour's alpha into sr_image.
+    void RecordSrCompose(vk::CommandBuffer cmdbuf, vk::ImageView output, vk::ImageView scene_view, u32 w,
+                         u32 h, u32 ow, u32 oh);
+    /// The session's choice, resolved against this GPU; writes upscalers.ini for the launcher.
+    void ResolveLbpChoice();
 };
 
 } // namespace Vulkan

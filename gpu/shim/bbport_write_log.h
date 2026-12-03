@@ -17,3 +17,23 @@ void NoteIntent(std::uint64_t address, const void* data, std::uint64_t size, Sou
 }
 
 extern "C" void bbgpu_dump_guest_writes(void* ucontext);
+
+// lbppc: the pipelines the driver is compiling right now (vkCreate*Pipelines), printed when the
+// game faults: a crash inside the driver's shader compiler (Intel igc64.dll, #66/#53) then names
+// the shaders it was building. Always on; a few stores per pipeline build.
+namespace BbCompileLog {
+/// A slot holding `what` (copied, cut to fit) until End; -1 when every slot is taken.
+int Begin(const char* kind, const char* what);
+void End(int slot);
+/// Runs fn(ctx), the driver's pipeline build. True when the driver's shader compiler faulted in it
+/// (Windows: an access violation in igc64.dll, Intel HD 620/630, #66/#53) and the build was
+/// abandoned: the loader's fault handler jumps back here (runtime_driver_fault_recover) and the
+/// caller leaves that pipeline unbuilt, so its draws are skipped instead of the game ending. The
+/// driver's own partial work is leaked. LBPPC_DRIVER_FAULT_GUARD=0 turns it off.
+bool GuardedCompile(void (*fn)(void*), void* ctx);
+/// build_result of a pipeline abandoned that way (not a VkResult): it is not made again.
+constexpr int kCompilerFault = -0x10000;
+/// Pipelines given up on after a compiler fault this run.
+unsigned CompilerFaults();
+}
+extern "C" void bbgpu_report_compiles(void);

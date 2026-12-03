@@ -24,6 +24,9 @@ static ABI int guest_gettimeofday(GuestTimeval *value,GuestTimezone *zone) {
     return 0;
 }
 uintptr_t runtime_time_resolve(const char *name) {
-    if (!strcmp(name,"n88vx3C5nW8#I#J")) return (uintptr_t)guest_gettimeofday;
+    /* gettimeofday has two scoped imports in the name table; keep both exact, instead of letting the
+     * kernel's name-only fallback resolve any suffix (which would also accept an unrelated scope). */
+    if (!strcmp(name,"n88vx3C5nW8#I#J") || !strcmp(name,"n88vx3C5nW8#p#J"))
+        return (uintptr_t)guest_gettimeofday;
     return 0;
 }

@@ -3,10 +3,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
+#include <deque>
+#include <thread>
 #include <vector>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <time.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #ifndef _WIN32
 #include <sys/resource.h>
 #endif
@@ -24,8 +31,10 @@
 #include "core/libraries/videoout/videoout_error.h"
 #include "imgui/renderer/imgui_core.h"
 #include "video_core/amdgpu/liverpool.h"
+#include "video_core/buffer_cache/lbppc_drawpos.h"
 #include "video_core/renderer_vulkan/vk_low_latency.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
+#include "lbp3_drawdiff.h" // lbp3 F75 (merge M-R8): their effect capture
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 
 extern "C" void bbgpu_note_game_frame(void); // gpu/bbgpu.h
@@ -33,12 +42,113 @@ extern "C" void bbgpu_note_game_frame(void); // gpu/bbgpu.h
 extern std::unique_ptr<Vulkan::Presenter> presenter;
 extern std::unique_ptr<AmdGpu::Liverpool> liverpool;
 
+// lbp3 (merge G2 API union): flips submitted by the guest and done, for their hang watchdog (bbgpu_flips_done).
+std::atomic<unsigned long long> g_lbp3_flips_submitted{0}, g_lbp3_flips_done{0};
+extern std::atomic<unsigned long long> g_lbp3_guest_flips; // gnmdriver.cpp (merge M-R7)
+
 namespace Vulkan {
 extern std::atomic<u64> g_bb_compile_ns;
 extern std::atomic<u32> g_bb_compiles;
+extern std::atomic<int> g_upscaler_dumped; // vk_temporal_upscaler.cpp (lbppc blur/smear fix)
+extern std::atomic<int> g_frame_dumped;    // vk_presenter.cpp
 } // namespace Vulkan
 
 namespace Libraries::VideoOut {
+
+// lbp3 (merge S2, from LittleBigPlanet 3 PC driver.cpp): F94 timed flips (frame rate limits above 60 with their 60 fps
+// file): the runtime's clock, and what the runtime's rate controller reads per pass. Off unless the runtime turns them
+// on (lbp3gpu_timed_flips); their rasterizer reads the flag too.
+static double Lbp3QpcMs() {
+#ifdef _WIN32
+    static const double to_ms = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return 1000.0 / double(f.QuadPart); }();
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return double(c.QuadPart) * to_ms;
+#else
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+#endif
+}
+std::atomic<bool> g_lbp3_timed_flips{false};
+static std::atomic<double> g_lbp3_last_flip_done_ms{0.0};
+std::atomic<double> g_lbp3_next_flip_target{0.0};
+static std::mutex g_lbp3_vr_mutex;
+static double g_lbp3_vr[8]; // frames, sum of GPU times, largest GPU time, largest lateness, frames late, sum of lateness, sum of recording times, frames with a recording time
+static double g_lbp3_vr_prev_ready = 0.0;
+static std::atomic<double> g_lbp3_latency_ms{0.0}; // start of a frame to the GPU's finish, filtered
+
+// Watcher thread: stamps when the GPU finished each timed frame. Its GPU time: from all of it submitted (or the previous
+// frame finished) to finished: the time it kept the GPU from the next one. That (or the recording, the runtime takes the
+// larger) limits the rate; the latency only decides how early to start.
+struct Lbp3Watch {
+    Vulkan::Frame* frame;
+    vk::Semaphore semaphore;
+    u64 tick;
+    double start_ms;
+    double queued_ms;
+};
+static std::mutex g_lbp3_watch_mutex;
+static std::condition_variable g_lbp3_watch_cv;
+static std::deque<Lbp3Watch> g_lbp3_watch;
+static std::jthread g_lbp3_watch_thread;
+static void Lbp3WatchFrame(Vulkan::Frame* frame) {
+    if (!g_lbp3_watch_thread.joinable()) {
+        g_lbp3_watch_thread = std::jthread([](std::stop_token token) {
+            Common::SetCurrentThreadName("lbp3:FrameWatch");
+            while (!token.stop_requested()) {
+                Lbp3Watch w;
+                {
+                    std::unique_lock lk{g_lbp3_watch_mutex};
+                    g_lbp3_watch_cv.wait_for(lk, std::chrono::milliseconds(100), [] { return !g_lbp3_watch.empty(); });
+                    if (g_lbp3_watch.empty()) continue;
+                    w = g_lbp3_watch.front();
+                    g_lbp3_watch.pop_front();
+                }
+                presenter->WaitRendered(w.semaphore, w.tick);
+                const double ready = Lbp3QpcMs();
+                w.frame->lbp3_ready_ms = ready;
+                const double cost = ready - std::max(w.queued_ms, g_lbp3_vr_prev_ready);
+                g_lbp3_vr_prev_ready = ready;
+                const double lat = ready - w.start_ms;
+                if (w.start_ms > 0.0 && lat > 0.0 && lat < 100.0) {
+                    const double f = g_lbp3_latency_ms.load(std::memory_order_relaxed);
+                    g_lbp3_latency_ms.store(f + (lat - f) * (lat > f ? 0.2 : 0.03), std::memory_order_relaxed);
+                }
+                std::scoped_lock lk{g_lbp3_vr_mutex};
+                if (cost > 0.0) {
+                    g_lbp3_vr[0] += 1.0;
+                    g_lbp3_vr[1] += cost;
+                    g_lbp3_vr[2] = std::max(g_lbp3_vr[2], cost);
+                }
+                if (w.queued_ms > w.start_ms && w.queued_ms - w.start_ms < 100.0) {
+                    g_lbp3_vr[6] += w.queued_ms - w.start_ms;
+                    g_lbp3_vr[7] += 1.0;
+                }
+            }
+        });
+    }
+    {
+        std::scoped_lock lk{g_lbp3_watch_mutex};
+        g_lbp3_watch.push_back({frame, frame->ready_semaphore, frame->ready_tick, frame->lbp3_start_ms, frame->lbp3_queued_ms});
+    }
+    g_lbp3_watch_cv.notify_one();
+}
+// Swap thread: the GPU has finished a timed frame and its time has come: how late is it.
+static void Lbp3TimedFrameReady(Vulkan::Frame* frame) {
+    const double ready = frame->lbp3_ready_ms > 0.0 ? frame->lbp3_ready_ms : Lbp3QpcMs();
+    frame->lbp3_ready_ms = ready;
+    const double late = std::max(ready, frame->lbp3_flip_ms) - frame->lbp3_target_ms;
+    std::scoped_lock lk{g_lbp3_vr_mutex};
+    g_lbp3_vr[3] = std::max(g_lbp3_vr[3], late);
+    g_lbp3_vr[4] += late > 1.0 ? 1.0 : 0.0;
+    g_lbp3_vr[5] += std::max(0.0, late);
+}
+void Lbp3RateTake(double* out) {
+    std::scoped_lock lk{g_lbp3_vr_mutex};
+    for (int i = 0; i < 8; ++i) {
+        out[i] = g_lbp3_vr[i];
+        g_lbp3_vr[i] = 0.0;
+    }
+}
 
 constexpr static bool Is32BppPixelFormat(PixelFormat format) {
     switch (format) {
@@ -295,15 +405,66 @@ int VideoOutDriver::ChangeBufferAttribute(VideoOutPort* port, s32 attributeIndex
 }
 
 void VideoOutDriver::Flip(const Request& req) {
-    // Update HDR status before presenting, then present the frame (bbport: on the swap thread).
-    RunPresenter([this, frame = req.frame, hdr = req.port->is_hdr] {
-        presenter->SetHDR(hdr);
-        presenter->Present(frame);
-    });
+    // lbp3 (merge S2): the guest's flip interval (their frame generation and 60 fps status read it).
+    {
+        using Clock = std::chrono::steady_clock;
+        static Clock::time_point last_guest_flip{};
+        static float average_ms = 33.3f;
+        const auto now = Clock::now();
+        const float ms = std::chrono::duration<float, std::milli>(now - last_guest_flip).count();
+        last_guest_flip = now;
+        if (ms > 1.0f && ms < 250.0f) {
+            average_ms += (ms - average_ms) * 0.1f;
+            BbSettings::Get().guest_flip_ms = average_ms;
+        }
+    }
+    // lbppc (merge M-R7, diagnostics): LBPPC_FLIP_TRACE=1: every flip taken, with the vblank count, the flip rate, its
+    // kind (their 60 fps file) and how long it waited in the queue after the GPU thread prepared it.
+    static const bool flip_trace = [] {
+        const char* env = std::getenv("LBPPC_FLIP_TRACE");
+        return env && env[0] == '1';
+    }();
+    if (flip_trace && req.frame) {
+        const double now = Lbp3QpcMs();
+        std::printf("FlipTrace %.1f vb %llu rate %d latched %d kind %c wait %.1f\n", now,
+                    (unsigned long long)main_port.vblank_status.count, main_port.flip_rate, req.lbp3_rate,
+                    req.lbp3_kind ? char(req.lbp3_kind) : '-', now - req.frame->lbp3_queued_ms);
+    }
+    if (req.lbp3_target_ms > 0.0) {
+        // lbp3: F94: a timed flip's frame: the swap thread waits for the GPU, stamps it (cost, lateness), then
+        // presents it at its time.
+        req.frame->lbp3_flip_ms = Lbp3QpcMs();
+        RunPresenter([this, frame = req.frame, hdr = req.port->is_hdr] {
+            presenter->WaitRendered(frame->ready_semaphore, frame->ready_tick);
+            Lbp3TimedFrameReady(frame);
+            for (double left = frame->lbp3_target_ms - Lbp3QpcMs(); left > 0.0;
+                 left = frame->lbp3_target_ms - Lbp3QpcMs()) {
+                if (left > 1.5) {
+                    std::this_thread::sleep_for(std::chrono::microseconds(s64((left - 1.2) * 1000.0)));
+                } else {
+                    std::this_thread::yield();
+                }
+            }
+            presenter->SetHDR(hdr);
+            presenter->Present(frame);
+        });
+    } else {
+        // Update HDR status before presenting, then present the frame (bbport: on the swap thread).
+        RunPresenter([this, frame = req.frame, hdr = req.port->is_hdr] {
+            if (LbppcDrawPos::Enabled()) {
+                LbppcDrawPos::FlipStage(5);
+            }
+            presenter->SetHDR(hdr);
+            presenter->Present(frame);
+        });
+    }
     Vulkan::FrameCapture::OnFlip(req.index >= 0 ? req.port->buffer_slots[req.index].address_left
                                                 : 0);
-    BbOverlay::NoteGameFrame();
-    bbgpu_note_game_frame(); // lbppc: the mouse as the touchpad moves once a game frame
+    // lbppc: once a game frame: their 60 fps file's extra frames ('E', between two of the game's) do not count.
+    if ((req.lbp3_kind & 0xff) != 'E') {
+        BbOverlay::NoteGameFrame();
+        bbgpu_note_game_frame(); // lbppc: the mouse as the touchpad moves once a game frame
+    }
 
     // bbport: BB_FRAME_STATS=1 prints flip rate and frame time spread every 5 seconds.
     static const bool frame_stats = EmulatorSettingsImpl::Flag("BB_FRAME_STATS", false);
@@ -487,17 +648,25 @@ void VideoOutDriver::Flip(const Request& req) {
         }
     }
 
+    FlipDone(req.port, req.index, req.flip_arg, req.eop);
+}
+
+// The flip as the guest sees it: status, flip events, buffer labels (lbp3: also for a discarded flip).
+void VideoOutDriver::FlipDone(VideoOutPort* port, s32 index, s64 flip_arg, bool eop) {
+    if (g_lbp3_timed_flips.load(std::memory_order_relaxed)) {
+        g_lbp3_last_flip_done_ms.store(Lbp3QpcMs(), std::memory_order_relaxed); // lbp3: F94
+    }
     // Update flip status.
-    auto* port = req.port;
     {
         std::unique_lock lock{port->port_mutex};
         auto& flip_status = port->flip_status;
         flip_status.count++;
+        g_lbp3_flips_done.fetch_add(1, std::memory_order_relaxed);
         flip_status.process_time = Libraries::Kernel::sceKernelGetProcessTime();
         flip_status.tsc = Libraries::Kernel::sceKernelReadTsc();
-        flip_status.flip_arg = req.flip_arg;
-        flip_status.current_buffer = req.index;
-        if (req.eop) {
+        flip_status.flip_arg = flip_arg;
+        flip_status.current_buffer = index;
+        if (eop) {
             --flip_status.gc_queue_num;
         }
         --flip_status.flip_pending_num;
@@ -511,7 +680,7 @@ void VideoOutDriver::Flip(const Request& req) {
                 static_cast<u64>(OrbisVideoOutInternalEventId::Flip),
                 Kernel::OrbisKernelEvent::Filter::VideoOut,
                 reinterpret_cast<void*>(static_cast<u64>(OrbisVideoOutInternalEventId::Flip) |
-                                        (req.flip_arg << 16)));
+                                        (flip_arg << 16)));
         }
     }
 
@@ -521,7 +690,7 @@ void VideoOutDriver::Flip(const Request& req) {
         port->SignalVoLabel();
     }
     // save to prev buf index
-    port->prev_index = req.index;
+    port->prev_index = index;
 }
 
 void VideoOutDriver::DrawBlankFrame() {
@@ -540,8 +709,22 @@ void VideoOutDriver::DrawLastFrame() {
     }, true);
 }
 
+// lbp3 (merge S2): their 60 fps file's present kind and F94 target of the flip being submitted on this thread
+// (video_out.cpp sets them).
+thread_local int t_lbp3_flip_kind = 0;
+thread_local double t_lbp3_flip_target = 0.0;
+// lbppc (merge M-R7): the port's flip rate when the guest asked for the flip (-1: not known). The vblank loop used
+// the rate in force when the flip reached it: with the GPU thread ~15 ms behind, the next pass of their 60 fps file had
+// already set its own rate by then, so a 2-present pass's real flip followed by a single-present pass was held for
+// the even vblank (rate 1), the pass ran 50-66 ms, counted late, the next was single again: the fallback never let go
+// in scenes the GPU thread takes 10-16 ms for (m7-r2n: started at 60, no switch, 133-142 of 150 passes single at the
+// end of the movie level, GPU thread idle 50 %). LBPPC_FLIP_RATE_LATCH=1 latches it (off by default): m7-r2l shows
+// the real flips then go at rate 0 as meant, but the passes stay single there: each frame still reaches VideoOut
+// 15-19 ms after the flip before it (GPU thread + guest per frame > one 60 Hz vblank), so that is the limit there.
+thread_local int t_lbp3_flip_rate = -1;
+
 bool VideoOutDriver::SubmitFlip(VideoOutPort* port, s32 index, s64 flip_arg,
-                                bool is_eop /*= false*/) {
+                                bool is_eop /*= false*/, bool discard /*= false*/) {
     {
         std::unique_lock lock{port->port_mutex};
         if (index != -1 && port->flip_status.flip_pending_num > 16) {
@@ -553,12 +736,34 @@ bool VideoOutDriver::SubmitFlip(VideoOutPort* port, s32 index, s64 flip_arg,
             ++port->flip_status.gc_queue_num;
         }
         ++port->flip_status.flip_pending_num; // integral GPU and CPU pending flips counter
+        g_lbp3_flips_submitted.fetch_add(1, std::memory_order_relaxed);
         port->flip_status.submit_tsc = Libraries::Kernel::sceKernelReadTsc();
     }
 
     if (!is_eop) {
         // Non EOP flips can arrive from any thread so ask GPU thread to perform them
-        liverpool->SendCommand([=, this]() { SubmitFlipInternal(port, index, flip_arg, is_eop); });
+        const int lbp3_kind = t_lbp3_flip_kind;
+        const double lbp3_target = t_lbp3_flip_target;
+        const int lbp3_rate = t_lbp3_flip_rate;
+        t_lbp3_flip_kind = 0;
+        t_lbp3_flip_target = 0.0;
+        t_lbp3_flip_rate = -1;
+        liverpool->SendCommand([=, this]() {
+            t_lbp3_flip_kind = lbp3_kind;
+            t_lbp3_flip_target = lbp3_target;
+            t_lbp3_flip_rate = lbp3_rate;
+            SubmitFlipInternal(port, index, flip_arg, is_eop);
+        });
+    } else if (discard) {
+        // lbp3 (their 60 fps file, lbp3gpu_discard_next_flip): the frame was rendered, the guest gets its flip at
+        // once (status, event, labels), but nothing is presented and no vblank is used.
+        if (Lbp3DrawDiff::Enabled()) { // lbp3 F75 (merge M-R8): a discarded present still ends a frame's draws
+            Lbp3DrawDiff::NotePresent(t_lbp3_flip_kind & 0xff);
+        }
+        t_lbp3_flip_kind = 0;
+        t_lbp3_flip_target = 0.0;
+        t_lbp3_flip_rate = -1;
+        FlipDone(port, index, flip_arg, is_eop);
     } else {
         SubmitFlipInternal(port, index, flip_arg, is_eop);
     }
@@ -579,6 +784,48 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
     // bbport: the game frame this flip shows, for the latency markers (vk_low_latency.h).
     if (frame) {
         frame->latency_id = is_eop && index != -1 ? Vulkan::LowLatency::RenderSubmitEnd() : 0;
+        frame->flip_time = is_eop && index != -1 ? std::chrono::steady_clock::now()
+                                                 : std::chrono::steady_clock::time_point{};
+    }
+    // lbp3 (merge S2): their 60 fps file's kind and F94 target for this frame.
+    const int lbp3_kind = t_lbp3_flip_kind;
+    const double lbp3_target = frame ? t_lbp3_flip_target : 0.0;
+    const int lbp3_rate = t_lbp3_flip_rate;
+    t_lbp3_flip_kind = 0;
+    t_lbp3_flip_target = 0.0;
+    t_lbp3_flip_rate = -1;
+    // lbppc (blur/smear fix, diagnostics): which present kind showed a dumped frame ('E' the 60 fps extra frame, 'R'
+    // real, 'S' single, '-' not marked), so the tools can compare real and extra frames.
+    if (const int d = Vulkan::g_upscaler_dumped.exchange(-1); d >= 0) {
+        std::printf("Upscaler dump %d shown as %c\n", d, (lbp3_kind & 0xff) ? char(lbp3_kind & 0xff) : '-');
+    }
+    if (const int d = Vulkan::g_frame_dumped.exchange(-1); d >= 0) {
+        std::printf("Frame dump %d shown as %c\n", d, (lbp3_kind & 0xff) ? char(lbp3_kind & 0xff) : '-');
+    }
+    if (frame) {
+        frame->drawdiff_index = -1;
+        if (Lbp3DrawDiff::Enabled()) { // lbp3 F75 (merge M-R8): their effect capture, off by default
+            Lbp3DrawDiff::NotePresent(lbp3_kind & 0xff);
+            frame->drawdiff_index = Lbp3DrawDiff::LastPresentCaptureIndex();
+        }
+        frame->lbp3_kind = u8(lbp3_kind);
+        frame->lbp3_target_ms = lbp3_target;
+        frame->lbp3_queued_ms = Lbp3QpcMs();
+        static const bool queue_trace = [] { // lbppc (merge M-R7, diagnostics): LBPPC_FLIP_TRACE=1
+            const char* env = std::getenv("LBPPC_FLIP_TRACE");
+            return env && env[0] == '1';
+        }();
+        if (queue_trace) {
+            std::printf("FlipQueued %.1f kind %c guest %llu done %llu\n", frame->lbp3_queued_ms,
+                        lbp3_kind ? char(lbp3_kind) : '-', (unsigned long long)g_lbp3_guest_flips.load(std::memory_order_relaxed),
+                        (unsigned long long)g_lbp3_flips_done.load(std::memory_order_relaxed));
+        }
+        // the guest submits this frame once the flip before it is done
+        frame->lbp3_start_ms = g_lbp3_last_flip_done_ms.load(std::memory_order_relaxed);
+        frame->lbp3_ready_ms = 0.0;
+        if (lbp3_target > 0.0) {
+            Lbp3WatchFrame(frame);
+        }
     }
 
     {
@@ -589,7 +836,13 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
             .flip_arg = flip_arg,
             .index = index,
             .eop = is_eop,
+            .lbp3_target_ms = lbp3_target,
+            .lbp3_kind = lbp3_kind,
+            .lbp3_rate = lbp3_rate,
         });
+    }
+    if (is_eop && LbppcDrawPos::Enabled()) {
+        LbppcDrawPos::FlipStage(3);
     }
     request_cv.notify_one();
 }
@@ -649,6 +902,20 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
     // bbport: with a frame limit (uncapped presets) a queued flip is presented as soon as it
     // arrives and its slot allows, between vblanks, instead of on the next vblank tick.
     const bool immediate_flips = frame_limit != 0;
+    // lbppc (#71/#38): with a frame limit at the fast (480 Hz) vblank of the limited presets, a flip is taken as it
+    // comes even when the game set a flip rate. The game sets rate 1 (every other vblank), which held each flip
+    // for the next even tick, up to 4.2 ms: presents came 0.3-1.2 or 4-5 ms after the flip (37 / 29 ms pairs on
+    // 1-12% of frames); now 0.26 ms (p99 0.34). The frame limit and low latency pacing keep the rate (30.0 FPS).
+    // At a display-rate vblank the flip rate still counts. LBPPC_FLIP_NOW=0: as before; =1: at any vblank rate.
+    static const bool flip_now = [] {
+        const char* env = std::getenv("LBPPC_FLIP_NOW");
+        if (env && (env[0] == '0' || env[0] == '1')) {
+            return env[0] == '1';
+        }
+        return EmulatorSettings.GetVblankFrequency() >= 240;
+    }();
+    const bool take_any_tick = immediate_flips && flip_now;
+    double lbp3_timed_last_flip_ms = 0.0; // lbp3: F94
 
     while (!token.stop_requested()) {
         timer.Start();
@@ -663,14 +930,36 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         // Check if it's time to take a request.
         auto& vblank_status = main_port.vblank_status;
         const auto now = std::chrono::steady_clock::now();
-        const bool flip_slot = !frame_limit || now >= next_flip;
-        if (flip_slot && vblank_status.count % (main_port.flip_rate + 1) == 0) {
+        // lbp3 (merge S2): F94 timed flips: a queued timed flip is taken at its time below, not on a vblank tick.
+        const bool lbp3_timed = g_lbp3_timed_flips.load(std::memory_order_relaxed);
+        bool lbp3_front_timed = false;
+        if (lbp3_timed) {
+            std::scoped_lock lk{mutex};
+            lbp3_front_timed = !requests.empty() && requests.front().lbp3_target_ms > 0.0;
+        }
+        // lbppc (merge M-R7): the waiting flip's own rate (t_lbp3_flip_rate above), else the port's.
+        static const bool latch_rate = [] {
+            const char* env = std::getenv("LBPPC_FLIP_RATE_LATCH"); // off by default: not proven (m7-r2l)
+            return env && env[0] == '1';
+        }();
+        int flip_rate = main_port.flip_rate;
+        if (latch_rate) {
+            std::scoped_lock lk{mutex};
+            if (!requests.empty() && requests.front().lbp3_rate >= 0) {
+                flip_rate = requests.front().lbp3_rate;
+            }
+        }
+        const bool flip_slot = lbp3_timed || !frame_limit || now >= next_flip;
+        if (!lbp3_front_timed && flip_slot &&
+            (take_any_tick || vblank_status.count % (flip_rate + 1) == 0)) {
             const auto request = receive_request();
             if (request && frame_limit) {
                 next_flip = next_slot(next_flip);
             }
+            // lbp3: F94: not between timed flips (a repeat of the last frame would be a judder)
+            const bool lbp3_between = lbp3_timed && Lbp3QpcMs() - lbp3_timed_last_flip_ms < 100.0;
             if (!request) {
-                if (timer.GetTotalWait().count() < 0) { // Dont draw too fast
+                if (!lbp3_between && timer.GetTotalWait().count() < 0) { // Dont draw too fast
                     if (!main_port.is_open) {
                         DrawBlankFrame();
                     } else if (ImGui::Core::MustKeepDrawing()) {
@@ -678,6 +967,9 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                     }
                 }
             } else {
+                if (request.eop && LbppcDrawPos::Enabled()) {
+                    LbppcDrawPos::FlipStage(4, 0);
+                }
                 Flip(request);
                 FRAME_END;
             }
@@ -707,7 +999,51 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
             main_port.vblank_cv.notify_all();
         }
 
-        if (!immediate_flips || main_port.flip_rate != 0) {
+        if (lbp3_timed) {
+            // lbp3 (merge S2, their F94): between ticks: the queued timed flip at its time (a short sleep, then spin:
+            // under a millisecond late). The flip (guest released, next frame starts) comes early enough that the next
+            // frame is ready by its own time; the swap thread holds this frame until its time. Up to 3/4 of the
+            // interval early, none while recording + GPU fit in the interval.
+            while (!token.stop_requested()) {
+                double target = 0.0;
+                {
+                    std::unique_lock lk{mutex};
+                    if (!request_cv.wait_until(lk, tick_deadline, [&] {
+                            return !requests.empty() && requests.front().lbp3_target_ms > 0.0;
+                        })) {
+                        break; // next vblank tick
+                    }
+                    target = requests.front().lbp3_target_ms;
+                }
+                static double prev_target = 0.0;
+                const double interval = std::clamp(target - prev_target, 2.0, 40.0);
+                const double advance = std::clamp(g_lbp3_latency_ms.load(std::memory_order_relaxed) + 1.0 - interval,
+                                                  0.0, interval * 0.75);
+                const double target_time = target;
+                target -= advance;
+                const double left_ms = target - Lbp3QpcMs();
+                if (left_ms > std::chrono::duration<double, std::milli>(tick_deadline -
+                                                                        std::chrono::steady_clock::now()).count()) {
+                    break; // after the next tick
+                }
+                if (left_ms > 1.5) {
+                    std::this_thread::sleep_for(std::chrono::microseconds(s64((left_ms - 1.2) * 1000.0)));
+                }
+                while (Lbp3QpcMs() < target) {
+                    std::this_thread::yield();
+                }
+                prev_target = target_time;
+                const auto request = receive_request();
+                if (request) {
+                    lbp3_timed_last_flip_ms = Lbp3QpcMs();
+                    Flip(request);
+                    FRAME_END;
+                }
+            }
+            std::this_thread::sleep_until(tick_deadline);
+            continue;
+        }
+        if (!immediate_flips || (main_port.flip_rate != 0 && !take_any_tick)) {
             timer.End();
             continue;
         }
@@ -728,6 +1064,9 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
             const auto request = receive_request();
             if (request) {
                 next_flip = next_slot(next_flip);
+                if (request.eop && LbppcDrawPos::Enabled()) {
+                    LbppcDrawPos::FlipStage(4, 1);
+                }
                 Flip(request);
                 FRAME_END;
             }

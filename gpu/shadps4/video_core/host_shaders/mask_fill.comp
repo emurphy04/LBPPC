@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// lbp3 lbp3 F81: the guest's masked surface fill (cs 5c5e1be6: dst = (mask & value) |
+// (~mask & dst) on every dword) applied to the image that holds the rendered contents, through
+// a 32-bit uint view of the same texels (bit-exact for any 32-bit colour format).
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0, r32ui) uniform uimage2D target;
+
+layout(push_constant) uniform Constants {
+    uvec2 size;
+    uint mask;
+    uint value;
+};
+
+void main() {
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(size.x) || p.y >= int(size.y)) {
+        return;
+    }
+    const uint old = imageLoad(target, p).r;
+    imageStore(target, p, uvec4((mask & value) | (~mask & old), 0u, 0u, 0u));
+}

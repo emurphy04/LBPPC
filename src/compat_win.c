@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <bcrypt.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "compat_win.h"
 
@@ -108,10 +109,54 @@ int compat_random(void *buffer, size_t size) {
     return 0;
 }
 
+void compat_resume_at(void *context, bb_jmp_buf buffer) {
+    CONTEXT *c = context;
+    c->Rsp = ((c->Rsp - 128) & ~(DWORD64)15) - 40;
+    c->Rcx = (DWORD64)(uintptr_t)buffer;
+    c->Rdx = 1;
+    c->Rip = (DWORD64)(uintptr_t)bb_longjmp;
+}
+
+const char *compat_wine_version(void) {
+    typedef const char *(CDECL *WineVersion)(void);
+    const HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+    const WineVersion get = ntdll ? (WineVersion)(void *)GetProcAddress(ntdll, "wine_get_version") : NULL;
+    return get ? get() : NULL;
+}
+
+/* lbppc (#63): under Wine/Proton a waitable timer is a wineserver object: every wait is a round trip to the server,
+ * whose timers fire on its own millisecond poll, so a guest usleep of a few hundred microseconds can take a
+ * millisecond or more, and the game's threads, which sleep in short steps while they wait for each other, fall
+ * behind. Wine's NtDelayExecution sleeps in the process itself (select with a microsecond timeout), no server.
+ * Windows itself keeps the high-resolution timer. LBPPC_WINE_SLEEP=0 keeps the timer under Wine too. */
+typedef LONG (NTAPI *DelayExecution)(BOOLEAN alertable, LARGE_INTEGER *interval);
+static DelayExecution wine_delay(void) {
+    static DelayExecution delay;
+    static int state; /* 0 not looked up yet, 1 the timer, 2 NtDelayExecution */
+    int s = __atomic_load_n(&state, __ATOMIC_ACQUIRE);
+    if (!s) {
+        const char *off = getenv("LBPPC_WINE_SLEEP");
+        DelayExecution found = NULL;
+        if (compat_wine_version() && !(off && off[0] == '0'))
+            found = (DelayExecution)(void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtDelayExecution");
+        __atomic_store_n(&delay, found, __ATOMIC_RELAXED);
+        s = found ? 2 : 1;
+        __atomic_store_n(&state, s, __ATOMIC_RELEASE);
+    }
+    return s == 2 ? __atomic_load_n(&delay, __ATOMIC_RELAXED) : NULL;
+}
+
 /* One high-resolution timer per thread (Windows 10 1803+); a plain waitable timer before. */
 static __thread HANDLE sleep_timer;
 void compat_sleep_ns(uint64_t ns) {
     if (!ns) { SwitchToThread(); return; }
+    const DelayExecution delay = wine_delay();
+    if (delay) {
+        LARGE_INTEGER interval;
+        interval.QuadPart = -(LONGLONG)((ns + 99) / 100); /* relative, 100 ns units */
+        delay(FALSE, &interval);
+        return;
+    }
     if (!sleep_timer) {
         sleep_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         if (!sleep_timer) sleep_timer = CreateWaitableTimerExW(NULL, NULL, 0, TIMER_ALL_ACCESS);

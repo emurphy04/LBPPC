@@ -54,9 +54,15 @@ static void RegisterSrtWalkerFaultHandler() {
     });
 }
 
+// lbp3 (merge G1, LittleBigPlanet 3 PC): the shader compiler and the background cache warm-up
+// append walkers from different threads. (Their file otherwise went back to upstream's permanent
+// load patch; the bbport fault handling above and the null-pointer path below are kept.)
+static std::mutex g_srt_codegen_mutex;
+
 namespace Shader {
 
 PFN_SrtWalker RegisterWalkerCode(const u8* ptr, size_t size) {
+    std::scoped_lock lock{g_srt_codegen_mutex};
     RegisterSrtWalkerFaultHandler();
     const auto func_addr = (PFN_SrtWalker)g_srt_codegen.getCurr();
     g_srt_codegen.db(ptr, size);
@@ -689,6 +695,7 @@ static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
     if (pass_info.srt_roots.empty()) {
         return;
     }
+    std::scoped_lock lock{g_srt_codegen_mutex};
 
     // Register the signal handler for SRT walker, if not already registered
     RegisterSrtWalkerFaultHandler();

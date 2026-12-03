@@ -239,6 +239,7 @@ void Transport::ThreadMain() {
                          Endpoint::FromSockaddr(reinterpret_cast<sockaddr*>(&from), from_len), now);
         }
         RunTimers(now);
+        ReportTraffic(now);
     }
 }
 
@@ -250,7 +251,75 @@ std::optional<Clock::time_point> Transport::EarliestDeadline() const {
             earliest = d;
         }
     }
+    // lbppc: wake for the traffic report too, so a peer gone quiet is reported as such.
+    if (!traffic_.empty() && next_traffic_report_ != Clock::time_point{} &&
+        (!earliest || next_traffic_report_ < *earliest)) {
+        earliest = next_traffic_report_;
+    }
     return earliest;
+}
+
+Transport::PeerTraffic* Transport::TrafficFor(const Endpoint& peer) {
+    if (peer.Family() != AF_INET) {
+        return nullptr;
+    }
+    const auto* in = reinterpret_cast<const sockaddr_in*>(peer.Sockaddr());
+    if (traffic_.size() >= 64 && !traffic_.contains(in->sin_addr.s_addr)) {
+        return nullptr; // bounded
+    }
+    return &traffic_[in->sin_addr.s_addr];
+}
+
+// lbppc: one line per peer whose numbers moved in the last 10 s (totals since the start), and one
+// per peer that went quiet: "nothing" in either direction is what tells a held world apart.
+void Transport::ReportTraffic(Clock::time_point now) {
+    constexpr auto kEvery = std::chrono::seconds(10);
+    if (traffic_.empty()) {
+        return;
+    }
+    if (next_traffic_report_ == Clock::time_point{}) {
+        next_traffic_report_ = now + kEvery;
+        return;
+    }
+    if (now < next_traffic_report_) {
+        return;
+    }
+    next_traffic_report_ = now + kEvery;
+    struct Last {
+        u64 sent = 0, received = 0, to_game = 0;
+        bool quiet = false;
+    };
+    static std::map<u32, Last> last; // the transport thread only
+    for (const auto& [addr, t] : traffic_) {
+        Last& l = last[addr];
+        const u8* b = reinterpret_cast<const u8*>(&addr);
+        if (l.sent == t.sent && l.received == t.received && l.to_game == t.to_game) {
+            if (!l.quiet) { // said once, until it moves again
+                l.quiet = true;
+                std::printf("Online: peer %u.%u.%u.%u: nothing sent or received in 10 s\n", b[0],
+                            b[1], b[2], b[3]);
+            }
+            continue;
+        }
+        l.quiet = false;
+        const bool sent_moved = l.sent != t.sent, received_moved = l.received != t.received;
+        std::printf("Online: peer %u.%u.%u.%u: sent %llu (%llu bytes, %llu relayed, %llu failed, "
+                    "largest %zu), received %llu (%llu bytes, %llu relayed, largest %zu), queued for "
+                    "the game %llu, dropped %llu (queue full) %llu (other peer) %llu (no port)%s%s\n",
+                    b[0], b[1], b[2], b[3], (unsigned long long)t.sent,
+                    (unsigned long long)t.sent_bytes, (unsigned long long)t.sent_relayed,
+                    (unsigned long long)t.send_errors, t.largest_sent,
+                    (unsigned long long)t.received, (unsigned long long)t.received_bytes,
+                    (unsigned long long)t.received_relayed, t.largest_received,
+                    (unsigned long long)t.to_game, (unsigned long long)t.dropped_full,
+                    (unsigned long long)t.dropped_other_peer, (unsigned long long)t.dropped_no_port,
+                    sent_moved ? "" : "; NOTHING SENT in 10 s",
+                    received_moved ? "" : "; NOTHING RECEIVED in 10 s");
+        l.sent = t.sent;
+        l.received = t.received;
+        l.to_game = t.to_game;
+    }
+    std::fflush(stdout);
 }
 
 void Transport::RunTimers(Clock::time_point now) {
@@ -289,6 +358,12 @@ Error Transport::SendPacket(std::span<const u8> packet, const Endpoint& to) {
             return Error::Ok;
         }
     }
+    PeerTraffic* traffic = TrafficFor(to);
+    if (traffic != nullptr) {
+        ++traffic->sent;
+        traffic->sent_bytes += packet.size();
+        traffic->largest_sent = std::max(traffic->largest_sent, packet.size());
+    }
     if (relay_server_ && to.Family() == AF_INET) {
         const auto* in = reinterpret_cast<const sockaddr_in*>(to.Sockaddr());
         if (relayed_peers_.contains(in->sin_addr.s_addr)) {
@@ -298,13 +373,21 @@ Error Transport::SendPacket(std::span<const u8> packet, const Endpoint& to) {
             std::memcpy(framed.data() + 5, &in->sin_addr.s_addr, 4);
             std::memcpy(framed.data() + 9, &in->sin_port, 2);
             std::memcpy(framed.data() + kRelayHeaderSize, packet.data(), packet.size());
-            return Host::SendTo(socket_, framed.data(), framed.size(), 0,
-                                relay_server_->Sockaddr(), relay_server_->Length())
-                .error;
+            const Error e = Host::SendTo(socket_, framed.data(), framed.size(), 0,
+                                         relay_server_->Sockaddr(), relay_server_->Length())
+                                .error;
+            if (traffic != nullptr) {
+                ++traffic->sent_relayed;
+                traffic->send_errors += e != Error::Ok;
+            }
+            return e;
         }
     }
     const auto r =
         Host::SendTo(socket_, packet.data(), packet.size(), 0, to.Sockaddr(), to.Length());
+    if (traffic != nullptr) {
+        traffic->send_errors += r.error != Error::Ok;
+    }
     return r.error;
 }
 
@@ -347,11 +430,27 @@ void Transport::HandlePacket(std::span<const u8> packet, const Endpoint& from,
         std::memcpy(&source.sin_addr.s_addr, packet.data() + 5, 4);
         std::memcpy(&source.sin_port, packet.data() + 9, 2);
         relayed_peers_.insert(source.sin_addr.s_addr); // answer the way it came
-        HandlePacket(packet.subspan(kRelayHeaderSize),
-                     Endpoint::FromSockaddr(reinterpret_cast<const sockaddr*>(&source),
-                                            sizeof(source)),
-                     now);
+        const Endpoint peer =
+            Endpoint::FromSockaddr(reinterpret_cast<const sockaddr*>(&source), sizeof(source));
+        if (PeerTraffic* traffic = TrafficFor(peer)) {
+            ++traffic->received_relayed;
+            if (!traffic->relay_noted) {
+                // lbppc: this side only learns from the packet that the peer chose the relay.
+                traffic->relay_noted = true;
+                const u8* b = reinterpret_cast<const u8*>(&source.sin_addr.s_addr);
+                std::printf("Online: peer %u.%u.%u.%u: its packets come through the relay; ours to "
+                            "it go the same way from now on\n",
+                            b[0], b[1], b[2], b[3]);
+                std::fflush(stdout);
+            }
+        }
+        HandlePacket(packet.subspan(kRelayHeaderSize), peer, now);
         return;
+    }
+    if (PeerTraffic* traffic = TrafficFor(from)) {
+        ++traffic->received;
+        traffic->received_bytes += packet.size();
+        traffic->largest_received = std::max(traffic->largest_received, packet.size());
     }
     Codec::Decoded decoded = codec_->Decode(packet, from);
     switch (decoded.kind) {
@@ -376,16 +475,26 @@ void Transport::HandlePacket(std::span<const u8> packet, const Endpoint& from,
 }
 
 void Transport::HandleDatagram(Codec::Decoded& decoded, const Endpoint& from) {
+    PeerTraffic* traffic = TrafficFor(from);
     const auto it = datagram_bindings_.find(decoded.dst_vport);
     if (it == datagram_bindings_.end()) {
+        if (traffic != nullptr) {
+            ++traffic->dropped_no_port;
+        }
         return;
     }
     DatagramBinding& binding = *it->second;
     if (binding.peer &&
         !(binding.peer->first == from && binding.peer->second == decoded.src_vport)) {
+        if (traffic != nullptr) {
+            ++traffic->dropped_other_peer;
+        }
         return; // not from the connected peer
     }
     if (binding.bytes + decoded.payload.size() > config_.datagram_queue_bytes) {
+        if (traffic != nullptr) {
+            ++traffic->dropped_full;
+        }
         // Queue full, drop like UDP. lbppc: logged (at most once a second), since a dropped game message can split a
         // co-op session.
         static std::atomic<unsigned long long> dropped{0};
@@ -400,6 +509,9 @@ void Transport::HandleDatagram(Codec::Decoded& decoded, const Endpoint& from) {
             std::fflush(stdout);
         }
         return;
+    }
+    if (traffic != nullptr) {
+        ++traffic->to_game;
     }
     binding.bytes += decoded.payload.size();
     binding.queue.push_back({std::move(decoded.payload), from, decoded.src_vport});

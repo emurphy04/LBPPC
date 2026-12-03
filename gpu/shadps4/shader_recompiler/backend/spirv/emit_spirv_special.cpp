@@ -66,15 +66,13 @@ void ConvertPositionToClipSpace(EmitContext& ctx) {
     ctx.OpStore(ctx.output_position, vector);
 }
 
-// bbport: object motion vectors (runtime_info.h, MotionVectors). The vertex shader stores its
+// lbp3: object motion vectors (runtime_info.h, MotionVectors). The vertex shader stores its
 // clip position for this frame and loads the one of the previous frame (same draw, same
 // vertex), both by buffer device address. Disabled accesses are branched around: a shared
 // scratch element would race between all the inactive vertex invocations.
-// Indexed draws may invoke the same vertex more than once; those invocations write the same
-// clip position, so one aligned store is enough. Device-scope atomics on PhysicalStorageBuffer
-// are illegal under the GLSL450 memory model and hang RDNA2: the first submit loses the device
-// as soon as any upscaler turns object motion on.
-static void EmitVertexMotion(EmitContext& ctx) {
+// `vertex_id`/`instance_id`: absolute ids, from which the draw's first vertex/instance
+// (parameters) are subtracted.
+static void EmitMotionHistory(EmitContext& ctx, Id vertex_id, Id instance_id) {
     const Id u32_type = ctx.U32[1];
     const Id position = ctx.OpLoad(ctx.F32[4], ctx.output_position);
     const Id param_ptr = ctx.OpAccessChain(ctx.TypePointer(spv::StorageClass::PushConstant, u32_type),
@@ -103,8 +101,10 @@ static void EmitVertexMotion(EmitContext& ctx) {
     const Id first_vertex = ctx.OpCompositeExtract(u32_type, offsets, 0u);
     const Id first_instance = ctx.OpCompositeExtract(u32_type, offsets, 1u);
     const Id instances = ctx.OpCompositeExtract(u32_type, offsets, 2u);
-    const Id vertex = ctx.OpISub(u32_type, ctx.OpLoad(u32_type, ctx.vertex_index), first_vertex);
-    const Id instance = ctx.OpISub(u32_type, ctx.OpLoad(u32_type, ctx.instance_id), first_instance);
+    // lbp3 LBP3 debug view: 1 = the draw's vertex data changed since last frame (moving).
+    const Id moving_flag = ctx.OpCompositeExtract(u32_type, offsets, 3u);
+    const Id vertex = ctx.OpISub(u32_type, vertex_id, first_vertex);
+    const Id instance = ctx.OpISub(u32_type, instance_id, first_instance);
     const Id bool_type = ctx.U1[1];
     const Id in_range = ctx.OpLogicalAnd(bool_type, ctx.OpULessThan(bool_type, vertex, vertices),
                                          ctx.OpULessThan(bool_type, instance, instances));
@@ -124,8 +124,16 @@ static void EmitVertexMotion(EmitContext& ctx) {
     ctx.AddLabel(store_label);
     const Id store_address = address(MotionVectors::positions_address,
                                      ctx.OpIAdd(u32_type, store_base, slot), 16);
-    ctx.OpStore(ctx.OpConvertUToPtr(f32x4_ptr, store_address), position,
-                spv::MemoryAccessMask::Aligned, 16u);
+    // Indexed draws may invoke the same vertex more than once. Atomic component stores
+    // avoid write/write races; all these invocations produce the same clip position.
+    const Id scalar_ptr = ctx.TypePointer(spv::StorageClass::PhysicalStorageBuffer, u32_type);
+    const Id scope = ctx.ConstU32(static_cast<u32>(spv::Scope::Device));
+    for (u32 i = 0; i < 4; ++i) {
+        const Id ptr = ctx.OpConvertUToPtr(scalar_ptr,
+            ctx.OpIAdd(ctx.U64, store_address, ctx.Constant(ctx.U64, u64(i * 4))));
+        const Id bits = ctx.OpBitcast(u32_type, ctx.OpCompositeExtract(ctx.F32[1], position, i));
+        ctx.OpAtomicExchange(u32_type, ptr, scope, ctx.u32_zero_value, bits);
+    }
     ctx.OpBranch(store_merge);
     ctx.AddLabel(store_merge);
 
@@ -140,11 +148,31 @@ static void EmitVertexMotion(EmitContext& ctx) {
     ctx.OpBranch(load_merge);
     ctx.AddLabel(load_merge);
     Id previous = ctx.OpPhi(ctx.F32[4], position, store_merge, loaded, load_label);
-    const Id valid = ctx.OpSelect(ctx.F32[1], do_load, ctx.Constant(ctx.F32[1], 1.0f),
+    // valid: 1, or 2 for a moving draw (debug view), 0 without history.
+    const Id valid = ctx.OpSelect(ctx.F32[1], do_load,
+                                  ctx.OpFAdd(ctx.F32[1], ctx.Constant(ctx.F32[1], 1.0f),
+                                             ctx.OpConvertUToF(ctx.F32[1], moving_flag)),
                                   ctx.Constant(ctx.F32[1], 0.0f));
     previous = ctx.OpCompositeInsert(ctx.F32[4], valid, previous, 2u);
     ctx.OpStore(ctx.motion_out_cur, position);
     ctx.OpStore(ctx.motion_out_prev, previous);
+}
+
+static void EmitVertexMotion(EmitContext& ctx) {
+    EmitMotionHistory(ctx, ctx.OpLoad(ctx.U32[1], ctx.vertex_index),
+                      ctx.OpLoad(ctx.U32[1], ctx.instance_id));
+}
+
+// lbp3: geometry shader (LBP3 EsGs scene draws): before each EmitVertex, the emitted vertex's
+// slot is primitive id * declared output vertices + its emit index in this invocation.
+static void EmitGeometryMotion(EmitContext& ctx) {
+    const Id u32_type = ctx.U32[1];
+    const Id count = ctx.OpLoad(u32_type, ctx.motion_emit_count);
+    const Id slot = ctx.OpIAdd(u32_type,
+        ctx.OpIMul(u32_type, ctx.OpLoad(u32_type, ctx.primitive_id),
+                   ctx.ConstU32(ctx.GeometryMotionStride())), count);
+    EmitMotionHistory(ctx, slot, ctx.u32_zero_value);
+    ctx.OpStore(ctx.motion_emit_count, ctx.OpIAdd(u32_type, count, ctx.ConstU32(1u)));
 }
 
 // Screen-space motion (previous minus current, pixels) through the viewport scale; z = valid.
@@ -182,28 +210,8 @@ static void EmitFragmentMotion(EmitContext& ctx) {
                     ctx.OpSelect(f32_type, front, dy, zero), valid, depth}));
 }
 
-// Apply projection jitter after recording unjittered positions for object motion.
-// The viewport remains fixed, so its clipping bounds cannot expose an edge row.
-static void EmitProjectionJitter(EmitContext& ctx) {
-    const Id type = ctx.F32[1];
-    const Id position = ctx.OpLoad(ctx.F32[4], ctx.output_position);
-    const Id w = ctx.OpCompositeExtract(type, position, 3u);
-    Id result = position;
-    for (u32 axis = 0; axis < 2; ++axis) {
-        const Id pointer = ctx.OpAccessChain(
-            ctx.TypePointer(spv::StorageClass::PushConstant, type),
-            ctx.push_data_block, ctx.ConstU32(axis == 0 ? PushData::XOffsetIndex
-                                                      : PushData::YOffsetIndex));
-        const Id jitter = ctx.OpLoad(type, pointer);
-        const Id coordinate = ctx.OpCompositeExtract(type, position, axis);
-        const Id shifted = ctx.OpFAdd(type, coordinate, ctx.OpFMul(type, jitter, w));
-        result = ctx.OpCompositeInsert(ctx.F32[4], shifted, result, axis);
-    }
-    ctx.OpStore(ctx.output_position, result);
-}
-
 void EmitEpilogue(EmitContext& ctx) {
-    if (Sirit::ValidId(ctx.motion_out_cur)) {
+    if (Sirit::ValidId(ctx.motion_out_cur) && ctx.VertexMotion()) {
         EmitVertexMotion(ctx);
     }
     if (Sirit::ValidId(ctx.motion_frag_out)) {
@@ -215,8 +223,6 @@ void EmitEpilogue(EmitContext& ctx) {
     }
     if (ctx.hw_stage == HwStage::Vertex && ctx.runtime_info.hw.vs.clip_disable) {
         ConvertPositionToClipSpace(ctx);
-    } else if (ctx.hw_stage == HwStage::Vertex && Sirit::ValidId(ctx.output_position)) {
-        EmitProjectionJitter(ctx);
     }
 }
 
@@ -236,7 +242,12 @@ void EmitDiscardCond(EmitContext& ctx, Id condition) {
 }
 
 void EmitEmitVertex(EmitContext& ctx) {
+    // lbp3: object motion of geometry-shader draws (their outputs are written per emitted vertex).
+    const bool motion = Sirit::ValidId(ctx.motion_out_cur) && ctx.GeometryMotion();
     if (!ctx.gs_vertex_index.value) {
+        if (motion) {
+            EmitGeometryMotion(ctx);
+        }
         ctx.OpEmitVertex();
         return;
     }
@@ -266,6 +277,9 @@ void EmitEmitVertex(EmitContext& ctx) {
     ctx.OpSelectionMerge(merge_label, spv::SelectionControlMask::MaskNone);
     ctx.OpBranchConditional(emit, emit_label, merge_label);
     ctx.AddLabel(emit_label);
+    if (motion) {
+        EmitGeometryMotion(ctx);
+    }
     ctx.OpEmitVertex();
     ctx.OpBranch(merge_label);
     ctx.AddLabel(merge_label);

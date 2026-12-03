@@ -20,11 +20,17 @@ Pipeline::Pipeline(const Instance& instance_, Scheduler& scheduler_, DescriptorH
     : instance{instance_}, scheduler{scheduler_}, desc_heap{desc_heap_}, profile{profile_},
       is_compute{is_compute_} {}
 
-Pipeline::~Pipeline() = default;
-
+Pipeline::~Pipeline() {
+    if (bound_draws) {
+        std::printf("GPU: a %s pipeline was destroyed after %u draws\n",
+                    is_compute ? "compute" : "graphics", bound_draws);
+        std::fflush(stdout);
+    }
+}
 
 void Pipeline::BindResources(DescriptorWrites& set_writes,
                              const Shader::PushData& push_data) const {
+    ++bound_draws;
     const auto bind_point =
         IsCompute() ? vk::PipelineBindPoint::eCompute : vk::PipelineBindPoint::eGraphics;
     const auto stage_flags = IsCompute() ? vk::ShaderStageFlagBits::eCompute : AllGraphicsStageBits;

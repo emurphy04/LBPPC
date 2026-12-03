@@ -34,6 +34,12 @@ typedef union { long long QuadPart; } LARGE_INTEGER;
 /* Atomics (full barriers, as on Windows). */
 #define InterlockedIncrement(p) __atomic_add_fetch((p), 1, __ATOMIC_SEQ_CST)
 #define InterlockedExchange(p, v) __atomic_exchange_n((p), (v), __ATOMIC_SEQ_CST)
+#define InterlockedIncrement64(p) __atomic_add_fetch((p), 1, __ATOMIC_SEQ_CST)
+#define InterlockedAdd(p, v) __atomic_add_fetch((p), (v), __ATOMIC_SEQ_CST)
+static inline LONG InterlockedCompareExchange(volatile LONG *target, LONG value, LONG expected) {
+    __atomic_compare_exchange_n(target, &expected, value, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return expected; /* the value before, as on Windows */
+}
 static inline LONG64 InterlockedCompareExchange64(volatile LONG64 *target, LONG64 value, LONG64 expected) {
     __atomic_compare_exchange_n(target, &expected, value, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
     return expected; /* the value before, as on Windows */

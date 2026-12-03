@@ -218,10 +218,16 @@ static void nan_check(const void *dst, const void *src, size_t size, void *calle
             (unsigned long long)((uintptr_t)caller-base),(unsigned long long)g[1],(unsigned long long)g[2],(unsigned long long)g[3],
             (unsigned long long)g[4],(unsigned long long)g[5]);
 }
+/* LBP3 60 fps (F62d RING60, from LittleBigPlanet 3 PC, merge step X1): one destination whose guest memcpy is handed to a
+ * hook (the Popit cursor point set, runtime_lbp3_mouse.c); 0 = off (one compare per memcpy). */
+void (*volatile lbp3_memcpy_watch)(void *dst, const void *src, size_t size);
+volatile uintptr_t lbp3_memcpy_watch_dst;
 static ABI void *guest_memcpy(void *dst, const void *src, size_t size) {
     arena_check(dst,size,__builtin_return_address(0));
     nan_check(dst,src,size,__builtin_return_address(0));
-    atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed); return memcpy(dst, src, size);
+    atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed);
+    if ((uintptr_t)dst == lbp3_memcpy_watch_dst && lbp3_memcpy_watch) { lbp3_memcpy_watch(dst, src, size); return dst; }
+    return memcpy(dst, src, size);
 }
 static ABI void *guest_memmove(void *dst, const void *src, size_t size) {
     atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed); return memmove(dst, src, size);
@@ -283,6 +289,8 @@ uintptr_t runtime_resolve(const char *name, int is_data) {
     if (services) return services;
     uintptr_t ajm = runtime_ajm_resolve(name);
     if (ajm) return ajm;
+    uintptr_t videodec = runtime_videodec_resolve(name);
+    if (videodec) return videodec;
     uintptr_t audio = runtime_audio_resolve(name);
     if (audio) return audio;
     uintptr_t pad = runtime_pad_resolve(name);

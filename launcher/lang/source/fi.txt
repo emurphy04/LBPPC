@@ -437,3 +437,44 @@
 435|Kirjauduttu ulos.
 436|Kirjauduttu lbppc.comin kautta käyttäjänä {name}.
 437|Kirjaudu ulos
+438|Vähintään 8 merkkiä. Muiden tälle tilille kirjautuneiden laitteiden on kirjauduttava uudelleen.
+439|Kirjoita ensin nykyinen salasanasi Salasana-kenttään, tai nollaa se sähköpostilla.
+440|Vaihda salasana
+441|Unohtuiko? Nollaa sähköpostilla
+442|Uusi salasana tilille {name}. Käytät sitä kaikkialla: täällä, pelissä ja lbppc.comissa.
+443|Uusi salasana
+444|Uusi salasana uudelleen
+445|Verkkotili
+446|Vaihdetaan salasanaa...
+447|Näytä
+448|Tyhjennä varjostinvälimuisti
+449|Uudet salasanat eivät ole samat.
+450|Kirjoita ensin verkkonimesi.
+451|Salasana vaihdettu. Käytä uutta käynnistimessä, pelissä ja lbppc.comissa.
+452|Poistetaanko varjostinvälimuisti?\n\nPeli rakentaa sen uudelleen seuraavalla käynnistyskerralla: ensimmäisten minuuttien aikana peli voi nykiä. Tallennuksiisi ei kosketa.
+453|Varjostinvälimuisti tyhjennetty. Se rakennetaan uudelleen, kun seuraavan kerran painat Pelaa.
+454|Salasanaa ei voitu vaihtaa: {error}
+455|Salasanaa ei voitu vaihtaa.
+456|Piilota
+457|Sulje peli ennen varjostinvälimuistin tyhjentämistä.
+458|Varjostinvälimuisti on jo tyhjä.
+459|Varjostinvälimuistia ei voitu tyhjentää: {error}
+460|{count} puhetiedostoa ({languages}) puuttuu tai poikkeaa: niitä tarvitaan vain pelattaessa sillä kielellä (puuttuvan tilalla käytetään englanninkielistä ääntä).
+461|{file} poikkeaa versiosta 1.28 (vioittunut tai muokattu)
+462|Pelitiedostot: {problems}. Esimerkiksi: {example}. {what}
+463|{count} kieltä
+464|{file} puuttuu
+465|{file} on kopiossasi nimellä {found} (Linux erottaa isot ja pienet kirjaimet: nimeä se uudelleen)
+466|{file} on {found} tavua, versiossa 1.28 {expected}
+467|{file}: lukeminen epäonnistui (levyn, verkkoaseman tai virustorjunnan virhe)
+468|Pura se uudelleen samasta lähteestä, tai tarkista asema.
+469|Lisäksi {count} muuta tiedostoa: esimerkiksi {file}.
+470|eboot.bin on yhä salattu, kuten suoraan PlayStation Storesta tulleessa paketissa: se ei voi toimia PC:llä. LBPPC tarvitsee pelisi ja sen päivityksen 1.28 omalta PS4:ltäsi dumpattuina, sillä siellä salaus puretaan.
+471|eboot.bin ei ole LittleBigPlanet 3 1.28:n (se on eri versio). Valitse päivityksen 1.28 kansio ja tarkista, että sen eboot.bin tuli sen mukana.
+472|eboot.bin on version 1.28, mutta paikoin muutettu (korjaustiedostolla, modilla tai työkalulla, joka rakensi paketin uudelleen). LBPPC:n korjaukset on tehty muuttamattomalle tiedostolle, ja muutetut ovat kaatuneet käynnistyksessä: käytä muokkaamattoman päivityksen 1.28 eboot.bin-tiedostoa.
+473|eboot.bin-tiedostoa ei voi lukea PS4-ohjelmana: se on vioittunut tai katkennut. Pura päivitys 1.28 uudelleen.
+474|{count} lukukelvotonta
+475|{count} eri kirjainkoolla
+476|Nimeä ne niin kuin peli ne nimeää, tai pura työkalulla, joka säilyttää nimet.
+477|Pura peli ja päivitys 1.28 uudelleen.
+478|Tässä kansiossa ei ole eboot.bin-tiedostoa. "{name}" on yksi osa latauksesta, jonka Google Drive jakoi useaan zip-tiedostoon: pura kaikki osat samaan kansioon ja valitse sitten kansio, jossa eboot.bin on.

@@ -58,8 +58,11 @@ class UpdateError(Exception):
 
 
 def version_tuple(text):
-    match = re.search(r'(\d+)\.(\d+)\.(\d+)', text or '')
-    return tuple(int(part) for part in match.groups()) if match else (0, 0, 0)
+    """A test build (0.1.6-beta1) sorts before its release (0.1.6), so testers are offered the release."""
+    match = re.search(r'(\d+)\.(\d+)\.(\d+)(-)?', text or '')
+    if not match:
+        return (0, 0, 0, 0)
+    return tuple(int(part) for part in match.groups()[:3]) + (-1 if match.group(4) else 0,)
 
 
 def _get(url, timeout=10, accept='application/vnd.github+json'):

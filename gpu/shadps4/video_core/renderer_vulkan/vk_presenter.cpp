@@ -14,8 +14,14 @@
 #include "video_core/renderer_vulkan/vk_platform.h"
 #include "bbport_overlay.h"
 #include "bbport_settings.h"
+#include "lbp3_record.h" // lbp3 (merge M-R7): video recording
+#include "bbport_bug_report.h" // lbp3 (merge M-R8): the bug report's picture (opt-in)
+#include "lbp3_drawdiff.h"     // lbp3 (merge M-R8): F10 effect capture pictures
+#include "miniz.h"
 #include "video_core/renderer_vulkan/vk_temporal_upscaler.h"
+#include "common/thread.h"
 #include "video_core/renderer_vulkan/vk_low_latency.h"
+#include "video_core/renderer_vulkan/vk_present_timing.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/texture_cache/image.h"
@@ -27,10 +33,14 @@
 #include <chrono>
 #include <cmath>
 #include <csetjmp>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <string_view>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <limits>
 #include <memory>
@@ -40,6 +50,8 @@
 #include <thread>
 #include <vector>
 #include <vk_mem_alloc.h>
+#include "lbp3_frame_rate.h"
+#include "video_core/buffer_cache/lbppc_drawpos.h"
 #ifdef MemoryBarrier
 #undef MemoryBarrier // bbport: winnt.h macro (through fmt), clashes with vk::MemoryBarrier
 #endif
@@ -442,6 +454,9 @@ static vk::Format GetFrameViewFormat(const Libraries::VideoOut::PixelFormat form
     return {};
 }
 
+// lbppc (blur/smear fix): the index of the frame dump PrepareFrame just made, for driver.cpp's present kind line.
+std::atomic<int> g_frame_dumped{-1};
+
 // bbport: raw copy of an image for BB_FRAME_DUMP_TRIGGER, written once the GPU is done.
 static void DumpRaw(const Instance& instance, Scheduler& scheduler, vk::CommandBuffer cmdbuf,
                     vk::Image image, vk::ImageLayout layout, u32 w, u32 h, const char* name,
@@ -477,6 +492,72 @@ static void DumpRaw(const Instance& instance, Scheduler& scheduler, vk::CommandB
     });
 }
 
+// lbp3 (merge M-R8; their DumpCapturePng, F75 / PT4-REPORT): the presented image as a PNG, scaled down to at most
+// `max_width` pixels wide (by at least `min_factor`), encoded on a worker thread; `done` is called with whether the
+// file was written. Their effect capture (present_NN_<kind>.png in the capture folder) and the bug report's picture
+// (only when the player turned report_picture on) use it.
+static void DumpCapturePng(const Instance& instance, Scheduler& scheduler, vk::CommandBuffer cmdbuf,
+                           vk::Image image, vk::ImageLayout layout, u32 w, u32 h, bool bgr, std::string path,
+                           u32 max_width = 960, u32 min_factor = 2, std::function<void(bool)> done = {}) {
+    const VkBufferCreateInfo buffer_ci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                                       .size = VkDeviceSize(w) * h * 4,
+                                       .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    const VmaAllocationCreateInfo alloc_ci{
+        .flags = VMA_ALLOCATION_CREATE_MAPPED_BIT | VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT,
+        .usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST};
+    VkBuffer buffer{};
+    VmaAllocation allocation{};
+    VmaAllocationInfo info{};
+    if (vmaCreateBuffer(instance.GetAllocator(), &buffer_ci, &alloc_ci, &buffer, &allocation, &info) != VK_SUCCESS) {
+        if (done) {
+            done(false);
+        }
+        return;
+    }
+    cmdbuf.copyImageToBuffer(image, layout, buffer,
+                             vk::BufferImageCopy{.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                                                 .imageExtent = {w, h, 1}});
+    scheduler.DeferPriorityOperation([allocator = instance.GetAllocator(), buffer, allocation, info, w, h, bgr,
+                                      path = std::move(path), max_width, min_factor, done = std::move(done)] {
+        vmaInvalidateAllocation(allocator, allocation, 0, VK_WHOLE_SIZE);
+        const u32 k = std::max(min_factor, (w + max_width - 1) / max_width);
+        const u32 ow = w / k, oh = h / k;
+        std::vector<u8> rgb(size_t(ow) * oh * 3);
+        const u8* src = static_cast<const u8*>(info.pMappedData);
+        for (u32 y = 0; y < oh; ++y) {
+            for (u32 x = 0; x < ow; ++x) {
+                u8* d = &rgb[(size_t(y) * ow + x) * 3];
+                for (int c = 0; c < 3; ++c) {
+                    const int sc = bgr ? 2 - c : c;
+                    u32 sum = 0;
+                    for (u32 yy = 0; yy < k; ++yy) {
+                        const u8* row = src + (size_t(k * y + yy) * w + size_t(k) * x) * 4;
+                        for (u32 xx = 0; xx < k; ++xx) {
+                            sum += row[xx * 4 + sc];
+                        }
+                    }
+                    d[c] = u8((sum + k * k / 2) / (k * k));
+                }
+            }
+        }
+        vmaDestroyBuffer(allocator, buffer, allocation);
+        std::thread([rgb = std::move(rgb), ow, oh, path, done] {
+            size_t len = 0;
+            void* png = tdefl_write_image_to_png_file_in_memory_ex(rgb.data(), int(ow), int(oh), 3, &len,
+                                                                   done ? 6 : 9, MZ_FALSE);
+            bool written = false;
+            if (png) {
+                std::ofstream f(std::filesystem::path(std::u8string(path.begin(), path.end())), std::ios::binary);
+                written = bool(f.write(static_cast<const char*>(png), std::streamsize(len)));
+                mz_free(png);
+            }
+            if (done) {
+                done(written);
+            }
+        }).detach();
+    });
+}
+
 Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& attribute,
                                VAddr cpu_address) {
     // bbport: BB_FRAME_DUMP_TRIGGER=<file>: when the file exists it is removed and this frame's
@@ -484,7 +565,19 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     // as raw 32-bit pixels (menus and movies included; the upscaler dumps scene frames only).
     static const char* frame_dump_trigger = std::getenv("BB_FRAME_DUMP_TRIGGER");
     static int frame_dump_index = 0;
-    const bool frame_dump = frame_dump_trigger && std::remove(frame_dump_trigger) == 0;
+    // lbppc diagnostics: BB_FRAME_DUMP_COUNT=<n>: each trigger dumps n frames in a row (frame generation checks).
+    static const int frame_dump_count = [] {
+        const char* env = std::getenv("BB_FRAME_DUMP_COUNT");
+        return env ? std::max(1, std::atoi(env)) : 1;
+    }();
+    static int frame_dump_more = 0;
+    bool frame_dump = frame_dump_trigger && std::remove(frame_dump_trigger) == 0;
+    if (frame_dump) {
+        frame_dump_more = frame_dump_count - 1;
+    } else if (frame_dump_more > 0) {
+        --frame_dump_more;
+        frame_dump = true;
+    }
     // bbport: scaled upscaler presets: the output-size display buffer drawn by the port.
     TemporalUpscaler::Display display{};
     const bool upscaled = rasterizer->GetUpscaler().DisplayOverride(cpu_address, display);
@@ -571,6 +664,24 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         runtime.FlushBarriers();
     }
     expected_ratio = static_cast<float>(image_size.width) / static_cast<float>(image_size.height);
+
+    // lbp3 (merge M-R7): video recording (lbp3_record.h; off unless lbppc.ini recording=1 and F9): the game image at
+    // the recording size, independent of the window. LBPPC's generated frames (frame generation) are not recorded:
+    // a video of a frame-generation session has the game's own frames.
+    // merge M-R8: lbppc.ini record_generated=1 (off by default; their recording has frame generation's frames): with
+    // frame generation on, the presented pictures (window size) are recorded instead, generated ones first, after
+    // generation below.
+    const double record_now = Lbp3Record::Now();
+    const double record_interval =
+        record_last_prepare > 0.0 ? std::min(record_now - record_last_prepare, 0.1) : 0.0;
+    record_last_prepare = record_now;
+    const bool record_after_generation = Lbp3Record::Active() && BbSettings::Get().record_generated &&
+                                         frame_generator->Wanted() && !frame->is_hdr;
+    if (!record_after_generation) {
+        const bool record_srgb =
+            view_info.format == vk::Format::eR8G8B8A8Srgb || view_info.format == vk::Format::eB8G8R8A8Srgb;
+        record_pass.Capture(cmdbuf, image_view, image_size, record_srgb, record_now);
+    }
 
     image_view = fsr_pass.Render(cmdbuf, image_view, image_size, {frame->width, frame->height},
                                  fsr_settings, frame->is_hdr);
@@ -659,12 +770,31 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         }
         DumpRaw(instance, draw_scheduler, cmdbuf, frame->image, vk::ImageLayout::eGeneral,
                 frame->width, frame->height, "output", frame_dump_index);
+        // lbppc: the picture before the UI the generated frame was composed with (frame generation checks).
+        if (frame->generated_count && !FrameGenerator::OverlapWanted() && hudless_frame.image &&
+            hudless_frame.width == frame->width && hudless_frame.height == frame->height) {
+            DumpRaw(instance, draw_scheduler, cmdbuf, hudless_frame.image, vk::ImageLayout::eGeneral,
+                    frame->width, frame->height, "hudless", frame_dump_index);
+        }
+        g_frame_dumped = frame_dump_index;
         ++frame_dump_index;
     }
 
     // Flush frame creation commands.
     const u64 draw_ready_tick = draw_scheduler.CurrentTick();
     const auto detached = frame_generator->CompletionTicket();
+    if (record_after_generation) { // merge M-R8 (see above): in the order they are shown
+        constexpr bool srgb = FrameGenerator::ColorFormat == vk::Format::eR8G8B8A8Srgb ||
+                              FrameGenerator::ColorFormat == vk::Format::eB8G8R8A8Srgb;
+        const vk::Extent2D size{frame->width, frame->height};
+        // Generated frames finished on another queue (a detached ticket) are not in this command buffer's order.
+        const u32 generated = detached.semaphore ? 0 : frame->generated_count;
+        for (u32 i = 0; i < generated; ++i) {
+            const double at = record_now - record_interval * double(generated - i) / double(generated + 1);
+            record_pass.Capture(cmdbuf, frame->generated[i].view, size, srgb, at, vk::ImageLayout::eGeneral);
+        }
+        record_pass.Capture(cmdbuf, frame->image_view, size, srgb, record_now, vk::ImageLayout::eGeneral);
+    }
     frame->detached_output = bool(detached.semaphore);
     frame->ready_semaphore = detached.semaphore ? detached.semaphore : draw_scheduler.GetWorkSemaphore()->Handle();
     frame->ready_tick = detached.semaphore ? detached.tick : draw_ready_tick;
@@ -784,7 +914,38 @@ Frame* Presenter::PrepareBlankFrame(bool present_thread) {
     return frame;
 }
 
+// lbp3 (merge S2, from LittleBigPlanet 3 PC vk_presenter.cpp): the GPU has finished a frame (F94 timed flips).
+void Presenter::WaitRendered(vk::Semaphore ready, u64 tick) {
+    if (!ready) {
+        return;
+    }
+    const vk::SemaphoreWaitInfo info{
+        .semaphoreCount = 1,
+        .pSemaphores = &ready,
+        .pValues = &tick,
+    };
+    // A lost device ends the process with a report; a timeout waits again (reported once > 5 s).
+    for (int seconds = 1;; ++seconds) {
+        const vk::Result result = instance.GetDevice().waitSemaphores(&info, 1'000'000'000);
+        if (result == vk::Result::eSuccess) {
+            break;
+        }
+        if (result == vk::Result::eErrorDeviceLost) {
+            GpuFault::Lost(instance.GetDevice(), "waitSemaphores (frame rendered)");
+        }
+        if (result != vk::Result::eTimeout) {
+            break;
+        }
+        if (seconds == 5) {
+            GpuFault::Report(instance.GetDevice(), "frame-rendered wait stuck > 5 s", result);
+        }
+    }
+}
+
 void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame) {
+    if (!is_reusing_frame && is_game_frame && LbppcDrawPos::Enabled()) {
+        LbppcDrawPos::FlipStage(6);
+    }
     present_scheduler.SetExecutionQueue(frame->detached_output
         ? instance.GetPresentQueue() : instance.GetGraphicsQueue());
     // Free the frame for reuse
@@ -807,10 +968,40 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     // Recreate the swapchain if the window was resized.
     // bbport: also when frame generation was switched in the menu: it presents several images
     // per game frame and the swapchain gets one more for them (Swapchain::SetSurfaceProperties).
-    const bool frame_gen = frame_generator->Wanted();
+    // lbppc test: LBPPC_FG_CYCLE=<seconds>: frame generation switched as from the menu every that many seconds,
+    // through every change between Off, FSR 3.1 and DLSS (DLSS left out where it is unsupported).
+    if (static const double cycle_s = [] {
+            const char* env = std::getenv("LBPPC_FG_CYCLE");
+            return env ? std::strtod(env, nullptr) : 0.0;
+        }();
+        cycle_s > 0.0) {
+        static auto next = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        static u32 step = 0;
+        if (std::chrono::steady_clock::now() >= next) {
+            next = std::chrono::steady_clock::now() +
+                   std::chrono::milliseconds(static_cast<long long>(cycle_s * 1000));
+            static constexpr int order[] = {BbSettings::FrameGenFsr3, BbSettings::FrameGenDlss,
+                                            BbSettings::FrameGenOff,  BbSettings::FrameGenDlss,
+                                            BbSettings::FrameGenFsr3, BbSettings::FrameGenOff};
+            int provider = order[step++ % 6];
+            if (provider == BbSettings::FrameGenDlss && BbSettings::Get().dlssg_max_multiplier <= 1) {
+                provider = BbSettings::FrameGenFsr3;
+            }
+            std::printf("Frame generation test: switching to %d (step %u)\n", provider, step);
+            std::fflush(stdout);
+            BbSettings::SelectFrameGen(provider);
+        }
+    }
+    // lbppc: switched off, the frame generation swapchain stays until the draw thread has released the
+    // provider (FrameGenerator::Holds).
+    const bool frame_gen = frame_generator->Wanted() || frame_generator->Holds();
     if (window.GetWidth() != swapchain.GetWidth() || window.GetHeight() != swapchain.GetHeight() ||
         frame_gen != swapchain_frame_gen) {
         swapchain_frame_gen = frame_gen;
+        // lbppc: the old swapchain is destroyed after vkDeviceWaitIdle, which must not run while another thread
+        // submits or presents (Vulkan: every queue externally synchronized): switching frame generation in a level
+        // crashed in the driver on this thread (#43 test LBPPC_FG_CYCLE).
+        std::scoped_lock submit_lock{Scheduler::submit_mutex};
         swapchain.Recreate(window.GetWidth(), window.GetHeight());
     }
 
@@ -862,6 +1053,37 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     }
     if (shown && !behind()) {
         wait_until(start + step * shown);
+    }
+    // lbppc (#71/#38): LBPPC_PRESENT_PACE (off by default; not with frame generation, which paces its own images).
+    // "gpu": a game frame is presented once the GPU has finished it, not while it still draws (low latency shows
+    // it at once, and the driver then took it ~10 ms later, at times ~20 ms for 12 frames in a row: one 41-44 ms
+    // and one 23-25 ms interval on screen). "<ms>": held until that long after its flip (a fixed delay).
+    static const double pace_ms = [] {
+        const char* env = std::getenv("LBPPC_PRESENT_PACE");
+        if (!env || !env[0] || env[0] == '0') {
+            return 0.0;
+        }
+        const double ms = std::string_view{env} == "gpu" ? -1.0 : std::strtod(env, nullptr);
+        std::printf("Present pacing: %s\n", ms < 0 ? "after the GPU finished the frame" : env);
+        return ms;
+    }();
+    if (pace_ms != 0.0 && !is_reusing_frame && is_game_frame && !frame_gen && !shown &&
+        frame->flip_time != std::chrono::steady_clock::time_point{}) {
+        if (pace_ms < 0.0) {
+            const vk::SemaphoreWaitInfo gpu_done{
+                .semaphoreCount = 1,
+                .pSemaphores = &frame->ready_semaphore,
+                .pValues = &frame->ready_tick,
+            };
+            (void)instance.GetDevice().waitSemaphores(gpu_done, 100'000'000); // at most 100 ms
+        } else {
+            Common::PreciseSleepUntil(frame->flip_time +
+                                      std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                          std::chrono::duration<double, std::milli>(pace_ms)));
+        }
+    }
+    if (!is_reusing_frame && is_game_frame && PresentTiming::Wanted()) {
+        PresentTiming::WatchGpu(instance.GetDevice(), frame->ready_semaphore, frame->ready_tick);
     }
     const auto presented_generated = std::chrono::steady_clock::now();
     present_latency_id = !is_reusing_frame && is_game_frame ? frame->latency_id : 0;
@@ -923,6 +1145,7 @@ void Presenter::UpdateFrameGenLimit(bool wanted, double present_ms) {
         settings.frame_gen_now = 0;
         settings.frame_gen_flip_limit = 0;
         present_busy = 0.0;
+        present_behind_since = {};
         return;
     }
     const double interval = game_frame_ms.load(std::memory_order_relaxed);
@@ -969,7 +1192,21 @@ void Presenter::UpdateFrameGenLimit(bool wanted, double present_ms) {
     // Each frame counts at most 1.2: one long hitch (a load, a shader compile) is not a
     // display that cannot keep up; about ten overloaded frames in a row are.
     present_busy += (std::min(present_ms / interval, 1.2) - present_busy) * 0.1;
-    if (before && present_busy > 0.97) {
+    // lbppc: steadier (0.1.6; testers' FSR drop-outs). With FIFO and the game capped so that its
+    // frames and the generated ones fit, presenting fills the interval by design (each image waits
+    // for its refresh: "33.6 of 33.5 ms" at 30 FPS on 60 Hz): there presenting is behind only when
+    // the game falls clearly below the cap. And it must stay behind for 2 s without a break: a
+    // hitch (a shader compile at a bubble pickup, 217 ms) is not a display that cannot keep up.
+    const int cap = settings.frame_gen_flip_limit.load(std::memory_order_relaxed);
+    const bool held_back =
+        present_busy > 0.97 && (!fifo || cap <= 0 || interval > 1.1 * 1000.0 / cap);
+    if (!held_back) {
+        present_behind_since = {};
+    } else if (present_behind_since == std::chrono::steady_clock::time_point{}) {
+        present_behind_since = now;
+    }
+    if (before && held_back && now - present_behind_since >= std::chrono::seconds(2)) {
+        present_behind_since = {};
         frame_gen_hold_seconds =
             now - frame_gen_hold_until > std::chrono::seconds(60)
                 ? 5
@@ -1007,8 +1244,20 @@ void Presenter::UpdateFrameGenLimit(bool wanted, double present_ms) {
 }
 
 bool Presenter::PresentImage(Frame* frame, vk::Image image, bool last) {
-    if (!swapchain.AcquireNextImage()) {
-        swapchain.Recreate(window.GetWidth(), window.GetHeight());
+    // lbppc (#71, LBPPC_DRAWPOS): where the present's time goes (DrawPresent lines).
+    const bool timing = LbppcDrawPos::Enabled();
+    if (timing) {
+        LbppcDrawPos::PresentStage(0);
+    }
+    const bool acquired = swapchain.AcquireNextImage();
+    if (timing) {
+        LbppcDrawPos::PresentStage(1);
+    }
+    if (!acquired) {
+        {
+            std::scoped_lock submit_lock{Scheduler::submit_mutex}; // lbppc: as for the frame generation switch
+            swapchain.Recreate(window.GetWidth(), window.GetHeight());
+        }
         if (!swapchain.AcquireNextImage()) {
             // User resizes the window too fast and GPU can't keep up. Skip this frame.
             LOG_WARNING(Render_Vulkan, "Skipping frame!");
@@ -1088,8 +1337,32 @@ bool Presenter::PresentImage(Frame* frame, vk::Image image, bool last) {
                                                       extent.height)
                              : MakeImageBlitFit(frame->width, frame->height, extent.width, extent.height),
                          vk::Filter::eLinear);
+        // lbp3 (merge M-R8): their effect capture's pictures (F10, off by default) and the bug report's picture (only
+        // with report_picture on): the game frame as shown, without the menu, before the overlay draws.
+        if (last && image == frame->image && !frame->is_hdr) {
+            constexpr vk::Format format = FrameGenerator::ColorFormat;
+            const bool bgr = format == vk::Format::eB8G8R8A8Srgb || format == vk::Format::eB8G8R8A8Unorm;
+            const bool rgba = format == vk::Format::eR8G8B8A8Srgb || format == vk::Format::eR8G8B8A8Unorm;
+            if (frame->drawdiff_index >= 0 && (bgr || rgba)) {
+                char name[64];
+                std::snprintf(name, sizeof(name), "/present_%02d_%c.png", frame->drawdiff_index,
+                              frame->lbp3_kind ? char(frame->lbp3_kind) : '-');
+                DumpCapturePng(instance, scheduler, cmdbuf, image, vk::ImageLayout::eTransferSrcOptimal,
+                               frame->width, frame->height, bgr, Lbp3DrawDiff::CaptureDir() + name);
+            }
+            if (std::string shot = BbBugReport::TakePictureRequest(); !shot.empty()) {
+                if (bgr || rgba) {
+                    DumpCapturePng(instance, scheduler, cmdbuf, image, vk::ImageLayout::eTransferSrcOptimal,
+                                   frame->width, frame->height, bgr, std::move(shot), 1920, 1,
+                                   [](bool ok) { BbBugReport::PictureWritten(ok); });
+                } else {
+                    BbBugReport::PictureWritten(false);
+                }
+            }
+        }
         // bbport: the settings menu / FPS counter over the frame, at display resolution.
         BbOverlay::NotePresent();
+        Lbp3FrameRate::NotePresent(); // lbp3 F119 (merge S2): presents per second for the frame rate status
         const bool overlay = BbOverlay::Visible();
         const std::array post_barriers{
             vk::ImageMemoryBarrier{
@@ -1151,11 +1424,20 @@ bool Presenter::PresentImage(Frame* frame, vk::Image image, bool last) {
         info.AddSignal(frame->present_done);
     }
 
+    if (timing) {
+        LbppcDrawPos::PresentStage(2);
+    }
     scheduler.Flush(info);
+    if (timing) {
+        LbppcDrawPos::PresentStage(3);
+    }
 
     // Present to swapchain.
     {
         std::scoped_lock submit_lock{Scheduler::submit_mutex};
+        if (timing) {
+            LbppcDrawPos::PresentStage(4);
+        }
         const u64 latency_id = last ? present_latency_id : 0;
         LowLatency::PresentStart(latency_id);
         if (!swapchain.Present(present_scheduler.ExecutionQueue(), latency_id) && window.GetWidth() != 0 && window.GetHeight() != 0) {

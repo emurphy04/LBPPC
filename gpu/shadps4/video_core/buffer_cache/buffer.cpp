@@ -8,6 +8,7 @@
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
+#include "video_core/renderer_vulkan/vk_record_check.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 
 #include <vk_mem_alloc.h>
@@ -67,10 +68,13 @@ UniqueBuffer::UniqueBuffer(vk::Device device_, VmaAllocator allocator_)
     : device{device_}, allocator{allocator_} {}
 
 UniqueBuffer::~UniqueBuffer() {
-    Destroy();
+    Destroy(__builtin_return_address(0));
 }
 
-void UniqueBuffer::Destroy() {
+void UniqueBuffer::Destroy(const void* caller) {
+    if (buffer && Vulkan::RecordCheck::Enabled()) {
+        Vulkan::RecordCheck::OnBufferDestroyed(buffer, caller ? caller : __builtin_return_address(0));
+    }
     if (allocation) {
         vmaDestroyBuffer(allocator, buffer, allocation);
     } else if (buffer) {
@@ -151,6 +155,11 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
     if (buffer.allocation) {
         const std::string name{debug_name.empty() ? std::string_view{"Buffer"} : debug_name};
         vmaSetAllocationName(instance.GetAllocator(), buffer.allocation, name.c_str());
+    }
+    if (Vulkan::RecordCheck::Enabled()) {
+        Vulkan::RecordCheck::OnBufferCreated(Handle(), cpu_addr, size_bytes,
+                                             debug_name.empty() ? "Buffer" : debug_name,
+                                             __builtin_return_address(0));
     }
 
     if (mem_type != MemoryType::Sparse) {

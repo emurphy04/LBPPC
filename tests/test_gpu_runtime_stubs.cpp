@@ -7,6 +7,7 @@
 // Renderer tests have no guest process. Clock/host-thread services work; guest accesses abort.
 extern "C" {
 __thread sigjmp_buf* runtime_fault_recover = nullptr;
+__thread sigjmp_buf* runtime_driver_fault_recover = nullptr;
 uint64_t runtime_disabled_optimizations = 0;
 uint64_t runtime_tsc_frequency() { return 1000000000; }
 int runtime_file_translate(const char*, char*, size_t) { std::abort(); }
@@ -27,6 +28,9 @@ int32_t runtime_thread_join_spawned(void*, void**) { std::abort(); }
 [[noreturn]] void runtime_thread_exit(void*) { std::abort(); }
 void lbppc_spu_barrier() {}
 void lbppc_running_report() {}
+// Diagnostics of src/probe.c the texture cache calls (LBPPC_VOLUME_WATCH, read traps): nothing to watch here.
+void lbppc_watch_set(uint64_t) {}
+void lbppc_read_trap_set(uint64_t, uint64_t) {}
 #ifdef _WIN32
 int bb_setjmp(unsigned long long*) { std::abort(); }
 #endif

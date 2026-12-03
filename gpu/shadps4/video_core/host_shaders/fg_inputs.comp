@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// lbp3: frame generation inputs (vk_frame_generation.cpp). The scene depth (D32, render size)
+// and the camera motion vectors (RG16F, render pixels, previous minus current) become the
+// display-size R32F depth and RG16F motion FSR 3 frame interpolation reads. With a render size
+// above the display size (LittleBigPlanet 3 at 2x) each display pixel takes the nearest depth
+// of its footprint (up to 4x4 texels) and that texel's motion, in display pixels.
+// Only FSR 3's working rectangle (rect_offset/rect_size, display pixels; the whole display
+// unless the hudless frame is letterboxed) is written, starting at texel (0, 0): FSR 3 reads
+// render-size inputs that cover its interpolation rectangle.
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform texture2D depth_tex;                  // render size
+layout(binding = 1) uniform texture2D motion_tex;                 // render size, pixels
+layout(binding = 2, r32f) uniform writeonly image2D depth_out;    // display size
+layout(binding = 3, rg16f) uniform writeonly image2D motion_out;  // display size, pixels
+
+layout(push_constant) uniform Constants {
+    vec2 render_size;
+    vec2 display_size;
+    vec2 rect_offset;
+    vec2 rect_size;
+};
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= int(rect_size.x) || pixel.y >= int(rect_size.y)) {
+        return;
+    }
+    const vec2 scale = render_size / display_size;
+    const ivec2 last = ivec2(render_size) - 1;
+    const vec2 display_pixel = vec2(pixel) + rect_offset;
+    const ivec2 base = min(ivec2(floor(display_pixel * scale)), last);
+    const ivec2 extent = clamp(ivec2(ceil(scale)), ivec2(1), ivec2(4));
+    float nearest = 2.0;
+    ivec2 chosen = base;
+    for (int y = 0; y < extent.y; ++y) {
+        for (int x = 0; x < extent.x; ++x) {
+            const ivec2 texel = min(base + ivec2(x, y), last);
+            const float depth = texelFetch(depth_tex, texel, 0).r;
+            if (depth < nearest) {
+                nearest = depth;
+                chosen = texel;
+            }
+        }
+    }
+    if (nearest <= 0.0) {
+        // Depth 0 = rows the game never draws the scene into: LittleBigPlanet 3 leaves about 8
+        // display rows at the top and bottom unrendered (hidden under its letterbox bars).
+        // Reprojected as near-plane points they get huge motion vectors, and FSR 3 drew them as
+        // a fast foreground layer: a black/smeared horizontal band crossing the generated frame
+        // on vertical camera moves. Take the nearest rendered texel of the column instead.
+        const int dir = base.y * 2 < int(render_size.y) ? 1 : -1;
+        nearest = 1.0;
+        chosen = ivec2(-1);
+        for (int i = 1; i <= 96; ++i) {
+            const ivec2 texel = ivec2(base.x, base.y + dir * i);
+            if (texel.y < 0 || texel.y > last.y) {
+                break;
+            }
+            const float depth = texelFetch(depth_tex, texel, 0).r;
+            if (depth > 0.0) {
+                nearest = depth;
+                chosen = texel;
+                break;
+            }
+        }
+    }
+    vec2 motion = chosen.x >= 0 ? texelFetch(motion_tex, chosen, 0).xy / scale : vec2(0.0);
+    if (any(isnan(motion)) || any(isinf(motion))) {
+        motion = vec2(0.0);
+    }
+    imageStore(depth_out, pixel, vec4(clamp(nearest, 0.0, 1.0)));
+    imageStore(motion_out, pixel, vec4(motion, 0.0, 0.0));
+}

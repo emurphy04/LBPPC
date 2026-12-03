@@ -18,6 +18,12 @@
 #pragma clang diagnostic ignored "-Wunused-value"
 #include <vulkan/vulkan.hpp>
 #pragma clang diagnostic pop
+#ifdef _WIN32
+// lbppc (merge G1): VK_USE_PLATFORM_WIN32_KHR brings <windows.h>, whose empty legacy `near` / `far`
+// macros break LittleBigPlanet 3 PC's renderer code (variables of those names).
+#undef near
+#undef far
+#endif
 
 #define VMA_STATIC_VULKAN_FUNCTIONS 0
 #define VMA_DYNAMIC_VULKAN_FUNCTIONS 1

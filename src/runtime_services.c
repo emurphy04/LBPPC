@@ -7,6 +7,7 @@
 #define _GNU_SOURCE
 #include "runtime.h"
 #include "gpu/bbgpu.h"
+#include "gpu/lbp3gpu.h" /* merge M-R8: the save list (lbp3gpu_choice_*, lbp3gpu_save_chooser) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,14 +47,36 @@ static int next_id=1;
 static int new_id(void) { pthread_mutex_lock(&lock); int id=next_id++; pthread_mutex_unlock(&lock); return id; }
 static void note(const char *what) { printf("Runtime: %s\n",what); }
 
-/* ---- UserService ---- */
-static int login_event_pending=1;
+/* ---- UserService ----
+ * User 1 is logged in from the start. Local players 2-4 (runtime_pad.c) log in when a further controller joins with
+ * Options/Start or PS/Guide (or, with a fixed LBPPC_LOCAL_PLAYERS, when one is given to them) and out when it is gone
+ * (runtime_user_login), which queues LOGIN / LOGOUT events like shadPS4's user manager. (The local players are from LittleBigPlanet 3 PC, merge step I1.) */
+#define MAX_LOCAL_USERS 4
+static int logged_in_mask=1; /* bit n-1: user n */
+static int32_t user_events[16][2]={{0,USER_ID}}; /* {type 0 LOGIN / 1 LOGOUT, user} */
+static int user_event_head, user_event_tail=1;
+void runtime_user_login(int32_t user, int login) {
+    if (user<2 || user>MAX_LOCAL_USERS) return;
+    pthread_mutex_lock(&lock);
+    const int bit=1<<(user-1);
+    if (!!(logged_in_mask&bit)!=!!login && (user_event_tail+1)%16!=user_event_head) {
+        logged_in_mask=login ? logged_in_mask|bit : logged_in_mask&~bit;
+        user_events[user_event_tail][0]=login ? 0 : 1; user_events[user_event_tail][1]=user;
+        user_event_tail=(user_event_tail+1)%16;
+    }
+    pthread_mutex_unlock(&lock);
+}
 static ABI int32_t user_initialize(const void *params) { (void)params; note("UserService initialized (user 1 logged in)"); return 0; }
 static ABI int32_t user_terminate(void) { return 0; }
 static ABI int32_t user_initial(int32_t *id) { if (!id) return USER_INVALID_ARGUMENT; *id=USER_ID; return 0; }
 static ABI int32_t user_list(int32_t *ids) {
     if (!ids) return USER_INVALID_ARGUMENT;
-    ids[0]=USER_ID; ids[1]=ids[2]=ids[3]=-1; return 0;
+    pthread_mutex_lock(&lock);
+    int n=0;
+    for (int u=1;u<=MAX_LOCAL_USERS;++u) if (logged_in_mask & 1<<(u-1)) ids[n++]=u;
+    pthread_mutex_unlock(&lock);
+    while (n<4) ids[n++]=-1;
+    return 0;
 }
 /* The player's name: the launcher's (BB_USER_NAME, the online name), else the shadNet account's. */
 static const char *player_name(void) {
@@ -63,18 +86,29 @@ static const char *player_name(void) {
     return name && *name ? name : "Player";
 }
 static ABI int32_t user_name(int32_t id,char *name,uint64_t size) {
-    if (id!=USER_ID || !name) return USER_INVALID_ARGUMENT;
+    if (id<1 || id>MAX_LOCAL_USERS || !name) return USER_INVALID_ARGUMENT;
     const char *value=player_name();
+    char guest[96];
+    if (id!=USER_ID) { /* LBPPC_USER_NAME_<n>, else "<name> (n)" like a PS4 guest */
+        char key[32]; snprintf(key,sizeof(key),"LBPPC_USER_NAME_%d",(int)id);
+        const char *own=getenv(key);
+        if (own && *own) value=own;
+        else { snprintf(guest,sizeof(guest),"%s (%d)",value,(int)id); value=guest; }
+    }
     if (strlen(value)+1>size) return (int32_t)0x8096000a; /* BUFFER_TOO_SHORT */
     strcpy(name,value); return 0;
 }
 static ABI int32_t user_event(int32_t *event) {
     if (!event) return USER_INVALID_ARGUMENT;
     pthread_mutex_lock(&lock);
-    int pending=login_event_pending; login_event_pending=0;
+    const int pending=user_event_head!=user_event_tail;
+    if (pending) {
+        event[0]=user_events[user_event_head][0]; event[1]=user_events[user_event_head][1];
+        user_event_head=(user_event_head+1)%16;
+    }
     pthread_mutex_unlock(&lock);
     if (!pending) return USER_NO_EVENT;
-    event[0]=0; event[1]=USER_ID; /* LOGIN */
+    if (event[1]!=USER_ID) printf("Runtime: UserService event %s user %d\n",event[0] ? "LOGOUT" : "LOGIN",(int)event[1]);
     return 0;
 }
 
@@ -275,7 +309,116 @@ static int32_t dialog_term(int i) {
     static ABI int32_t tag##_open(const void *p) { (void)p; return dialog_open(i); } \
     static ABI int32_t tag##_status(void) { return dialog_status(i); } \
     static ABI int32_t tag##_term(void) { return dialog_term(i); }
-DIALOG(save,2) DIALOG(profile,3) DIALOG(commerce,4)
+DIALOG(profile,3) DIALOG(commerce,4)
+
+/* ---- SaveDataDialog (merge M-R8; LittleBigPlanet 3 PC runtime_services.c): the save list with pictures ----
+ * Off by default (lbppc.ini save_chooser via the menu, LBPPC_SAVE_CHOOSER=1 for a session): the dialog finishes at
+ * once, as before. On: a list (mode 1) is shown in the overlay with each save's title, subtitle, date and icon0.png;
+ * the player's choice names the save in sceSaveDataDialogGetResult (runtime_extra.c asks runtime_save_dialog_result).
+ * OrbisSaveDataDialogParam: BaseParam (48), size, mode @52, dispType @56, items @72, userData @112. SaveDialogItems:
+ * userId @0, titleId @8, dirName @16 (32-byte names), dirNameNum @24, newItem @32. */
+#define SAVE_MODE_LIST 1
+#define SAVE_RESULT_CANCELED 1
+static struct {
+    uint32_t mode, result;
+    void *user_data;
+    char dirs[32][32];
+    int dir_count, has_new, choosing, chooser;
+} save_dialog;
+static char save_labels[33][200], save_icons[33][720];
+static int save_chooser_on(void) {
+    const char *env=getenv("LBPPC_SAVE_CHOOSER");
+    if (env && *env) return env[0]=='1';
+    return lbp3gpu_save_chooser();
+}
+static void save_label(char *out, size_t size, const char *dir) {
+    unsigned char param[RUNTIME_SAVE_PARAM_SIZE];
+    if (runtime_savedata_param(USER_ID,dir,param)) { snprintf(out,size,"%s",dir); return; }
+    int64_t mtime; memcpy(&mtime,param+1288,8);
+    time_t t=(time_t)mtime; struct tm tm;
+#ifdef _WIN32
+    localtime_s(&tm,&t);
+#else
+    localtime_r(&t,&tm);
+#endif
+    char when[32]; strftime(when,sizeof(when),"%Y-%m-%d %H:%M",&tm);
+    const char *title=(const char *)param, *subtitle=(const char *)param+128;
+    /* Title, subtitle and date on their own lines, beside the save's picture. */
+    snprintf(out,size,"%.60s\n%.60s%s%s",title[0] ? title : dir,subtitle,subtitle[0] ? "\n" : "",when);
+}
+static ABI int32_t save_init(void) { return dialog_init(2); }
+static ABI int32_t save_term(void) { save_dialog.choosing=0; return dialog_term(2); }
+static ABI int32_t save_open(const unsigned char *p) {
+    memset(&save_dialog,0,sizeof(save_dialog));
+    if (!p || !dialogs[2].initialized || !save_chooser_on()) return dialog_open(2);
+    memcpy(&save_dialog.mode,p+52,4);
+    memcpy(&save_dialog.user_data,p+112,8);
+    if (save_dialog.mode!=SAVE_MODE_LIST) return dialog_open(2);
+    const unsigned char *items; memcpy(&items,p+72,8);
+    if (items) {
+        const char *dirs; uint32_t count; const void *new_item;
+        memcpy(&dirs,items+16,8); memcpy(&count,items+24,4); memcpy(&new_item,items+32,8);
+        for (uint32_t i=0;dirs && i<count && save_dialog.dir_count<32;++i)
+            if (dirs[i*32]) memcpy(save_dialog.dirs[save_dialog.dir_count++],dirs+i*32,31);
+        save_dialog.has_new=new_item!=NULL;
+    }
+    const char *labels[33], *icons[33]; int n=0;
+    if (save_dialog.has_new) { snprintf(save_labels[n],sizeof(save_labels[n]),"New save"); labels[n]=save_labels[n]; icons[n]=NULL; ++n; }
+    for (int i=0;i<save_dialog.dir_count;++i) {
+        save_label(save_labels[n],sizeof(save_labels[n]),save_dialog.dirs[i]); labels[n]=save_labels[n];
+        icons[n]=runtime_savedata_icon(USER_ID,save_dialog.dirs[i],save_icons[n],sizeof(save_icons[n])) ? NULL : save_icons[n];
+        ++n;
+    }
+    uint32_t type; memcpy(&type,p+56,4);
+    const char *title=type==1 ? "Save game" : type==2 ? "Load game" : "Delete save";
+    if (!n || !lbp3gpu_choice_begin(title,labels,icons,n,0)) {
+        printf("Runtime: SaveDataDialog list (%s): %s; the dialog finishes as without the list\n",title,
+               n ? "no overlay" : "no saves");
+        memset(&save_dialog,0,sizeof(save_dialog));
+        return dialog_open(2);
+    }
+    printf("Runtime: SaveDataDialog list (%s): %d entries shown\n",title,n);
+    save_dialog.choosing=1;
+    save_dialog.chooser=1;
+    dialogs[2].status=2; /* running until the player chooses */
+    return 0;
+}
+static ABI int32_t save_status(void) {
+    if (save_dialog.choosing) {
+        const int choice=lbp3gpu_choice_poll();
+        if (choice!=-1) {
+            save_dialog.choosing=0;
+            dialogs[2].status=3;
+            if (choice<0) save_dialog.result=SAVE_RESULT_CANCELED;
+            else {
+                const int dir=choice-save_dialog.has_new;
+                /* The chosen save goes first; the new item has no name. */
+                if (dir>=0 && dir<save_dialog.dir_count) memcpy(save_dialog.dirs[0],save_dialog.dirs[dir],32);
+                else save_dialog.dirs[0][0]=0;
+                save_dialog.dir_count=dir>=0 || save_dialog.dir_count ? 1 : 0;
+            }
+            printf("Runtime: SaveDataDialog list: %s%s\n",choice<0 ? "cancelled" : "chose ",
+                   choice<0 ? "" : save_dialog.dirs[0][0] ? save_dialog.dirs[0] : "new save");
+        }
+    }
+    return dialog_status(2);
+}
+/* sceSaveDataDialogGetResult (runtime_extra.c): 1 when the list answered (OrbisSaveDataDialogResult: mode, result,
+ * buttonId, dirName* @16, param* @24, userData @32), 0 when the dialog finished without it (LBPPC's answer). */
+int runtime_save_dialog_result(unsigned char *out) {
+    if (!out || !save_dialog.chooser || save_dialog.choosing) return 0;
+    const uint32_t button=save_dialog.result ? 0 : 1;
+    memcpy(out,&save_dialog.mode,4);
+    memcpy(out+4,&save_dialog.result,4);
+    memcpy(out+8,&button,4);
+    char *dir; unsigned char *param;
+    memcpy(&dir,out+16,8); memcpy(&param,out+24,8);
+    const char *name=save_dialog.dir_count && !save_dialog.result ? save_dialog.dirs[0] : "";
+    if (dir) { memset(dir,0,32); memcpy(dir,name,strnlen(name,31)); }
+    if (param && name[0]) runtime_savedata_param(USER_ID,name,param);
+    memcpy(out+32,&save_dialog.user_data,8);
+    return 1;
+}
 /* MsgDialog: what the game wanted to tell the player, in the log (no dialog is drawn yet). OrbisMsgDialogParam:
  * a 48-byte base, size, mode (1 a message, 2 a progress bar, 3 a system message), and pointers to the
  * message's, the bar's and the system message's parameters (their text at +8; the system message's type at 0). */
@@ -370,39 +513,7 @@ static ABI int32_t ime_result(uint32_t *result) {
 }
 static ABI int32_t ime_term(void) { memset(&ime,0,sizeof(ime)); return 0; }
 
-/* ---- Trophies: accepted locally, recorded in the log ---- */
-static ABI int32_t trophy_context(int32_t *ctx,int32_t user,uint32_t label,uint64_t options) {
-    (void)user; (void)label; (void)options;
-    if (!ctx) return TROPHY_INVALID;
-    *ctx=new_id(); return 0;
-}
-static ABI int32_t trophy_handle(int32_t *handle) { if (!handle) return TROPHY_INVALID; *handle=new_id(); return 0; }
-static ABI int32_t trophy_register(int32_t ctx,int32_t handle,uint64_t options) { (void)ctx; (void)handle; (void)options; return 0; }
-static ABI int32_t trophy_unlock(int32_t ctx,int32_t handle,int32_t id,int32_t *platinum) {
-    (void)ctx; (void)handle;
-    /* <user>/trophies.log ("id unix-time" per line) is read by the launcher's Trophies page,
-     * also when the game was started without it (shortcut, Steam). */
-    if (id>=0 && id<128) {
-        char path[600];
-        snprintf(path,sizeof(path),"%s/trophies.log",runtime_file_user_dir());
-        pthread_mutex_lock(&lock);
-        FILE *log=fopen(path,"a");
-        if (log) { fprintf(log,"%d %lld\n",id,(long long)time(NULL)); fclose(log); }
-        pthread_mutex_unlock(&lock);
-    }
-    printf("Runtime: trophy %d unlocked\n",id);
-    if (platinum) *platinum=-1;
-    return 0;
-}
-static ABI int32_t trophy_game_info(int32_t ctx,int32_t handle,void *details,void *data) {
-    (void)ctx; (void)handle;
-    if (details) { uint64_t size; memcpy(&size,details,8); memset((char *)details+8,0,size>8 && size<4096 ? size-8 : 0); }
-    if (data) { uint64_t size; memcpy(&size,data,8); memset((char *)data+8,0,size>8 && size<4096 ? size-8 : 0); }
-    return 0;
-}
-static ABI int32_t trophy_info(int32_t ctx,int32_t handle,int32_t id,void *details,void *data) {
-    (void)id; return trophy_game_info(ctx,handle,details,data);
-}
+/* ---- Trophies: src/runtime_trophies.c (LittleBigPlanet 3 PC's, merge step X2; still on <user>/trophies.log) ---- */
 
 /* ---- PlayGo: fully installed package ---- */
 static int playgo_handle, playgo_chunks=-1;
@@ -570,9 +681,6 @@ static const RuntimeExport exports[]={
     {"sceNpCommerceDialogUpdateStatus",commerce_status}, {"sceNpCommerceDialogTerminate",commerce_term},
     {"sceImeDialogInit",ime_init}, {"sceImeDialogGetStatus",ime_status}, {"sceImeDialogGetResult",ime_result},
     {"sceImeDialogTerm",ime_term}, {"sceImeDialogAbort",ime_term},
-    {"sceNpTrophyCreateContext",trophy_context}, {"sceNpTrophyCreateHandle",trophy_handle},
-    {"sceNpTrophyRegisterContext",trophy_register}, {"sceNpTrophyUnlockTrophy",trophy_unlock},
-    {"sceNpTrophyGetGameInfo",trophy_game_info}, {"sceNpTrophyGetTrophyInfo",trophy_info},
     {"scePlayGoInitialize",playgo_init}, {"scePlayGoOpen",playgo_open}, {"scePlayGoGetChunkId",playgo_chunk_ids},
     {"scePlayGoGetLocus",playgo_locus}, {"scePlayGoSetInstallSpeed",playgo_speed},
     {"sceMouseInit",ok_void}, {"sceMouseOpen",mouse_open}, {"sceMouseRead",mouse_read}, {"sceMouseClose",mouse_close},
@@ -593,6 +701,8 @@ static int online_symbol(const char *symbol) {
     return match;
 }
 uintptr_t runtime_services_resolve(const char *name) {
+    const uintptr_t trophy=runtime_trophies_resolve(name); /* local, online too */
+    if (trophy) return trophy;
     static int online=-1;
     if (online<0) { const char *v=getenv("BB_ONLINE"); online=v && v[0]=='1'; }
     if (online) {

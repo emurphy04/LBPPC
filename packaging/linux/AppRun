@@ -10,6 +10,8 @@ export LBPPC_DATA_DIR="${LBPPC_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/LB
 mkdir -p "$LBPPC_DATA_DIR" || { echo "LBPPC: cannot make $LBPPC_DATA_DIR" >&2; exit 1; }
 # The default controls the first time (the launcher's Controls page and the game change this copy).
 [ -f "$LBPPC_DATA_DIR/input.ini" ] || cp "$APP/input.ini" "$LBPPC_DATA_DIR/input.ini"
+# Test builds: the test switches' file, every line off, the first time (run.py reads it).
+[ -f "$APP/beta.env.example" ] && [ ! -f "$LBPPC_DATA_DIR/beta.env" ] && cp "$APP/beta.env.example" "$LBPPC_DATA_DIR/beta.env"
 
 # The system's own values, for what the launcher starts outside its bundled Python: the game (run.py's
 # host_environment) and the system's programs (the file manager, the folder picker).

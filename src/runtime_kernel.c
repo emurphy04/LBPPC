@@ -101,9 +101,25 @@ static ABI uint64_t process_time_counter(void) {
     return (uint64_t)(t.tv_sec-process_start.tv_sec)*1000000000+(uint64_t)(t.tv_nsec-process_start.tv_nsec);
 }
 static ABI uint64_t process_time_frequency(void) { return 1000000000; }
-static ABI uint64_t read_tsc(void) { return __rdtsc(); }
 static uint64_t tsc_hz;
-static ABI uint64_t tsc_frequency(void) {
+/* LBPPC_TSC_PS4=1 (#43 experiment E4, off by default): the guest TSC counts from the first read at the PS4's
+ * 1,593,844,000 Hz, and the frequency call says so; without it, the raw host TSC and its measured rate. */
+enum { PS4_TSC_HZ=1593844000 };
+static int tsc_ps4(void) {
+    static int on=-1;
+    if (on<0) on=getenv("LBPPC_TSC_PS4") && getenv("LBPPC_TSC_PS4")[0]=='1';
+    return on;
+}
+static uint64_t host_tsc_hz(void);
+static ABI uint64_t read_tsc(void) {
+    if (!tsc_ps4()) return __rdtsc();
+    static uint64_t start;
+    const uint64_t now=__rdtsc(), hz=host_tsc_hz();
+    if (!start) __sync_val_compare_and_swap(&start,0,now);
+    return (uint64_t)((unsigned __int128)(now-start)*PS4_TSC_HZ/(hz ? hz : 1));
+}
+static ABI uint64_t tsc_frequency(void) { return tsc_ps4() ? PS4_TSC_HZ : host_tsc_hz(); }
+static uint64_t host_tsc_hz(void) {
     if (!tsc_hz) {
         struct timespec a,b,nap={0,20000000};
         clock_gettime(CLOCK_MONOTONIC,&a); uint64_t t0=__rdtsc();
@@ -121,7 +137,8 @@ static ABI uint64_t tsc_frequency(void) {
 /* Shared with the GPU library so flip/label timestamps use the guest's clock. */
 uint64_t runtime_process_time_us(void) { return process_time(); }
 uint64_t runtime_process_time_counter(void) { return process_time_counter(); }
-uint64_t runtime_tsc_frequency(void) { return tsc_frequency(); }
+/* Host rate: the vendored libraries and probe.c pair it with the raw rdtsc. */
+uint64_t runtime_tsc_frequency(void) { return host_tsc_hz(); }
 static int sleep_ns(uint64_t ns) {
 #ifdef _WIN32
     /* LBPPC_SLEEP_LOG=1 (test): each sleep of 2 ms or more asked, or that overran by 2 ms, with what it took. */
@@ -340,7 +357,7 @@ static const RuntimeExport exports[]={
     {"sceKernelReadTsc",read_tsc}, {"sceKernelGetTscFrequency",tsc_frequency},
     {"sceKernelUsleep",kernel_usleep}, {"usleep",posix_usleep}, {"sleep",posix_sleep},
     {"nanosleep",posix_nanosleep}, {"sceKernelNanosleep",kernel_nanosleep},
-    {"sceKernelGettimezone",kernel_gettimezone}, {"gettimeofday",posix_gettimeofday},
+    {"sceKernelGettimezone",kernel_gettimezone},
     {"sceKernelGettimeofday",kernel_gettimeofday},
     {"time",posix_time},
     {"getpagesize",get_pagesize}, {"getpid",get_pid}, {"sched_yield",yield},

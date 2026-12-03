@@ -89,6 +89,12 @@ public:
     bool IsPipelineCacheArchived() { return false; }
     bool IsPipelineCacheEnabled() { static const auto value = Flag("BB_PIPELINE_CACHE", true); return value; }
     bool IsRcasEnabled() { static const auto value = Flag("BB_RCAS", true); return value; }
+    // lbp3 (merge G1, their texture cache): refreshes of render targets written this frame put off to the next
+    // frame (LBP3_DEFER_RT_REFRESH / LBPPC_DEFER_RT_REFRESH=1 on). Their default is on; LBPPC's is off since M-R4:
+    // it also delays the reload BufferWriteImageSync asks for after a shader's buffer write over an image (GpuDirty),
+    // so that write reached the image a frame late (pod 9.8 / map 19.0 from the reference, beta 4 0.6 / 1.7; with
+    // it off 0.6 / 1.7-1.9). Beta 4 never deferred.
+    bool IsDeferRtRefreshEnabled() { static const auto value = Flag("LBP3_DEFER_RT_REFRESH", false); return value; }
     // lbppc: linear GPU images copied back to guest memory, where the CPU reads them: LBP3's photos (640x360) and
     // its costume and level icons are drawn on the GPU and read by the CPU to encode as JPEG; without this they
     // came out black (#14, #29). On by default for images up to 1280x720 (larger linear targets would cost

@@ -437,3 +437,44 @@
 435|Logget ud.
 436|Logget ind via lbppc.com som {name}.
 437|Log ud
+438|8 tegn eller flere. Andre enheder, der er logget ind på kontoen, skal logge ind igen.
+439|Skriv først din nuværende adgangskode i feltet Adgangskode, eller nulstil den via e-mail.
+440|Skift adgangskode
+441|Glemt den? Nulstil via e-mail
+442|En ny adgangskode til {name}. Det er den, du skal bruge overalt: her, i spillet og på lbppc.com.
+443|Ny adgangskode
+444|Ny adgangskode igen
+445|Onlinekonto
+446|Skifter adgangskode...
+447|Vis
+448|Ryd shader-cachen
+449|De to nye adgangskoder er ikke ens.
+450|Skriv dit onlinenavn først.
+451|Adgangskoden er skiftet. Brug den nye i launcheren, i spillet og på lbppc.com.
+452|Slet shader-cachen?\n\nSpillet bygger den igen, næste gang det starter: forvent lidt hakken de første minutter. Dine gemte spil røres ikke.
+453|Shader-cachen er ryddet. Den bygges igen, næste gang du trykker på Spil.
+454|Adgangskoden kunne ikke skiftes: {error}
+455|Adgangskoden kunne ikke skiftes.
+456|Skjul
+457|Luk spillet, før du rydder shader-cachen.
+458|Shader-cachen er allerede tom.
+459|Shader-cachen kunne ikke ryddes: {error}
+460|{count} stemmefiler ({languages}) mangler eller er anderledes: kun nødvendige for at spille på det sprog (hvor en mangler, bruges den engelske stemme).
+461|{file} er anderledes end i 1.28 (beskadiget eller ændret)
+462|Spilfiler: {problems}. For eksempel: {example}. {what}
+463|{count} sprog
+464|{file} mangler
+465|{file} hedder {found} i din kopi (Linux skelner mellem store og små bogstaver: omdøb den)
+466|{file} er {found} byte, i 1.28 er den {expected}
+467|{file} kunne ikke læses (en fejl i disken, netværksdrevet eller antivirusprogrammet)
+468|Pak den ud igen fra samme kilde, eller tjek drevet.
+469|Også {count} andre filer: for eksempel {file}.
+470|eboot.bin er stadig krypteret, som i en pakke direkte fra PlayStation Store: den kan ikke køre på en pc. LBPPC skal bruge dit spil og dets opdatering 1.28 dumpet fra din egen PS4, hvor de bliver dekrypteret.
+471|eboot.bin er ikke den fra LittleBigPlanet 3 1.28 (det er en anden version). Vælg mappen med opdatering 1.28, og tjek, at dens eboot.bin fulgte med.
+472|eboot.bin er fra 1.28, men ændret nogle steder (af en patch, et mod eller et værktøj, der byggede pakken om). LBPPC's rettelser er lavet til den uændrede fil, og ændrede filer er gået ned ved start: brug eboot.bin fra en uændret opdatering 1.28.
+473|eboot.bin kan ikke læses som et PS4-program: den er beskadiget eller afkortet. Pak opdatering 1.28 ud igen.
+474|{count} kunne ikke læses
+475|{count} med andre store/små bogstaver
+476|Omdøb dem, som spillet kalder dem, eller pak ud med et værktøj, der bevarer navnene.
+477|Pak spillet og opdatering 1.28 ud igen.
+478|Ingen eboot.bin i denne mappe. "{name}" er en del af en download, som Google Drive har delt op i flere zip-filer: pak alle dele ud i den samme mappe, og vælg så mappen med eboot.bin i.

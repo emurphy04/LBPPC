@@ -16,6 +16,8 @@
 #define _GNU_SOURCE
 #include "runtime.h"
 #include "gpu/bbgpu.h"
+#include "gpu/lbp3gpu.h" /* Lbp3PadPlayer (the menu's Players page, merge M-R7) */
+#include "record_pad.h"  /* video recording input log (merge M-R7) */
 #include "runtime_input_config.h"
 #include "runtime_motion.h"
 #include "runtime_mouse_touch.h"
@@ -78,6 +80,9 @@ static size_t reads;
 static uint8_t connected_count;
 static uint64_t last_mouse_sample_us; /* CNV-003: dt since the previous mouse-to-stick sample */
 static double smoothed_mouse_stick_x, smoothed_mouse_stick_y; /* mouse_to_axis's EMA state */
+static uint8_t p1_light[3]; static int p1_light_set; /* scePadSetLightBar for user 1, kept across pad switches */
+/* Set by the free camera (runtime_lbp3_60fps.c): 1 it has the keyboard, 2 the controller; 0 = the game has both. */
+volatile int runtime_freecam_capture;
 
 static uint64_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (uint64_t)t.tv_sec*1000000u+(uint64_t)t.tv_nsec/1000u; }
 static uint8_t trigger(int16_t v) { int x=v>>7; return (uint8_t)(x<0 ? 0 : x>255 ? 255 : x); }
@@ -110,22 +115,167 @@ static void use_gamepad(SDL_Gamepad *g) {
     gamepad=g;
     /* PC-03: the gyro and accelerometer, where the pad has them (DualShock 4, DualSense,
      * Switch Pro, ...), feed the pad data's motion fields (runtime_motion.c). */
-    motion_sensors=SDL_GamepadHasSensor(gamepad,SDL_SENSOR_ACCEL) &&
+    /* LBPPC_MOTION_SENSORS=0: the sensors are left off (the pad reads as held level and still), for
+     * telling motion apart from other causes (#75: the pod's Earth). */
+    const char *sensors_env=getenv("LBPPC_MOTION_SENSORS");
+    motion_sensors=!(sensors_env && sensors_env[0]=='0') &&
+                   SDL_GamepadHasSensor(gamepad,SDL_SENSOR_ACCEL) &&
                    SDL_GamepadHasSensor(gamepad,SDL_SENSOR_GYRO) &&
                    SDL_SetGamepadSensorEnabled(gamepad,SDL_SENSOR_ACCEL,true) &&
                    SDL_SetGamepadSensorEnabled(gamepad,SDL_SENSOR_GYRO,true);
     motion_reset(&motion);
+    if (p1_light_set) SDL_SetGamepadLED(gamepad,p1_light[0],p1_light[1],p1_light[2]); /* scePadSetLightBar */
     printf("Runtime: gamepad connected: %s (motion sensors: %s)\n",SDL_GetGamepadName(gamepad),
            motion_sensors ? "yes" : "none; tilt_* bindings in input.ini tilt it instead");
     fflush(stdout);
 }
+/* Local players 2-4 (below). */
+static int local_player_owns(SDL_Gamepad *g);
+static void local_player_forget(SDL_Gamepad *g);
+static void local_players_update(SDL_Gamepad *const *all, int count, SDL_Gamepad *p1);
+static int coop_dynamic(void);
+static int coop_off(void);
+static int join_down(SDL_Gamepad *g);
+/* Who player 1's controller is while others can join (below, "Player 1's controller"). */
+static int coop_on(void) { return coop_dynamic() && !coop_off(); }
+static void pads_track(void);
+static int pad_active(SDL_Gamepad *g);
+static int p1_locked(void);
+static void p1_note_use(void);
+static void p1_gone(SDL_Gamepad *g);
+static void p1_back(SDL_Gamepad *g);
+
+/* ---- The in-game menu's Players page (merge M-R8; LittleBigPlanet 3 PC's F66 settings, gpu/lbp3gpu.h) ----
+ * Each player's controller: "auto" (LBPPC's assignment above and below, the default), "none", or "GUID|name|k": the
+ * k-th connected controller with that GUID (identical pads share one). A chosen controller is that player's only:
+ * nobody else follows or takes it. The keyboard and mouse belong to one player (keyboard_player, 1 by default; 0
+ * nobody). Background input off: controllers give neutral input while the game's window is not focused. Called
+ * under `lock`. */
+static char pad_choice[4][96];
+static void pad_choices_update(void) {
+    static unsigned seen=~0u;
+    const unsigned version=lbp3gpu_player_pad_version();
+    if (version==seen) return;
+    seen=version;
+    for (int p=0;p<4;++p) if (!lbp3gpu_player_pad(p,pad_choice[p],sizeof(pad_choice[p]))) strcpy(pad_choice[p],"auto");
+}
+static int pad_choice_fixed(int player) { return strcmp(pad_choice[player],"auto")!=0; }
+/* The opened controller player `player` chose (NULL: "none", or the chosen one is not connected). */
+static SDL_Gamepad *pad_chosen(int player) {
+    const char *choice=pad_choice[player], *bar=strchr(choice,'|');
+    if (!bar) return NULL; /* "none" */
+    const char *bar2=strchr(bar+1,'|');
+    const int nth=bar2 ? atoi(bar2+1) : 0;
+    char guid[64];
+    const size_t len=(size_t)(bar-choice)<sizeof(guid)-1 ? (size_t)(bar-choice) : sizeof(guid)-1;
+    memcpy(guid,choice,len); guid[len]=0;
+    int seen_same=0;
+    int count=0;
+    SDL_JoystickID *ids=SDL_GetGamepads(&count); /* SDL's order, as the menu numbered them */
+    SDL_Gamepad *found=NULL;
+    for (int i=0;ids && i<count && !found;++i) {
+        char other[64];
+        SDL_GUIDToString(SDL_GetGamepadGUIDForID(ids[i]),other,sizeof(other));
+        if (strcmp(other,guid)) continue;
+        if (seen_same++!=nth) continue;
+        for (int j=0;j<pad_count;++j) if (SDL_GetGamepadID(pads[j])==ids[i]) found=pads[j];
+    }
+    SDL_free(ids);
+    return found;
+}
+/* `g` is chosen by a player other than `player`. */
+static int pad_reserved(SDL_Gamepad *g, int player) {
+    /* Local co-op off: players 2-4 do not play, so a controller chosen for one of them is player 1's to use. */
+    const int players=coop_off() ? 1 : 4;
+    for (int p=0;p<players;++p) if (p!=player && pad_choice_fixed(p) && g && pad_chosen(p)==g) return 1;
+    return 0;
+}
+static int keyboard_player(void) {
+    const int k=lbp3gpu_keyboard_player();
+    if (k>1 && coop_off()) return 1; /* player 2-4 does not play: the keyboard is not left dead */
+    return k<0 || k>4 ? 1 : k;
+}
+static int background_blocked(void) {
+    return !lbp3gpu_pad_background() && SDL_WasInit(SDL_INIT_VIDEO) && SDL_GetKeyboardFocus()==NULL;
+}
+static void scale_gyro(float gyro[3]) {
+    const float sensitivity=lbp3gpu_gyro_sensitivity();
+    if (sensitivity!=1.0f) for (int i=0;i<3;++i) gyro[i]*=sensitivity;
+}
+
+/* LBPPC_TEST_VPADS=<file> (tests only, off by default): SDL virtual controllers for trying local co-op without
+ * real ones. The file holds whitespace-separated tokens N or N:button[+button...] (N 1..4; buttons start guide cross
+ * circle square triangle): virtual controller N ("LBPPC test controller N") is connected while listed, holding the
+ * buttons given; one not listed is unplugged. Re-read when it changes (at most every 50 ms). Under `lock`. */
+static void test_vpads(void) {
+    static const char *path; static int checked; static uint64_t last_check; static struct stat seen;
+    static SDL_JoystickID ids[4]; static SDL_Joystick *joy[4];
+    if (!checked) { path=getenv("LBPPC_TEST_VPADS"); checked=1; }
+    if (!path || !*path) return;
+    const uint64_t now=now_us();
+    if (now-last_check<50000) return;
+    last_check=now;
+    struct stat st;
+    if (stat(path,&st)!=0 || (st.st_mtime==seen.st_mtime && st.st_size==seen.st_size)) return;
+    seen=st;
+    FILE *f=fopen(path,"r");
+    if (!f) return;
+    static const struct { const char *name; SDL_GamepadButton b; } names[]={
+        {"start",SDL_GAMEPAD_BUTTON_START}, {"guide",SDL_GAMEPAD_BUTTON_GUIDE}, {"cross",SDL_GAMEPAD_BUTTON_SOUTH},
+        {"circle",SDL_GAMEPAD_BUTTON_EAST}, {"square",SDL_GAMEPAD_BUTTON_WEST}, {"triangle",SDL_GAMEPAD_BUTTON_NORTH},
+    };
+    int listed[4]={0}; uint32_t held[4]={0};
+    char token[96];
+    while (fscanf(f,"%95s",token)==1) {
+        const int n=atoi(token);
+        if (n<1 || n>4) continue;
+        listed[n-1]=1;
+        for (const char *b=strchr(token,':');b && *b;b=strchr(b+1,'+'))
+            for (size_t i=0;i<sizeof(names)/sizeof(*names);++i)
+                if (!strncmp(b+1,names[i].name,strlen(names[i].name))) held[n-1]|=1u<<i;
+    }
+    fclose(f);
+    for (int n=0;n<4;++n) {
+        if (listed[n] && !ids[n]) {
+            char name[48]; snprintf(name,sizeof(name),"LBPPC test controller %d",n+1);
+            SDL_VirtualJoystickDesc desc;
+            SDL_INIT_INTERFACE(&desc);
+            desc.type=SDL_JOYSTICK_TYPE_GAMEPAD;
+            desc.naxes=SDL_GAMEPAD_AXIS_COUNT; desc.nbuttons=SDL_GAMEPAD_BUTTON_COUNT;
+            desc.button_mask=(1u<<SDL_GAMEPAD_BUTTON_COUNT)-1; desc.axis_mask=(1u<<SDL_GAMEPAD_AXIS_COUNT)-1;
+            desc.name=name; desc.vendor_id=0x1d50; desc.product_id=0x6189;
+            ids[n]=SDL_AttachVirtualJoystick(&desc);
+            joy[n]=ids[n] ? SDL_OpenJoystick(ids[n]) : NULL;
+        } else if (!listed[n] && ids[n]) {
+            if (joy[n]) SDL_CloseJoystick(joy[n]);
+            SDL_DetachVirtualJoystick(ids[n]);
+            ids[n]=0; joy[n]=NULL;
+        }
+        if (joy[n])
+            for (size_t i=0;i<sizeof(names)/sizeof(*names);++i)
+                SDL_SetJoystickVirtualButton(joy[n],names[i].b,(held[n]>>i)&1);
+    }
+    SDL_UpdateJoysticks();
+    SDL_UpdateGamepads();
+    printf("Runtime: test controllers (LBPPC_TEST_VPADS):");
+    for (int n=0;n<4;++n) if (ids[n]) printf(" %d%s",n+1,held[n] ? "+" : "");
+    printf(" (window focused: %s)\n",SDL_WasInit(SDL_INIT_VIDEO) && SDL_GetKeyboardFocus() ? "yes" : "no");
+    fflush(stdout);
+}
+
 static SDL_Gamepad *current_gamepad(void) {
+    /* SDL drops controller presses while none of the game's windows has the keyboard focus (its default): then the
+     * "Controllers in the background" switch (lbp3gpu_pad_background, on by default) could not work, and a second
+     * player's controller could not join while player 1 is in another window. background_blocked() decides instead. */
+    if (!sdl_ready) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS,"1");
     if (!sdl_ready) sdl_ready = SDL_WasInit(SDL_INIT_GAMEPAD) ? 1 : SDL_InitSubSystem(SDL_INIT_GAMEPAD) ? 1 : -1;
     if (sdl_ready<0) return NULL;
+    test_vpads();
     /* Drop the pads that went away. */
     for (int i=0;i<pad_count;) {
         if (SDL_GamepadConnected(pads[i])) { ++i; continue; }
-        if (pads[i]==gamepad) gamepad=NULL;
+        if (pads[i]==gamepad) { p1_gone(gamepad); gamepad=NULL; }
+        local_player_forget(pads[i]);
         SDL_CloseGamepad(pads[i]);
         pads[i]=pads[--pad_count];
     }
@@ -137,16 +287,45 @@ static SDL_Gamepad *current_gamepad(void) {
         for (int j=0;j<pad_count;++j) if (SDL_GetGamepadID(pads[j])==ids[i]) open=1;
         if (!open) {
             SDL_Gamepad *g=SDL_OpenGamepad(ids[i]);
-            if (g) pads[pad_count++]=g;
+            if (g) {
+                pads[pad_count++]=g;
+                if (coop_dynamic()) { /* who joins with what, for players' logs */
+                    printf("Runtime: controller connected: %s (%d connected)\n",SDL_GetGamepadName(g),pad_count);
+                    fflush(stdout);
+                }
+                p1_back(g);
+            }
         }
     }
     SDL_free(ids);
     /* Follow the one in use, while the current one is idle (a pad mirrored onto a virtual one, as DS4Windows does,
      * presses both at once: switching then would flip between them every read). */
-    if (!gamepad || !pad_in_use(gamepad))
-        for (int i=0;i<pad_count;++i)
-            if (pads[i]!=gamepad && pad_in_use(pads[i])) { use_gamepad(pads[i]); break; }
-    if (!gamepad && pad_count) use_gamepad(pads[0]);
+    /* Local players' controllers are theirs (LBPPC_LOCAL_PLAYERS): player 1 never follows or takes one. */
+    pad_choices_update(); /* merge M-R8: the Players page's controller choice */
+    pads_track();
+    const int on=coop_on();
+    if (pad_choice_fixed(0)) {
+        SDL_Gamepad *chosen=pad_chosen(0);
+        if (chosen!=gamepad) {
+            if (chosen) use_gamepad(chosen);
+            else gamepad=NULL;
+        }
+    } else {
+        if (gamepad && pad_reserved(gamepad,0)) gamepad=NULL; /* another player chose it */
+        /* Local co-op on: once player 1 used its controller, the others wait to join, whatever is pressed on them. One
+         * that was only assigned (a silent virtual pad, a wheel, a keyboard player's) gives way to the one used. */
+        if (!(on && p1_locked()) && (!gamepad || !(on ? pad_active(gamepad) : pad_in_use(gamepad))))
+            for (int i=0;i<pad_count;++i)
+                if (pads[i]!=gamepad && !local_player_owns(pads[i]) && !pad_reserved(pads[i],0) &&
+                    (on && gamepad ? pad_active(pads[i]) : pad_in_use(pads[i]))) {
+                    use_gamepad(pads[i]);
+                    break;
+                }
+        for (int i=0;!gamepad && i<pad_count;++i)
+            if (!local_player_owns(pads[i]) && !pad_reserved(pads[i],0)) use_gamepad(pads[i]);
+    }
+    p1_note_use();
+    local_players_update(pads,pad_count,gamepad);
     return gamepad;
 }
 /* Button-like outputs (not the stick/axis ones): the bit each sets in d->buttons, or 0 for
@@ -205,20 +384,20 @@ static int back_combo_wanted(SDL_Gamepad *g, const InputConfig *cfg) {
         }
     return 1;
 }
-static void touchpad_combo(const HostState *host, PadData *d) {
-    static int was_down, combo;
-    static uint64_t click_until;
+/* Per player (merge step I1: each local player's controller has its own). */
+typedef struct { int was_down, combo; uint64_t click_until; } ComboState;
+static void touchpad_combo(const HostState *host, PadData *d, ComboState *s) {
     int side=-1;
     if (host->back_down) {
-        if (!was_down) combo=0;
+        if (!s->was_down) s->combo=0;
         const int left=SDL_GetGamepadButton(host->gamepad,SDL_GAMEPAD_BUTTON_DPAD_LEFT);
         const int right=SDL_GetGamepadButton(host->gamepad,SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
-        if (left || right) { side=right ? 1 : 0; combo=1; }
-    } else if (was_down && !combo) {
-        click_until=d->timestamp+150000;
+        if (left || right) { side=right ? 1 : 0; s->combo=1; }
+    } else if (s->was_down && !s->combo) {
+        s->click_until=d->timestamp+150000;
     }
-    was_down=host->back_down;
-    if (side<0 && d->timestamp<click_until) side=0;
+    s->was_down=host->back_down;
+    if (side<0 && d->timestamp<s->click_until) side=0;
     if (side>=0 && !d->touch_count) touch_click(d,side);
 }
 
@@ -335,7 +514,6 @@ static int axis_output_value(const HostState *host, const InputConfig *cfg, Inpu
  * never sums to a neutral stick that ends a sprint; otherwise (neutral) they add up and cancel,
  * shadPS4's behavior. `*_since` is when each side became active (0 = not active). */
 typedef struct { uint64_t minus_since, plus_since; } AxisPairState;
-static AxisPairState axis_pairs[4]; /* left x, left y, right x, right y */
 static int resolve_axis_pair(AxisPairState *s, int minus, int plus, int last_wins, uint64_t now) {
     if (minus) { if (!s->minus_since) s->minus_since=now; } else s->minus_since=0;
     if (plus) { if (!s->plus_since) s->plus_since=now; } else s->plus_since=0;
@@ -355,7 +533,6 @@ static int stick_value_is_digital(int v) { return v==0 || v==127 || v==-127; }
  * flash a neutral sample either. Any new direction replaces it immediately. An analog half
  * stick is never held. */
 typedef struct { int x, y; uint64_t active_at; } StickReleaseState;
-static StickReleaseState left_release;
 static void hold_stick_on_release(StickReleaseState *s, int *x, int *y, int delay_ms, uint64_t now) {
     if (*x || *y) { s->x=*x; s->y=*y; s->active_at=now; return; }
     if (delay_ms>0 && (s->x || s->y) && stick_value_is_digital(s->x) && stick_value_is_digital(s->y) &&
@@ -376,7 +553,6 @@ static void hold_stick_on_release(StickReleaseState *s, int *x, int *y, int dela
 #define kStickMaxStepRad (30.0*3.14159265358979323846/180.0)
 #define kStickHalfTurnRad (170.0*3.14159265358979323846/180.0)
 typedef struct { double angle; uint64_t at; int active; } StickShapeState;
-static StickShapeState left_shape;
 static void shape_digital_stick(StickShapeState *s, int *x, int *y, int circular, int turn_rate, uint64_t now) {
     if (!*x && !*y) { s->active=0; return; }
     if (!stick_value_is_digital(*x) || !stick_value_is_digital(*y)) { s->active=0; return; } /* analog: untouched */
@@ -404,6 +580,450 @@ static void shape_digital_stick(StickShapeState *s, int *x, int *y, int circular
     int ox=(int)lround(c*k), oy=(int)lround(sn*k);
     *x=ox<-127?-127:ox>127?127:ox;
     *y=oy<-127?-127:oy>127?127:oy;
+}
+/* The stick and touchpad state a player's sampling keeps between reads (merge step I1: player 1 and each local player
+ * 2-4 have their own). */
+typedef struct {
+    AxisPairState axis_pairs[4]; /* left x, left y, right x, right y */
+    StickReleaseState left_release;
+    StickShapeState left_shape;
+    ComboState combo;
+} StickState;
+static StickState p1_sticks;
+/* Touch ids as the DualShock 4 gives them (touch_ids), per player. next_id starts at 1. */
+typedef struct { uint8_t next_id, ids[2]; int down[2]; uint64_t since; } TouchIdState;
+
+/* ---- Local players 2-4 (from LittleBigPlanet 3 PC's runtime_pad.c, merge step I1; console-style joining 2026-12-01)
+ * Each further player is another PS4 user (2, 3, 4) with its own pad handle (= the user id), logged in and out through
+ * runtime_user_login (sceUserService LOGIN / LOGOUT events: the game's own join and leave). Player 1 keeps the
+ * keyboard, the mouse and the controller it last used; the others read their controller through the same input.ini
+ * controller bindings, without keyboard or mouse. Called under `lock`.
+ *
+ * Default (LBPPC_LOCAL_PLAYERS unset), as a PS4: no count to choose. A controller player 1 does not have joins as the
+ * next free user when Options/Start or PS/Guide is pressed on it (local_players_join below); once player 1 used its own,
+ * no other press on another one changes player 1's ("Player 1's controller", below). Its user stays logged in
+ * for LBPPC_COOP_GRACE_MS (5000) after its controller goes, so a dropped Bluetooth link or a replugged cable comes back
+ * as the same player (the same controller takes it again without a press); then LOGOUT.
+ * LBPPC_LOCAL_PLAYERS=N (a tester's switch, 1..4): the old fixed count instead: players 2..N each take a further
+ * controller as soon as it is connected and log out the moment it goes; 1 = one player only, no joining. */
+enum { MAX_PLAYERS=4 };
+typedef struct {
+    SDL_Gamepad *pad;
+    int opened, logged_in, hold_after_capture;
+    uint8_t connected_count, light[3]; int light_set;
+    StickState sticks;
+    TouchIdState touch;
+    MotionState motion; int motion_sensors; uint64_t motion_last_us;
+    /* Console-style joining: joined by a press (logged in while joined), its controller gone since (0: not gone),
+     * and that controller's GUID and serial, to know it when it comes back. */
+    int joined; uint64_t gone_since; SDL_GUID guid; char serial[64];
+} LocalPlayer;
+/* [1..3]: users 2-4. [0]: only the guid, serial and gone_since of the controller player 1 used (the rest of player 1 is
+ * the code above). */
+static LocalPlayer local[MAX_PLAYERS];
+static int local_player_count, local_players_fixed; /* read once; tests reset local_player_count to 0 */
+static int local_players(void) {
+    if (!local_player_count) {
+        const char *v=getenv("LBPPC_LOCAL_PLAYERS");
+        local_players_fixed=v && *v;
+        int count=local_players_fixed ? atoi(v) : MAX_PLAYERS;
+        local_player_count=count<1 ? 1 : count>MAX_PLAYERS ? MAX_PLAYERS : count;
+        if (local_players_fixed)
+            printf("Runtime: %d local players, fixed (LBPPC_LOCAL_PLAYERS)\n",local_player_count);
+        else
+            printf("Runtime: local co-op: a further controller joins with Options/Start or PS/Guide (up to %d players)\n",
+                   local_player_count);
+    }
+    return local_player_count;
+}
+static int coop_dynamic(void) { local_players(); return !local_players_fixed; }
+/* lbppc.ini local_coop=0 (the launcher's and the in-game menu's "Local co-op", on by default; live): one player, nobody
+ * joins, and any controller drives player 1. A tester's LBPPC_LOCAL_PLAYERS wins over it. */
+static int coop_off(void) { return coop_dynamic() && !lbp3gpu_local_coop(); }
+static int join_down(SDL_Gamepad *g) {
+    return g && (SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_START) || SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_GUIDE));
+}
+static int local_player_owns(SDL_Gamepad *g) {
+    for (int p=1;p<MAX_PLAYERS;++p) if (g && local[p].pad==g) return 1;
+    return 0;
+}
+static int sensors_wanted(SDL_Gamepad *g) {
+    const char *sensors_env=getenv("LBPPC_MOTION_SENSORS");
+    return !(sensors_env && sensors_env[0]=='0') &&
+           SDL_GamepadHasSensor(g,SDL_SENSOR_ACCEL) && SDL_GamepadHasSensor(g,SDL_SENSOR_GYRO) &&
+           SDL_SetGamepadSensorEnabled(g,SDL_SENSOR_ACCEL,true) && SDL_SetGamepadSensorEnabled(g,SDL_SENSOR_GYRO,true);
+}
+/* A controller that went away (current_gamepad closes it). */
+static void local_player_forget(SDL_Gamepad *g) {
+    for (int p=1;p<MAX_PLAYERS;++p) if (local[p].pad==g) local[p].pad=NULL;
+}
+/* Gives each local player without a controller the next one player 1 does not have; logs them in and out. */
+static void pad_identity(LocalPlayer *lp, SDL_Gamepad *g) {
+    lp->guid=SDL_GetJoystickGUID(SDL_GetGamepadJoystick(g));
+    const char *serial=SDL_GetGamepadSerial(g);
+    snprintf(lp->serial,sizeof(lp->serial),"%s",serial ? serial : "");
+}
+static void local_player_take(LocalPlayer *lp, int p, SDL_Gamepad *g) {
+    lp->pad=g;
+    ++lp->connected_count;
+    lp->motion_sensors=sensors_wanted(lp->pad);
+    motion_reset(&lp->motion);
+    if (lp->light_set) SDL_SetGamepadLED(lp->pad,lp->light[0],lp->light[1],lp->light[2]);
+    pad_identity(lp,g);
+    printf("Runtime: player %d controller: %s\n",p+1,SDL_GetGamepadName(lp->pad));
+    fflush(stdout);
+}
+
+/* ---- Console-style joining (LBPPC_LOCAL_PLAYERS unset) ----
+ * A press of Options/Start or PS/Guide on a controller nobody has is confirmed JOIN_CONFIRM_US later, unless in that
+ * time a controller somebody has (player 1's included) pressed Options/Start or PS/Guide too, or another free one
+ * started its press within that time (then only the first joins): a controller mirrored onto a virtual one (DS4Windows,
+ * Steam Input, ViGEm) presses both at once and must not become a second player. */
+enum { JOIN_CONFIRM_US=100000 };
+typedef struct { SDL_JoystickID id; uint64_t since; int rejected, was_down; } JoinPress;
+static JoinPress join_press[MAX_PADS];
+static uint64_t coop_grace_us(void) {
+    static long ms=-1;
+    if (ms<0) {
+        const char *v=getenv("LBPPC_COOP_GRACE_MS");
+        ms=v && *v ? atol(v) : 5000;
+        if (ms<0) ms=0;
+    }
+    return (uint64_t)ms*1000u;
+}
+/* `g` is the controller that player `lp` had (the same serial when both have one, else the same GUID). */
+static int local_player_same_pad(const LocalPlayer *lp, SDL_Gamepad *g) {
+    const char *serial=SDL_GetGamepadSerial(g);
+    if (lp->serial[0] && serial && *serial) return strcmp(lp->serial,serial)==0;
+    const SDL_GUID guid=SDL_GetJoystickGUID(SDL_GetGamepadJoystick(g));
+    return memcmp(&guid,&lp->guid,sizeof(guid))==0;
+}
+/* A controller nobody has: not player 1's, not a local player's, not chosen on the Players page. */
+static int pad_free(SDL_Gamepad *g, SDL_Gamepad *p1) { return g && g!=p1 && !local_player_owns(g) && !pad_reserved(g,-1); }
+/* ---- Player 1's controller while others can join (2026-12-02; Ethan's two real controllers) ----
+ * Before, player 1 followed every free controller in use while its own was idle: a second player who pressed anything
+ * before Start became player 1, and Start then only paused the game. Now, with local co-op on, the controller player 1
+ * really used is player 1's as long as it is connected (p1_locked). "Used": a button, a stick or a trigger past half,
+ * after the controller was once seen at rest (a wheel's pedal held since it was connected is no use).
+ * A mirror (DS4Windows, Steam Input: the same presses on a second controller) is learned: MIRROR_PRESSES presses in a
+ * row that both have within JOIN_CONFIRM_US, and not one that only one of them has (that settles it for the connection:
+ * somebody else's controller). A mirror never joins and gets no notice; when player 1's own goes silent and the mirror
+ * does not, player 1 has the mirror. */
+enum { MIRROR_PRESSES=5, MIRROR_BUTTONS=0x7fdf }; /* South .. d-pad right, without Guide: what every kind of pad has */
+typedef struct {
+    SDL_JoystickID id, vs;         /* vs: player 1's controller the mirror fields are about */
+    int idle_seen, active, together, own, mirror, told;
+    int press_start;               /* `press` had Start in it: a join press, also when already let go */
+    uint32_t inputs;               /* MIRROR_BUTTONS, and the axes past half from bit 16 */
+    uint64_t pressed;              /* the last press */
+    uint64_t press, p1_press;      /* a press of this one / of player 1's to judge JOIN_CONFIRM_US later (0: none) */
+} PadTrack;
+static PadTrack pad_tracks[MAX_PADS];
+static SDL_JoystickID p1_used_id;  /* player 1's controller, once used */
+static int p1_identity_due;        /* local[0] does not have its guid and serial yet */
+static uint64_t coop_notice_last; static int coop_notice_count;
+static PadTrack *pad_track(SDL_Gamepad *g) {
+    const SDL_JoystickID id=g ? SDL_GetGamepadID(g) : 0;
+    for (int k=0;id && k<MAX_PADS;++k) if (pad_tracks[k].id==id) return &pad_tracks[k];
+    return NULL;
+}
+static int pad_active(SDL_Gamepad *g) { const PadTrack *t=pad_track(g); return t && t->active; }
+static int p1_locked(void) { return gamepad && p1_used_id==SDL_GetGamepadID(gamepad); }
+/* After player 1's controller is settled for this read. */
+static void p1_note_use(void) {
+    if (!gamepad) return;
+    if (!p1_locked()) {
+        if (!pad_active(gamepad) || background_blocked()) return;
+        p1_used_id=SDL_GetGamepadID(gamepad);
+        p1_identity_due=1;
+    }
+    /* While the one that went may still come back (p1_back), that one is remembered, not the one lent meanwhile. */
+    if (!p1_identity_due || (local[0].gone_since && now_us()-local[0].gone_since<coop_grace_us())) return;
+    pad_identity(&local[0],gamepad);
+    local[0].gone_since=0;
+    p1_identity_due=0;
+}
+/* Player 1's controller went away (before it is closed). */
+static void p1_gone(SDL_Gamepad *g) {
+    if (p1_used_id!=SDL_GetGamepadID(g)) return;
+    p1_used_id=0;
+    if (p1_identity_due) { p1_identity_due=0; return; } /* only lent: player 1's own is still waited for */
+    const uint64_t now=now_us();
+    local[0].gone_since=now ? now : 1;
+}
+/* A controller that just arrived: the one player 1 used, back within the grace time (a Bluetooth drop, a cable), is
+ * player 1's again, whatever player 1 had meanwhile. */
+static void p1_back(SDL_Gamepad *g) {
+    if (!local[0].gone_since || !coop_on() || pad_choice_fixed(0)) return;
+    if (now_us()-local[0].gone_since>=coop_grace_us() || !local_player_same_pad(&local[0],g) || pad_reserved(g,0)) return;
+    use_gamepad(g);
+    p1_used_id=SDL_GetGamepadID(g);
+    local[0].gone_since=0;
+    p1_identity_due=0;
+    printf("Runtime: player 1 controller back\n");
+    fflush(stdout);
+}
+/* How to join, for whoever uses a controller nobody has: once per connection, at most once a minute and five times a
+ * session; not for the join press itself, not while the menu is open or everybody plays. */
+static void coop_notice(SDL_Gamepad *g, PadTrack *t, uint64_t now) {
+    if (t->told || t->press_start || join_down(g) || coop_notice_count>=5 || (coop_notice_last && now-coop_notice_last<60000000u)) return;
+    if (bbgpu_overlay_captures_input() || background_blocked()) return;
+    for (int p=1;p<local_players();++p) {
+        if (pad_choice_fixed(p) || local[p].joined || local[p].pad) continue;
+        char text[96];
+        snprintf(text,sizeof(text),"Press Options / Start on this controller to join as player %d",p+1);
+        const char *name=SDL_GetGamepadName(g);
+        lbp3gpu_notice(name ? name : "Controller",text);
+        t->told=1;
+        ++coop_notice_count;
+        coop_notice_last=now;
+        printf("Runtime: notice on %s: %s\n",name ? name : "a controller",text);
+        fflush(stdout);
+        return;
+    }
+}
+/* What each controller does, at every read, before player 1's is chosen. */
+static void pads_track(void) {
+    const uint64_t now=now_us();
+    for (int k=0;k<MAX_PADS;++k) {
+        int there=0;
+        for (int i=0;i<pad_count;++i) there|=pad_tracks[k].id==SDL_GetGamepadID(pads[i]);
+        if (!there) memset(&pad_tracks[k],0,sizeof(pad_tracks[k]));
+    }
+    uint32_t p1_new=0;
+    for (int i=0;i<pad_count;++i) {
+        PadTrack *t=pad_track(pads[i]);
+        for (int k=0;k<MAX_PADS && !t;++k)
+            if (!pad_tracks[k].id) { t=&pad_tracks[k]; t->id=SDL_GetGamepadID(pads[i]); }
+        if (!t) continue;
+        uint32_t inputs=0;
+        for (int b=0;b<15;++b)
+            if ((MIRROR_BUTTONS>>b & 1) && SDL_GetGamepadButton(pads[i],(SDL_GamepadButton)b)) inputs|=1u<<b;
+        for (int a=0;a<SDL_GAMEPAD_AXIS_COUNT;++a) {
+            const int v=SDL_GetGamepadAxis(pads[i],(SDL_GamepadAxis)a);
+            if (v>16384 || v<-16384) inputs|=1u<<(16+a);
+        }
+        const int in_use=pad_in_use(pads[i]);
+        if (!in_use) t->idle_seen=1;
+        t->active=t->idle_seen && in_use;
+        const uint32_t fresh=t->idle_seen ? inputs&~t->inputs : 0;
+        t->inputs=inputs;
+        if (fresh) {
+            t->pressed=now;
+            if (!t->press) { t->press=now; t->press_start=0; }
+            if (fresh>>SDL_GAMEPAD_BUTTON_START & 1) t->press_start=1;
+        }
+        if (pads[i]==gamepad) p1_new=fresh&0xffffu;
+    }
+    const PadTrack *p1=pad_track(gamepad);
+    for (int i=0;i<pad_count;++i) {
+        PadTrack *t=pad_track(pads[i]);
+        if (!t) continue;
+        if (!coop_on() || !pad_free(pads[i],gamepad)) { t->press=t->p1_press=0; continue; }
+        const SDL_JoystickID vs=p1 ? p1->id : 0;
+        if (t->vs!=vs) { t->vs=vs; t->together=t->own=t->mirror=0; t->p1_press=0; }
+        if (p1_new && !t->p1_press) t->p1_press=now;
+        if (t->p1_press && now-t->p1_press>=JOIN_CONFIRM_US) { /* player 1's press: did this one have it too? */
+            if (!t->mirror && t->pressed+JOIN_CONFIRM_US<t->p1_press) t->own=1;
+            t->p1_press=0;
+        }
+        if (!t->press || now-t->press<JOIN_CONFIRM_US) continue;
+        const uint64_t press=t->press;
+        t->press=0;
+        if (p1 && p1->pressed+JOIN_CONFIRM_US>=press) { /* player 1's had it too */
+            if (!t->own && !t->mirror && ++t->together>=MIRROR_PRESSES) {
+                t->mirror=1;
+                printf("Runtime: %s presses what player 1's controller does: taken as its mirror\n",
+                       SDL_GetGamepadName(pads[i]));
+                fflush(stdout);
+            }
+            continue;
+        }
+        if (t->mirror) {
+            if (pad_choice_fixed(0) || pad_active(gamepad)) continue;
+            printf("Runtime: player 1's controller is silent, its mirror is not: player 1 has the mirror\n");
+            use_gamepad(pads[i]);
+            p1_used_id=t->id;
+            p1_identity_due=1;
+            return;
+        }
+        if (p1) t->own=1;
+        int another=0; /* a mirror of another player's controller */
+        for (int p=1;p<MAX_PLAYERS;++p) {
+            const PadTrack *o=pad_track(local[p].pad);
+            another|=o && o->pressed+JOIN_CONFIRM_US>=press;
+        }
+        /* Only where the press goes nowhere: otherwise player 1 takes this controller (above). */
+        if (!another && (p1_locked() || pad_choice_fixed(0))) coop_notice(pads[i],t,now);
+    }
+}
+/* The free controllers whose join press is confirmed now, the earliest first; returns how many. */
+static int join_presses(SDL_Gamepad *const *all, int count, SDL_Gamepad *p1, uint64_t now, SDL_Gamepad **ready) {
+    int owned_down=join_down(p1);
+    for (int p=1;p<MAX_PLAYERS;++p) owned_down|=join_down(local[p].pad);
+    /* Forget the presses of controllers that went or were taken. */
+    for (int k=0;k<MAX_PADS;++k) {
+        if (!join_press[k].id) continue;
+        int still=0;
+        for (int i=0;i<count;++i) if (SDL_GetGamepadID(all[i])==join_press[k].id && pad_free(all[i],p1)) still=1;
+        if (!still) memset(&join_press[k],0,sizeof(join_press[k]));
+    }
+    for (int i=0;i<count;++i) {
+        if (!pad_free(all[i],p1)) continue;
+        const SDL_JoystickID id=SDL_GetGamepadID(all[i]);
+        JoinPress *e=NULL;
+        for (int k=0;k<MAX_PADS && !e;++k) if (join_press[k].id==id) e=&join_press[k];
+        for (int k=0;k<MAX_PADS && !e;++k) if (!join_press[k].id) { e=&join_press[k]; e->id=id; }
+        if (!e) continue;
+        const int down=join_down(all[i]);
+        /* Background input off and the game not focused: controllers give the game nothing, joining included. */
+        /* Local co-op off: no press counts, and one held while it is turned on again needs a new press. */
+        if (coop_off()) e->since=0;
+        else if (down && !e->was_down && !e->since && !background_blocked()) {
+            e->since=now ? now : 1; e->rejected=owned_down;
+            printf("Runtime: join press on %s\n",SDL_GetGamepadName(all[i]));
+            fflush(stdout);
+        }
+        e->was_down=down;
+        const PadTrack *t=pad_track(all[i]);
+        if (e->since && (owned_down || (t && t->mirror))) e->rejected=1;
+    }
+    int n=0;
+    uint64_t first=0;
+    for (;;) { /* the earliest confirmed press next */
+        JoinPress *best=NULL;
+        for (int k=0;k<MAX_PADS;++k)
+            if (join_press[k].since && now-join_press[k].since>=JOIN_CONFIRM_US &&
+                (!best || join_press[k].since<best->since)) best=&join_press[k];
+        if (!best) break;
+        SDL_Gamepad *g=NULL;
+        for (int i=0;i<count;++i) if (SDL_GetGamepadID(all[i])==best->id) g=all[i];
+        if (n && best->since-first<JOIN_CONFIRM_US) best->rejected=1; /* pressed with an earlier one: its mirror */
+        if (best->rejected) {
+            printf("Runtime: join press on %s ignored: another controller pressed with it (a mirrored or virtual "
+                   "controller?)\n",g ? SDL_GetGamepadName(g) : "a controller");
+            fflush(stdout);
+        } else if (g) {
+            if (!n) first=best->since;
+            ready[n++]=g;
+        }
+        best->since=0; /* held on: no second join until it is let go and pressed again */
+    }
+    return n;
+}
+/* The default: players join with a press and leave when their controller is gone for the grace time. */
+static void local_players_join(SDL_Gamepad *const *all, int count, SDL_Gamepad *p1) {
+    const int players=local_players();
+    const uint64_t now=now_us();
+    static int told=1;
+    const int off=coop_off();
+    if (off==told) { /* told: 1 on, 0 off as last logged */
+        told=!off;
+        printf("Runtime: local co-op %s\n",off ? "off (lbppc.ini local_coop): one player, no joining" : "on again");
+        fflush(stdout);
+    }
+    if (off) { /* also turned off in play: everybody who joined leaves now (the grace time too), as when unplugged */
+        for (int p=1;p<players;++p) {
+            LocalPlayer *lp=&local[p];
+            lp->pad=NULL; lp->joined=0; lp->gone_since=0;
+            if (!lp->logged_in) continue;
+            lp->logged_in=0;
+            runtime_user_login(p+1,0);
+            printf("Runtime: player %d left (local co-op off)\n",p+1);
+            fflush(stdout);
+        }
+        SDL_Gamepad *none[MAX_PADS];
+        join_presses(all,count,p1,now,none); /* keeps what is held, joins nobody */
+        return;
+    }
+    for (int p=1;p<players;++p) {
+        LocalPlayer *lp=&local[p];
+        if (pad_choice_fixed(p)) { /* merge M-R8: the Players page chose this player's controller (or none) */
+            SDL_Gamepad *chosen=pad_chosen(p);
+            if (chosen==p1) chosen=NULL;
+            if (chosen!=lp->pad) {
+                lp->pad=NULL;
+                if (chosen) local_player_take(lp,p,chosen);
+            }
+            lp->joined=lp->pad!=NULL;
+            lp->gone_since=0;
+            continue;
+        }
+        if (lp->pad && pad_reserved(lp->pad,p)) lp->pad=NULL;
+        if (!lp->joined || lp->pad) { lp->gone_since=0; continue; }
+        if (!lp->gone_since) {
+            lp->gone_since=now ? now : 1;
+            printf("Runtime: player %d controller gone (logged out in %llu ms unless it comes back)\n",p+1,
+                   (unsigned long long)(coop_grace_us()/1000u));
+            fflush(stdout);
+        }
+        for (int i=0;i<count && !lp->pad;++i)
+            if (pad_free(all[i],p1) && local_player_same_pad(lp,all[i])) {
+                local_player_take(lp,p,all[i]);
+                printf("Runtime: player %d controller back\n",p+1);
+            }
+        if (!lp->pad && now-lp->gone_since>=coop_grace_us()) { lp->joined=0; lp->gone_since=0; }
+    }
+    SDL_Gamepad *ready[MAX_PADS];
+    const int n=join_presses(all,count,p1,now,ready);
+    for (int r=0;r<n;++r) {
+        /* The lowest free player; when all are taken, the one whose controller has been gone longest. */
+        LocalPlayer *slot=NULL; int sp=0;
+        for (int p=1;p<players && !slot;++p)
+            if (!pad_choice_fixed(p) && !local[p].joined && !local[p].pad) { slot=&local[p]; sp=p; }
+        for (int p=1;p<players;++p)
+            if (!pad_choice_fixed(p) && local[p].joined && !local[p].pad &&
+                (!slot || (slot->gone_since && local[p].gone_since<slot->gone_since))) { slot=&local[p]; sp=p; }
+        if (!slot) {
+            printf("Runtime: join press on %s: no free player (%d play)\n",SDL_GetGamepadName(ready[r]),players);
+            fflush(stdout);
+            continue;
+        }
+        local_player_take(slot,sp,ready[r]);
+        slot->joined=1;
+        slot->gone_since=0;
+        slot->hold_after_capture=1; /* the join press itself is not the new player's first press */
+        printf("Runtime: player %d joined (%s)\n",sp+1,SDL_GetGamepadName(ready[r]));
+        fflush(stdout);
+    }
+    for (int p=1;p<players;++p) {
+        LocalPlayer *lp=&local[p];
+        /* merge M-R8: a player with the keyboard (keyboard_player) is logged in without a controller too. */
+        const int present=lp->joined || keyboard_player()==p+1;
+        if (present!=lp->logged_in) {
+            lp->logged_in=present;
+            runtime_user_login(p+1,lp->logged_in);
+            if (!present) { printf("Runtime: player %d left (controller gone)\n",p+1); fflush(stdout); }
+        }
+    }
+}
+static void local_players_update(SDL_Gamepad *const *all, int count, SDL_Gamepad *p1) {
+    if (coop_dynamic()) { local_players_join(all,count,p1); return; }
+    const int players=local_players();
+    for (int p=1;p<players;++p) {
+        LocalPlayer *lp=&local[p];
+        if (pad_choice_fixed(p)) { /* merge M-R8: the Players page chose this player's controller (or none) */
+            SDL_Gamepad *chosen=pad_chosen(p);
+            if (chosen==p1) chosen=NULL;
+            if (chosen!=lp->pad) {
+                lp->pad=NULL;
+                if (chosen) local_player_take(lp,p,chosen);
+            }
+        } else {
+            if (lp->pad && pad_reserved(lp->pad,p)) lp->pad=NULL;
+            for (int i=0;!lp->pad && i<count;++i) {
+                if (all[i]==p1 || local_player_owns(all[i]) || pad_reserved(all[i],p)) continue;
+                local_player_take(lp,p,all[i]);
+            }
+        }
+        /* merge M-R8: a player with the keyboard (keyboard_player) is logged in without a controller too. */
+        const int present=lp->pad!=NULL || keyboard_player()==p+1;
+        if (present!=lp->logged_in) {
+            lp->logged_in=present;
+            runtime_user_login(p+1,lp->logged_in);
+            if (!present) { printf("Runtime: player %d controller gone\n",p+1); fflush(stdout); }
+        }
+    }
 }
 /* True if any binding on `out` is currently held (MIX-002: OR). */
 static int button_output_held(const HostState *host, const InputConfig *cfg, InputOutput out) {
@@ -576,6 +1196,89 @@ static const InputConfig *active_config(void) {
     return loaded_config ? loaded_config : &default_config;
 }
 
+/* Buttons, triggers and the sticks up to their deadzone, for one player's host state and stick state (player 1:
+ * keyboard, mouse buttons and its controller; players 2-4: their controller). */
+static void map_controls(PadData *d, const HostState *host, const InputConfig *cfg, StickState *st,
+                         int *out_lx, int *out_ly, int *out_rx, int *out_ry) {
+    /* MIX-001/002: keyboard, controller (and, from T5, mouse) are read together, buttons ORed.
+     * OUT_L2/OUT_R2 are skipped here (button_bit returns 0 for them anyway) and handled below,
+     * since they also carry an analog value that a plain button/key binding must snap to 255. */
+    static const InputOutput plain_buttons[]={
+        OUT_CROSS,OUT_CIRCLE,OUT_SQUARE,OUT_TRIANGLE,OUT_L1,OUT_R1,OUT_L3,OUT_R3,OUT_OPTIONS,
+        OUT_PAD_UP,OUT_PAD_DOWN,OUT_PAD_LEFT,OUT_PAD_RIGHT,
+    };
+    for (size_t i=0;i<sizeof(plain_buttons)/sizeof(*plain_buttons);++i) {
+        InputOutput out=plain_buttons[i];
+        if (button_output_held(host,cfg,out)) d->buttons|=button_bit(out);
+    }
+    /* OUT-003/OUT-004: derive both the analog value and button bit from the combined,
+     * deadzone-adjusted trigger output. Digital bindings still give a full 255 press. */
+    d->l2=trigger_output_value(host,cfg,OUT_L2,DEADZONE_L2);
+    d->r2=trigger_output_value(host,cfg,OUT_R2,DEADZONE_R2);
+    if (d->l2>INPUT_TRIGGER_BUTTON_THRESHOLD) d->buttons|=BTN_L2;
+    if (d->r2>INPUT_TRIGGER_BUTTON_THRESHOLD) d->buttons|=BTN_R2;
+
+    /* MIX-003/HLF-001/DZN-001: sticks, summed across sources, then deadzone, then halfmode. */
+    /* Half-axis outputs (keys, buttons, half sticks) first: opposite directions are resolved
+     * (stick_socd) and a left-stick release can be held briefly (stick_release_delay_ms), so
+     * switching A -> D never passes through neutral. Full-axis bindings are added after. */
+    const uint64_t now_sample=now_us();
+    const int last_wins=cfg->stick_socd_last;
+    int lx=resolve_axis_pair(&st->axis_pairs[0],axis_output_value(host,cfg,OUT_AXIS_LEFT_X_MINUS,-1),
+                             axis_output_value(host,cfg,OUT_AXIS_LEFT_X_PLUS,1),last_wins,now_sample);
+    int ly=resolve_axis_pair(&st->axis_pairs[1],axis_output_value(host,cfg,OUT_AXIS_LEFT_Y_MINUS,-1),
+                             axis_output_value(host,cfg,OUT_AXIS_LEFT_Y_PLUS,1),last_wins,now_sample);
+    int rx=resolve_axis_pair(&st->axis_pairs[2],axis_output_value(host,cfg,OUT_AXIS_RIGHT_X_MINUS,-1),
+                             axis_output_value(host,cfg,OUT_AXIS_RIGHT_X_PLUS,1),last_wins,now_sample);
+    int ry=resolve_axis_pair(&st->axis_pairs[3],axis_output_value(host,cfg,OUT_AXIS_RIGHT_Y_MINUS,-1),
+                             axis_output_value(host,cfg,OUT_AXIS_RIGHT_Y_PLUS,1),last_wins,now_sample);
+    hold_stick_on_release(&st->left_release,&lx,&ly,cfg->stick_release_delay_ms,now_sample);
+    shape_digital_stick(&st->left_shape,&lx,&ly,cfg->stick_circular,cfg->stick_turn_rate,now_sample);
+    lx+=axis_output_value(host,cfg,OUT_AXIS_LEFT_X,1);
+    ly+=axis_output_value(host,cfg,OUT_AXIS_LEFT_Y,1);
+    rx+=axis_output_value(host,cfg,OUT_AXIS_RIGHT_X,1);
+    ry+=axis_output_value(host,cfg,OUT_AXIS_RIGHT_Y,1);
+    lx=lx<-127?-127:lx>127?127:lx; ly=ly<-127?-127:ly>127?127:ly;
+    rx=rx<-127?-127:rx>127?127:rx; ry=ry<-127?-127:ry>127?127:ry;
+    *out_lx=apply_deadzone(lx,cfg->deadzone[DEADZONE_LEFT_STICK].inner,cfg->deadzone[DEADZONE_LEFT_STICK].outer);
+    *out_ly=apply_deadzone(ly,cfg->deadzone[DEADZONE_LEFT_STICK].inner,cfg->deadzone[DEADZONE_LEFT_STICK].outer);
+    *out_rx=apply_deadzone(rx,cfg->deadzone[DEADZONE_RIGHT_STICK].inner,cfg->deadzone[DEADZONE_RIGHT_STICK].outer);
+    *out_ry=apply_deadzone(ry,cfg->deadzone[DEADZONE_RIGHT_STICK].inner,cfg->deadzone[DEADZONE_RIGHT_STICK].outer);
+}
+/* Halfmode, the sticks into the pad data, the physical touchpad and the touchpad outputs. */
+static void finish_controls(PadData *d, const HostState *host, const InputConfig *cfg, SDL_Gamepad *g,
+                            StickState *st, int lx, int ly, int rx, int ry) {
+    if (button_output_held(host,cfg,OUT_LEFTJOYSTICK_HALFMODE)) { lx/=2; ly/=2; }
+    if (button_output_held(host,cfg,OUT_RIGHTJOYSTICK_HALFMODE)) { rx/=2; ry/=2; }
+    d->left_x=(uint8_t)(128+lx); d->left_y=(uint8_t)(128+ly);
+    d->right_x=(uint8_t)(128+rx); d->right_y=(uint8_t)(128+ry);
+
+    /* OUT-002: the physical touchpad (real finger position/click) is unaffected by remap. */
+    if (g) {
+        if ((!host->back_combo && SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_BACK)) ||
+            SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_TOUCHPAD))
+            d->buttons|=BTN_TOUCHPAD;
+        if (SDL_GetNumGamepadTouchpads(g)>0) {
+            const int fingers=SDL_GetNumGamepadTouchpadFingers(g,0);
+            for (int finger=0;finger<fingers && d->touch_count<2;++finger) {
+                bool down=false;
+                float x=0, y=0;
+                if (SDL_GetGamepadTouchpadFinger(g,0,finger,&down,&x,&y,NULL) && down) {
+                    d->touches[d->touch_count++]=(PadTouch){.x=touch_axis(x,1919),
+                        .y=touch_axis(y,942),.id=(uint8_t)finger};
+                }
+            }
+        }
+        // Back/Select on pads without a touch surface is a left-side click.
+        if ((d->buttons & BTN_TOUCHPAD) && !d->touch_count) touch_click(d,0);
+        if (host->back_combo) touchpad_combo(host,d,&st->combo);
+    }
+    /* OUT-001: touchpad_left/center/right outputs, remappable, independent of the physical pad. */
+    if (button_output_held(host,cfg,OUT_TOUCHPAD_LEFT)) touch_click(d,0);
+    if (button_output_held(host,cfg,OUT_TOUCHPAD_RIGHT)) touch_click(d,1);
+    if (button_output_held(host,cfg,OUT_TOUCHPAD_CENTER)) { d->buttons|=BTN_TOUCHPAD; d->touch_count=1; d->touches[0]=(PadTouch){.x=960,.y=471,.id=0}; }
+}
+
 static int sampling_for_dialog; /* sample_host reads the pad even while the overlay has it */
 static void sample_host(PadData *d) {
     memset(d,0,sizeof(*d));
@@ -589,63 +1292,28 @@ static void sample_host(PadData *d) {
      * millisecond or two before): SDL locks its joysticks for this itself. */
     if (g) SDL_UpdateGamepads();
     if (!sampling_for_dialog && bbgpu_overlay_captures_input()) return; /* settings menu open: neutral input */
+    if (!sampling_for_dialog && background_blocked()) return; /* merge M-R8: background input off, not focused */
     const InputConfig *cfg=active_config();
     BbMouseInput mouse; bbgpu_mouse_take(&mouse); /* MOU-008: drains dx/dy; buttons/wheel persist */
+    /* merge M-R8: the keyboard and mouse are another player's (or nobody's): player 1 reads its controller only. */
+    const int p1_keyboard=keyboard_player()==1;
+    if (!p1_keyboard) { mouse.captured=0; mouse.buttons=0; mouse.wheel=0; }
     static HostState host; /* ~1 KB with the held-combo list: kept off the game thread's stack */
     /* Mouse as the touchpad: its left and middle buttons and wheel are the touchpad's, not their bindings'. */
     const int touch_mouse=mouse.captured && cfg->mouse.stick==3;
     /* For the text dialog only controllers count: the keyboard is typing (Space is often Cross), Enter/Esc end it. */
-    host=(HostState){SDL_WasInit(SDL_INIT_VIDEO) && !sampling_for_dialog ? SDL_GetKeyboardState(NULL) : NULL, g,
+    host=(HostState){SDL_WasInit(SDL_INIT_VIDEO) && !sampling_for_dialog && p1_keyboard ? SDL_GetKeyboardState(NULL) : NULL, g,
         mouse.captured && !sampling_for_dialog ? mouse.buttons & (touch_mouse ? ~(SDL_BUTTON_LMASK|SDL_BUTTON_MMASK) : ~0u) : 0,
         mouse.captured && !touch_mouse && !sampling_for_dialog ? mouse.wheel : 0, 0, 0, {0}, 0};
+    /* The free camera (runtime_lbp3_60fps.c, LBP3_FREECAM) holds the keyboard (bit 1) and the controller (bit 2): the
+     * game gets neither while it flies. */
+    if (runtime_freecam_capture & 1) host.keys=NULL;
+    if (runtime_freecam_capture & 2) { host.gamepad=NULL; g=NULL; }
     host.back_combo=back_combo_wanted(g,cfg);
     host.back_down=host.back_combo && SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_BACK);
     find_held_combos(&host,cfg);
-
-    /* MIX-001/002: keyboard, controller (and, from T5, mouse) are read together, buttons ORed.
-     * OUT_L2/OUT_R2 are skipped here (button_bit returns 0 for them anyway) and handled below,
-     * since they also carry an analog value that a plain button/key binding must snap to 255. */
-    static const InputOutput plain_buttons[]={
-        OUT_CROSS,OUT_CIRCLE,OUT_SQUARE,OUT_TRIANGLE,OUT_L1,OUT_R1,OUT_L3,OUT_R3,OUT_OPTIONS,
-        OUT_PAD_UP,OUT_PAD_DOWN,OUT_PAD_LEFT,OUT_PAD_RIGHT,
-    };
-    for (size_t i=0;i<sizeof(plain_buttons)/sizeof(*plain_buttons);++i) {
-        InputOutput out=plain_buttons[i];
-        if (button_output_held(&host,cfg,out)) d->buttons|=button_bit(out);
-    }
-    /* OUT-003/OUT-004: derive both the analog value and button bit from the combined,
-     * deadzone-adjusted trigger output. Digital bindings still give a full 255 press. */
-    d->l2=trigger_output_value(&host,cfg,OUT_L2,DEADZONE_L2);
-    d->r2=trigger_output_value(&host,cfg,OUT_R2,DEADZONE_R2);
-    if (d->l2>INPUT_TRIGGER_BUTTON_THRESHOLD) d->buttons|=BTN_L2;
-    if (d->r2>INPUT_TRIGGER_BUTTON_THRESHOLD) d->buttons|=BTN_R2;
-
-    /* MIX-003/HLF-001/DZN-001: sticks, summed across sources, then deadzone, then halfmode. */
-    /* Half-axis outputs (keys, buttons, half sticks) first: opposite directions are resolved
-     * (stick_socd) and a left-stick release can be held briefly (stick_release_delay_ms), so
-     * switching A -> D never passes through neutral. Full-axis bindings are added after. */
-    const uint64_t now_sample=now_us();
-    const int last_wins=cfg->stick_socd_last;
-    int lx=resolve_axis_pair(&axis_pairs[0],axis_output_value(&host,cfg,OUT_AXIS_LEFT_X_MINUS,-1),
-                             axis_output_value(&host,cfg,OUT_AXIS_LEFT_X_PLUS,1),last_wins,now_sample);
-    int ly=resolve_axis_pair(&axis_pairs[1],axis_output_value(&host,cfg,OUT_AXIS_LEFT_Y_MINUS,-1),
-                             axis_output_value(&host,cfg,OUT_AXIS_LEFT_Y_PLUS,1),last_wins,now_sample);
-    int rx=resolve_axis_pair(&axis_pairs[2],axis_output_value(&host,cfg,OUT_AXIS_RIGHT_X_MINUS,-1),
-                             axis_output_value(&host,cfg,OUT_AXIS_RIGHT_X_PLUS,1),last_wins,now_sample);
-    int ry=resolve_axis_pair(&axis_pairs[3],axis_output_value(&host,cfg,OUT_AXIS_RIGHT_Y_MINUS,-1),
-                             axis_output_value(&host,cfg,OUT_AXIS_RIGHT_Y_PLUS,1),last_wins,now_sample);
-    hold_stick_on_release(&left_release,&lx,&ly,cfg->stick_release_delay_ms,now_sample);
-    shape_digital_stick(&left_shape,&lx,&ly,cfg->stick_circular,cfg->stick_turn_rate,now_sample);
-    lx+=axis_output_value(&host,cfg,OUT_AXIS_LEFT_X,1);
-    ly+=axis_output_value(&host,cfg,OUT_AXIS_LEFT_Y,1);
-    rx+=axis_output_value(&host,cfg,OUT_AXIS_RIGHT_X,1);
-    ry+=axis_output_value(&host,cfg,OUT_AXIS_RIGHT_Y,1);
-    lx=lx<-127?-127:lx>127?127:lx; ly=ly<-127?-127:ly>127?127:ly;
-    rx=rx<-127?-127:rx>127?127:rx; ry=ry<-127?-127:ry>127?127:ry;
-    lx=apply_deadzone(lx,cfg->deadzone[DEADZONE_LEFT_STICK].inner,cfg->deadzone[DEADZONE_LEFT_STICK].outer);
-    ly=apply_deadzone(ly,cfg->deadzone[DEADZONE_LEFT_STICK].inner,cfg->deadzone[DEADZONE_LEFT_STICK].outer);
-    rx=apply_deadzone(rx,cfg->deadzone[DEADZONE_RIGHT_STICK].inner,cfg->deadzone[DEADZONE_RIGHT_STICK].outer);
-    ry=apply_deadzone(ry,cfg->deadzone[DEADZONE_RIGHT_STICK].inner,cfg->deadzone[DEADZONE_RIGHT_STICK].outer);
+    int lx, ly, rx, ry;
+    map_controls(d,&host,cfg,&p1_sticks,&lx,&ly,&rx,&ry);
 
     /* CNV-001/MOU-009: the mouse contribution is added after the stick's own deadzone, not
      * before it -- mouse_to_axis's own output-value lerp already keeps small/slow motion from
@@ -669,36 +1337,7 @@ static void sample_host(PadData *d) {
         last_mouse_sample_us=0;
         smoothed_mouse_stick_x=smoothed_mouse_stick_y=0.0;
     }
-
-    if (button_output_held(&host,cfg,OUT_LEFTJOYSTICK_HALFMODE)) { lx/=2; ly/=2; }
-    if (button_output_held(&host,cfg,OUT_RIGHTJOYSTICK_HALFMODE)) { rx/=2; ry/=2; }
-    d->left_x=(uint8_t)(128+lx); d->left_y=(uint8_t)(128+ly);
-    d->right_x=(uint8_t)(128+rx); d->right_y=(uint8_t)(128+ry);
-
-    /* OUT-002: the physical touchpad (real finger position/click) is unaffected by remap. */
-    if (g) {
-        if ((!host.back_combo && SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_BACK)) ||
-            SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_TOUCHPAD))
-            d->buttons|=BTN_TOUCHPAD;
-        if (SDL_GetNumGamepadTouchpads(g)>0) {
-            const int fingers=SDL_GetNumGamepadTouchpadFingers(g,0);
-            for (int finger=0;finger<fingers && d->touch_count<2;++finger) {
-                bool down=false;
-                float x=0, y=0;
-                if (SDL_GetGamepadTouchpadFinger(g,0,finger,&down,&x,&y,NULL) && down) {
-                    d->touches[d->touch_count++]=(PadTouch){.x=touch_axis(x,1919),
-                        .y=touch_axis(y,942),.id=(uint8_t)finger};
-                }
-            }
-        }
-        // Back/Select on pads without a touch surface is a left-side click.
-        if ((d->buttons & BTN_TOUCHPAD) && !d->touch_count) touch_click(d,0);
-        if (host.back_combo) touchpad_combo(&host,d);
-    }
-    /* OUT-001: touchpad_left/center/right outputs, remappable, independent of the physical pad. */
-    if (button_output_held(&host,cfg,OUT_TOUCHPAD_LEFT)) touch_click(d,0);
-    if (button_output_held(&host,cfg,OUT_TOUCHPAD_RIGHT)) touch_click(d,1);
-    if (button_output_held(&host,cfg,OUT_TOUCHPAD_CENTER)) { d->buttons|=BTN_TOUCHPAD; d->touch_count=1; d->touches[0]=(PadTouch){.x=960,.y=471,.id=0}; }
+    finish_controls(d,&host,cfg,g,&p1_sticks,lx,ly,rx,ry);
 
     /* PC-02A: the mouse as a finger on the touchpad (runtime_mouse_touch.h), when no real finger is. */
     static MouseTouch mouse_touch;
@@ -739,8 +1378,10 @@ static void sample_host(PadData *d) {
     motion_last_us=d->timestamp;
     if (g && motion_sensors) {
         float accel[3], gyro[3];
-        if (SDL_GetGamepadSensorData(g,SDL_SENSOR_ACCEL,accel,3) && SDL_GetGamepadSensorData(g,SDL_SENSOR_GYRO,gyro,3))
+        if (SDL_GetGamepadSensorData(g,SDL_SENSOR_ACCEL,accel,3) && SDL_GetGamepadSensorData(g,SDL_SENSOR_GYRO,gyro,3)) {
+            scale_gyro(gyro); /* merge M-R8: the Players page's motion sensitivity (1 = as read) */
             motion_sensor_sample(&motion,accel,gyro,dt);
+        }
     }
     const float roll=(axis_output_value(&host,cfg,OUT_TILT_RIGHT,1)-axis_output_value(&host,cfg,OUT_TILT_LEFT,1))/127.0f
                      +injected_tilt[0];
@@ -749,7 +1390,6 @@ static void sample_host(PadData *d) {
     motion_virtual_tilt(&motion,roll,pitch,dt);
     motion_fill(&motion,d->orientation,d->acceleration,d->angular_velocity);
 }
-
 /* BB_PAD_FILE=<file>: scripted input for automated runs. The file holds whitespace-separated
  * tokens, re-read when it changes: button names (cross circle square triangle l1 r1 l2 r2 l3 r3
  * options touchpad touchpad_left touchpad_right up down left right) are held while listed;
@@ -885,18 +1525,18 @@ static int hold_after_capture;
 /* Touches as the DualShock 4 reports them: every finger that goes down gets a new id (1..127, kept
  * while it stays down) and the time since the first one went down. With id 0 and no hold time
  * the game ignores touchpad presses: no gesture menu from the touchpad, Back or a key. */
-static void touch_ids(PadData *d) {
-    static uint8_t next_id=1, ids[2]; static int down[2]; static uint64_t since;
+static void touch_ids(PadData *d, TouchIdState *s) {
     for (int i=0;i<2;++i) {
         const int now=i<d->touch_count;
-        if (now && !down[i]) { ids[i]=next_id; next_id=next_id==127 ? 1 : next_id+1; }
-        down[i]=now;
-        if (now) d->touches[i].id=ids[i];
+        if (now && !s->down[i]) { s->ids[i]=s->next_id; s->next_id=s->next_id>=127 ? 1 : s->next_id+1; }
+        s->down[i]=now;
+        if (now) d->touches[i].id=s->ids[i];
     }
-    if (!d->touch_count) since=0;
-    else if (!since) since=d->timestamp;
-    d->touch_held_time=d->touch_count ? (uint32_t)(d->timestamp-since) : 0;
+    if (!d->touch_count) s->since=0;
+    else if (!s->since) s->since=d->timestamp;
+    d->touch_held_time=d->touch_count ? (uint32_t)(d->timestamp-s->since) : 0;
 }
+static TouchIdState p1_touch_ids={.next_id=1};
 void bbgpu_input_note_read(void); /* gpu/shim/bbgpu.cpp: input freshness log */
 /* lbppc (LBPPC_POS_LOG, test): the buttons the game read since the last world step, and the left stick last read. */
 uint32_t runtime_pad_buttons_seen;
@@ -922,6 +1562,11 @@ static void sample(PadData *d) {
     reload_config_if_requested();
     sample_host(d);
     if (bbgpu_overlay_captures_input()) { dialog_buttons(); hold_after_capture=1; return; }
+    { /* buttons held when the free camera lets go stay hidden until released, as after the menu */
+        static int was_captured;
+        if (was_captured && !runtime_freecam_capture) hold_after_capture=1;
+        was_captured=runtime_freecam_capture;
+    }
     record_sample(d);
     read_inject();
     replay_sample(d);
@@ -936,7 +1581,7 @@ static void sample(PadData *d) {
     if (injected.buttons & BTN_R2) d->r2=255;
     uint8_t *axes[4]={&d->left_x,&d->left_y,&d->right_x,&d->right_y};
     for (int i=0;i<4;++i) if (injected.stick[i]>=0) *axes[i]=(uint8_t)injected.stick[i];
-    touch_ids(d);
+    touch_ids(d,&p1_touch_ids);
     if (hold_after_capture) {
         if (d->buttons) d->buttons=0;
         else hold_after_capture=0;
@@ -945,29 +1590,182 @@ static void sample(PadData *d) {
     runtime_pad_left_stick[0]=d->left_x; runtime_pad_left_stick[1]=d->left_y;
 }
 
+/* Local player 2-4's pad data: its controller through the input.ini controller bindings (no keyboard or mouse, no
+ * BB_PAD_FILE / recording: those are player 1's). Neutral and not connected while it has no controller. */
+static void sample_local(PadData *d, LocalPlayer *lp) {
+    memset(d,0,sizeof(*d));
+    d->left_x=d->left_y=d->right_x=d->right_y=128;
+    d->orientation[3]=1.0f;
+    d->acceleration[1]=1.0f;
+    d->timestamp=now_us();
+    current_gamepad(); /* controllers that came or went */
+    /* merge M-R8: the player the Players page gave the keyboard reads it (with or without a controller). */
+    const int keyboard=keyboard_player()==(int)(lp-local)+1;
+    d->connected=lp->pad!=NULL || keyboard;
+    d->connected_count=lp->connected_count ? lp->connected_count : keyboard ? 1 : 0;
+    if (!lp->pad && !keyboard) return;
+    if (lp->pad) SDL_UpdateGamepads();
+    if (bbgpu_overlay_captures_input()) { lp->hold_after_capture=1; return; }
+    if (background_blocked()) return; /* merge M-R8: background input off, not focused */
+    const InputConfig *cfg=active_config();
+    static HostState host; /* under `lock`, as sample_host's */
+    host=(HostState){keyboard && SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL,lp->pad,0,0,0,0,{0},0};
+    host.back_combo=back_combo_wanted(lp->pad,cfg);
+    host.back_down=host.back_combo && SDL_GetGamepadButton(lp->pad,SDL_GAMEPAD_BUTTON_BACK);
+    find_held_combos(&host,cfg);
+    int lx, ly, rx, ry;
+    map_controls(d,&host,cfg,&lp->sticks,&lx,&ly,&rx,&ry);
+    finish_controls(d,&host,cfg,lp->pad,&lp->sticks,lx,ly,rx,ry);
+    const float dt=lp->motion_last_us ? (float)(d->timestamp-lp->motion_last_us)*1e-6f : 0.0f;
+    lp->motion_last_us=d->timestamp;
+    if (lp->pad && lp->motion_sensors) {
+        float accel[3], gyro[3];
+        if (SDL_GetGamepadSensorData(lp->pad,SDL_SENSOR_ACCEL,accel,3) && SDL_GetGamepadSensorData(lp->pad,SDL_SENSOR_GYRO,gyro,3)) {
+            scale_gyro(gyro); /* merge M-R8 */
+            motion_sensor_sample(&lp->motion,accel,gyro,dt);
+        }
+    }
+    const float roll=(axis_output_value(&host,cfg,OUT_TILT_RIGHT,1)-axis_output_value(&host,cfg,OUT_TILT_LEFT,1))/127.0f;
+    const float pitch=(axis_output_value(&host,cfg,OUT_TILT_BACK,1)-axis_output_value(&host,cfg,OUT_TILT_FORWARD,1))/127.0f;
+    motion_virtual_tilt(&lp->motion,roll,pitch,dt);
+    motion_fill(&lp->motion,d->orientation,d->acceleration,d->angular_velocity);
+    touch_ids(d,&lp->touch);
+    if (lp->hold_after_capture) {
+        if (d->buttons) d->buttons=0;
+        else lp->hold_after_capture=0;
+    }
+}
+/* The free camera's controller state (runtime_lbp3_60fps.c, from LittleBigPlanet 3 PC; merge steps S1/X1): player 1's
+ * controller, sticks -1..1 (lx ly rx ry), triggers 0..1 (l2 r2) and the PS4 button bits of its face buttons, shoulders
+ * and d-pad (the controller's own layout: input.ini remaps the game's input, not the camera's); BB_PAD_FILE's sticks
+ * and buttons too (tests). 0 = no controller and nothing injected. */
+int runtime_pad_freecam_read(float axes[6], uint32_t *buttons) {
+    static const struct { SDL_GamepadButton b; uint32_t ps; } map[]={
+        {SDL_GAMEPAD_BUTTON_SOUTH,BTN_CROSS}, {SDL_GAMEPAD_BUTTON_EAST,BTN_CIRCLE}, {SDL_GAMEPAD_BUTTON_WEST,BTN_SQUARE},
+        {SDL_GAMEPAD_BUTTON_NORTH,BTN_TRIANGLE}, {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,BTN_L1},
+        {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,BTN_R1}, {SDL_GAMEPAD_BUTTON_LEFT_STICK,BTN_L3},
+        {SDL_GAMEPAD_BUTTON_RIGHT_STICK,BTN_R3}, {SDL_GAMEPAD_BUTTON_START,BTN_OPTIONS},
+        {SDL_GAMEPAD_BUTTON_DPAD_UP,BTN_UP}, {SDL_GAMEPAD_BUTTON_DPAD_DOWN,BTN_DOWN},
+        {SDL_GAMEPAD_BUTTON_DPAD_LEFT,BTN_LEFT}, {SDL_GAMEPAD_BUTTON_DPAD_RIGHT,BTN_RIGHT},
+    };
+    static const SDL_GamepadAxis ax[6]={SDL_GAMEPAD_AXIS_LEFTX,SDL_GAMEPAD_AXIS_LEFTY,SDL_GAMEPAD_AXIS_RIGHTX,
+                                        SDL_GAMEPAD_AXIS_RIGHTY,SDL_GAMEPAD_AXIS_LEFT_TRIGGER,SDL_GAMEPAD_AXIS_RIGHT_TRIGGER};
+    pthread_mutex_lock(&lock);
+    SDL_Gamepad *g=current_gamepad();
+    int ok=0;
+    *buttons=0;
+    for (int i=0;i<6;++i) axes[i]=0.0f;
+    if (g) {
+        for (size_t i=0;i<sizeof(map)/sizeof(*map);++i) if (SDL_GetGamepadButton(g,map[i].b)) *buttons|=map[i].ps;
+        for (int i=0;i<6;++i) axes[i]=SDL_GetGamepadAxis(g,ax[i])/32767.0f;
+        ok=1;
+    }
+    read_inject();
+    if (injected.buttons || injected.stick[0]>=0 || injected.stick[1]>=0 || injected.stick[2]>=0 || injected.stick[3]>=0) {
+        for (int i=0;i<4;++i) if (injected.stick[i]>=0) axes[i]=(injected.stick[i]-128)/127.0f;
+        *buttons|=injected.buttons;
+        if (injected.buttons & BTN_L2) axes[4]=1.0f;
+        if (injected.buttons & BTN_R2) axes[5]=1.0f;
+        ok=1;
+    }
+    pthread_mutex_unlock(&lock);
+    return ok;
+}
+/* The local player of a pad handle (2..4, opened), or NULL (handle 1 is player 1's, `opened`). */
+static LocalPlayer *local_of(int32_t handle) {
+    return handle>=2 && handle<=local_players() && local[handle-1].opened ? &local[handle-1] : NULL;
+}
+static int handle_ok(int32_t handle) { return (handle==PAD_HANDLE && opened) || local_of(handle); }
+
 static ABI int32_t pad_init(void) { pthread_mutex_lock(&lock); initialized=1; pthread_mutex_unlock(&lock); return 0; }
 static ABI int32_t pad_open(int32_t user, int32_t type, int32_t index, const void *param) {
     (void)param;
     if (!initialized) return ERR_NOT_INITIALIZED;
-    if (user!=1) return ERR_INVALID_ARG;
+    if (user<1 || user>local_players()) return ERR_INVALID_ARG;
     if (type!=0 && type!=2) return ERR_INVALID_ARG; /* standard / special port */
     if (index) return ERR_INVALID_ARG;
     pthread_mutex_lock(&lock);
-    int already=opened; opened=1;
+    int *flag=user==1 ? &opened : &local[user-1].opened;
+    if (user>1 && !local[user-1].touch.next_id) local[user-1].touch.next_id=1;
+    int already=*flag; *flag=1;
     pthread_mutex_unlock(&lock);
     if (already) return ERR_ALREADY_OPENED;
-    puts("Runtime: pad opened for user 1 (SDL gamepad or keyboard)");
-    return PAD_HANDLE;
+    if (user==1) puts("Runtime: pad opened for user 1 (SDL gamepad or keyboard)");
+    else printf("Runtime: pad opened for user %d (its own controller)\n",(int)user);
+    return user; /* the handle is the user id: PAD_HANDLE for user 1 */
 }
 static ABI int32_t pad_close(int32_t handle) {
-    if (handle!=PAD_HANDLE || !opened) return ERR_INVALID_HANDLE;
-    opened=0; return 0;
+    pthread_mutex_lock(&lock);
+    LocalPlayer *lp=local_of(handle);
+    int32_t r=0;
+    if (lp) lp->opened=0;
+    else if (handle==PAD_HANDLE && opened) opened=0;
+    else r=ERR_INVALID_HANDLE;
+    pthread_mutex_unlock(&lock);
+    return r;
+}
+/* Video recording (from LittleBigPlanet 3 PC's runtime_pad.c, R16b/R16c; merge M-R7): the marker button and this read
+ * as the game got it, for the input log next to a video (gpu/shim/lbp3_record_input.cpp). Only while a recording
+ * wants inputs (lbp3_record_inputs_wanted). Under `lock`; p = player 0..3, g = its controller (or NULL). */
+static void record_marker_check(PadData *d, int p) {
+    static int prev[MAX_PLAYERS];
+    static const uint32_t bits[]={BTN_TOUCHPAD,BTN_R1,BTN_L1,BTN_R3,BTN_L3,0};
+    const int choice=lbp3_record_marker_button();
+    const uint32_t bit=choice>=0 && choice<6 ? bits[choice] : 0;
+    int down=bit && (d->buttons & bit);
+    const int sc=lbp3_record_marker_scancode();
+    if (p==0 && sc>0 && sc<SDL_SCANCODE_COUNT && !bbgpu_overlay_captures_input()) { /* the keyboard is player 1's */
+        const bool *k=SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL;
+        if (k && k[sc]) down=1;
+    }
+    if (down && !prev[p]) lbp3_record_marker(p+1);
+    prev[p]=down;
+    if (down && bit && lbp3_record_marker_swallow()) {
+        d->buttons&=~bit;
+        if (bit==BTN_TOUCHPAD) { d->touch_count=0; memset(d->touches,0,sizeof(d->touches)); }
+    }
+}
+static void record_pad_read(const PadData *d, int p, SDL_Gamepad *g, int logged_in) {
+    Lbp3PadRecord r;
+    memset(&r,0,sizeof(r));
+    r.player=p+1; r.logged_in=logged_in; r.connected=d->connected;
+    r.buttons=d->buttons; r.lx=d->left_x; r.ly=d->left_y; r.rx=d->right_x; r.ry=d->right_y; r.l2=d->l2; r.r2=d->r2;
+    r.touch_count=d->touch_count>2 ? 2 : d->touch_count;
+    for (int i=0;i<r.touch_count;++i) { r.touch_x[i]=d->touches[i].x; r.touch_y[i]=d->touches[i].y; r.touch_id[i]=d->touches[i].id; }
+    for (int i=0;i<3;++i) { r.accel[i]=d->acceleration[i]; r.gyro[i]=d->angular_velocity[i]; }
+    for (int i=0;i<4;++i) r.orientation[i]=d->orientation[i];
+    r.keyboard=keyboard_player()==p+1; /* merge M-R8: the Players page's keyboard player (1 by default) */
+    r.freecam=runtime_freecam_capture;
+    r.menu=bbgpu_overlay_captures_input();
+    if (g) {
+        r.has_pad=1;
+        static const SDL_GamepadAxis ax[6]={SDL_GAMEPAD_AXIS_LEFTX,SDL_GAMEPAD_AXIS_LEFTY,SDL_GAMEPAD_AXIS_RIGHTX,
+                                            SDL_GAMEPAD_AXIS_RIGHTY,SDL_GAMEPAD_AXIS_LEFT_TRIGGER,SDL_GAMEPAD_AXIS_RIGHT_TRIGGER};
+        for (int i=0;i<6;++i) { const float v=SDL_GetGamepadAxis(g,ax[i])/32767.0f; r.raw_axes[i]=v<-1.0f ? -1.0f : v; }
+        for (int b=0;b<SDL_GAMEPAD_BUTTON_COUNT && b<32;++b) if (SDL_GetGamepadButton(g,(SDL_GamepadButton)b)) r.raw_buttons|=1u<<b;
+        const char *name=SDL_GetGamepadName(g);
+        snprintf(r.device,sizeof(r.device),"%s%s",name ? name : "controller",r.keyboard ? " + keyboard" : "");
+    } else {
+        snprintf(r.device,sizeof(r.device),"%s",r.keyboard ? "keyboard" : "none");
+    }
+    lbp3_record_pad(&r);
 }
 static ABI int32_t pad_read_state(int32_t handle, PadData *data) {
-    if (handle!=PAD_HANDLE || !opened) return ERR_INVALID_HANDLE;
+    if (!handle_ok(handle)) return ERR_INVALID_HANDLE;
     if (!data) return ERR_INVALID_ARG;
+    if (handle!=PAD_HANDLE) {
+        pthread_mutex_lock(&lock);
+        sample_local(data,&local[handle-1]); ++reads;
+        if (lbp3_record_inputs_wanted()) {
+            record_marker_check(data,handle-1);
+            record_pad_read(data,handle-1,local[handle-1].pad,local[handle-1].logged_in);
+        }
+        pthread_mutex_unlock(&lock);
+        return 0;
+    }
     pthread_mutex_lock(&lock);
     sample(data); ++reads;
+    if (lbp3_record_inputs_wanted()) { record_marker_check(data,0); record_pad_read(data,0,gamepad,1); }
     pthread_mutex_unlock(&lock);
     /* Online: each change of the buttons and touches, to see what opened something in a shared game. */
     static int online=-1, told;
@@ -983,13 +1781,13 @@ static ABI int32_t pad_read_state(int32_t handle, PadData *data) {
 }
 /* Buffered read: the port samples once per call, so one entry is returned. */
 static ABI int32_t pad_read(int32_t handle, PadData *data, int32_t count) {
-    if (handle!=PAD_HANDLE || !opened) return ERR_INVALID_HANDLE;
+    if (!handle_ok(handle)) return ERR_INVALID_HANDLE;
     if (!data || count<1 || count>64) return ERR_INVALID_ARG;
     pad_read_state(handle,data);
     return 1;
 }
 static ABI int32_t pad_info(int32_t handle, ControllerInfo *info) {
-    if (handle!=PAD_HANDLE || !opened) return ERR_INVALID_HANDLE;
+    if (!handle_ok(handle)) return ERR_INVALID_HANDLE;
     if (!info) return ERR_INVALID_ARG;
     memset(info,0,sizeof(*info));
     info->pixel_density=44.86f; info->resolution_x=1920; info->resolution_y=943;
@@ -997,23 +1795,71 @@ static ABI int32_t pad_info(int32_t handle, ControllerInfo *info) {
     info->connection_type=0; info->connected=1; info->device_class=0;
     pthread_mutex_lock(&lock);
     current_gamepad();
-    info->connected_count=connected_count ? connected_count : 1;
+    if (handle==PAD_HANDLE) {
+        info->connected_count=connected_count ? connected_count : 1;
+    } else {
+        const LocalPlayer *lp=&local[handle-1];
+        info->connected=lp->pad!=NULL;
+        info->connected_count=lp->connected_count;
+    }
     pthread_mutex_unlock(&lock);
     return 0;
 }
+/* The controller of a pad handle now (player 1: the one it last used). Under `lock`. */
+static SDL_Gamepad *handle_gamepad(int32_t handle) {
+    SDL_Gamepad *g=current_gamepad();
+    return handle==PAD_HANDLE ? g : local[handle-1].pad;
+}
 static ABI int32_t pad_vibration(int32_t handle, const uint8_t *param) {
-    if (handle!=PAD_HANDLE || !opened) return ERR_INVALID_HANDLE;
+    if (!handle_ok(handle)) return ERR_INVALID_HANDLE;
     if (!param) return ERR_INVALID_ARG;
     pthread_mutex_lock(&lock);
-    SDL_Gamepad *g=current_gamepad();
+    SDL_Gamepad *g=handle_gamepad(handle);
     if (g) SDL_RumbleGamepad(g,(uint16_t)(param[0]*257),(uint16_t)(param[1]*257),1000);
     pthread_mutex_unlock(&lock);
     return 0;
 }
-static ABI int32_t pad_ok_handle(int32_t handle) { return handle==PAD_HANDLE && opened ? 0 : ERR_INVALID_HANDLE; }
+/* OrbisPadLightBarParam r, g, b: the DualShock 4 / DualSense light bar (the player's colour; from LittleBigPlanet 3 PC,
+ * merge step I1). Kept for the player, so a controller that comes later gets it too. */
+static ABI int32_t pad_light_bar(int32_t handle, const uint8_t *rgb) {
+    if (!handle_ok(handle)) return ERR_INVALID_HANDLE;
+    if (!rgb) return ERR_INVALID_ARG;
+    pthread_mutex_lock(&lock);
+    uint8_t *keep=handle==PAD_HANDLE ? p1_light : local[handle-1].light;
+    memcpy(keep,rgb,3);
+    if (handle==PAD_HANDLE) p1_light_set=1; else local[handle-1].light_set=1;
+    SDL_Gamepad *g=handle_gamepad(handle);
+    if (g) SDL_SetGamepadLED(g,rgb[0],rgb[1],rgb[2]);
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
+/* The in-game menu's Players page (merge M-R7; lbp3gpu_set_runtime): player `player` (0..3) now. Returns the
+ * session's local player count: 4 with console-style joining (1 while local co-op is off), LBPPC_LOCAL_PLAYERS when
+ * set. */
+int runtime_pad_player(int player, Lbp3PadPlayer *out) {
+    const int players=coop_off() ? 1 : local_players();
+    if (!out) return players;
+    memset(out,0,sizeof(*out));
+    if (player<0 || player>=MAX_PLAYERS) return players;
+    pthread_mutex_lock(&lock);
+    SDL_Gamepad *g=player==0 ? gamepad : local[player].pad;
+    if (g) {
+        const char *name=SDL_GetGamepadName(g);
+        snprintf(out->name,sizeof(out->name),"%s",name ? name : "Controller");
+        out->connected=1;
+        out->motion=player==0 ? motion_sensors : local[player].motion_sensors;
+    }
+    const uint8_t *light=player==0 ? p1_light : local[player].light;
+    out->light_set=player==0 ? p1_light_set : local[player].light_set;
+    memcpy(out->light,light,3);
+    pthread_mutex_unlock(&lock);
+    return players;
+}
+static ABI int32_t pad_ok_handle(int32_t handle) { return handle_ok(handle) ? 0 : ERR_INVALID_HANDLE; }
 static ABI int32_t pad_ok_handle_flag(int32_t handle, uint8_t flag) { (void)flag; return pad_ok_handle(handle); }
 
 static const RuntimeExport exports[]={
+    {"scePadSetLightBar",pad_light_bar}, {"scePadResetLightBar",pad_ok_handle},
     {"scePadInit",pad_init}, {"scePadOpen",pad_open}, {"scePadClose",pad_close},
     {"scePadReadState",pad_read_state}, {"scePadRead",pad_read},
     {"scePadGetControllerInformation",pad_info}, {"scePadSetVibration",pad_vibration},

@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstdio>
 #include <boost/container/small_vector.hpp>
 
+#include "bbport_write_log.h"
 #include "shader_recompiler/info.h"
 #include "video_core/renderer_vulkan/vk_compute_pipeline.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -106,8 +108,28 @@ ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
         .stage = shader_ci,
         .layout = *pipeline_layout,
     };
-    auto [pipeline_result, pipe] =
-        instance.GetDevice().createComputePipelineUnique(pipeline_cache, compute_pipeline_ci);
+    // lbppc: named in the log if the driver's compiler crashes during this call (BbCompileLog).
+    const int compile_slot = BbCompileLog::Begin("compute", debug_str.c_str());
+    // lbppc (#66/#53): as for graphics pipelines, a fault inside the driver's compiler abandons
+    // this build and its dispatches are skipped.
+    vk::Result pipeline_result = vk::Result::eErrorUnknown;
+    vk::UniquePipeline pipe;
+    auto build = [&] {
+        auto [result, made] =
+            instance.GetDevice().createComputePipelineUnique(pipeline_cache, compute_pipeline_ci);
+        pipeline_result = result;
+        pipe = std::move(made);
+    };
+    const bool compiler_fault = BbCompileLog::GuardedCompile(
+        [](void* f) { (*static_cast<decltype(build)*>(f))(); }, &build);
+    BbCompileLog::End(compile_slot);
+    if (compiler_fault) {
+        std::printf("GPU: the driver's shader compiler crashed building compute pipeline %s; "
+                    "its dispatches are skipped (LBPPC_DRIVER_FAULT_GUARD=0: crash instead)\n",
+                    debug_str.c_str());
+        std::fflush(stdout);
+        return;
+    }
     // bbport: as for graphics pipelines, a driver failure skips its dispatches.
     if (pipeline_result != vk::Result::eSuccess) {
         LOG_ERROR(Render_Vulkan, "Failed to create compute pipeline {}: {}; its dispatches are skipped",

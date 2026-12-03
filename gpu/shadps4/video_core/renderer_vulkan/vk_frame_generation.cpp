@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <string>
 
@@ -40,21 +41,34 @@ float Fsr3MotionVectorScale() {
     return scale;
 }
 
-/// The hudless copy viewed like the presenter views the display buffer (`requested`): the
-/// copy's channel order, the requested sRGB decoding.
+/// The hudless copy viewed like the presenter views the display buffer (`requested`).
+/// lbppc: the copy holds the bytes of the game's last scene target, and the display buffer gets
+/// the same bytes: LBP3's FinalComp target is an R8G8B8A8 image whose bytes are in the display
+/// buffer's B8G8R8A8 order (A8R8G8B8 on the PS4). Viewed in its own channel order, red and blue
+/// were swapped against the frame: the UI step then took 44-59% of the pixels for UI and pasted
+/// the current frame over the generated one (96-99% of the generated frame's pixels equal to the
+/// current frame), and DLSS got a picture before the UI that differed from the frame everywhere.
+/// The copy is therefore viewed in the display's channel order. LBPPC_FG_HUDLESS_ORDER=copy
+/// keeps the copy's own order (as before).
 vk::Format HudlessViewFormat(vk::Format storage, vk::Format requested) {
+    static const bool own_order = [] {
+        const char* env = std::getenv("LBPPC_FG_HUDLESS_ORDER");
+        return env && std::strcmp(env, "copy") == 0;
+    }();
     const bool srgb =
         requested == vk::Format::eR8G8B8A8Srgb || requested == vk::Format::eB8G8R8A8Srgb;
-    switch (storage) {
-    case vk::Format::eR8G8B8A8Unorm:
-    case vk::Format::eR8G8B8A8Srgb:
-        return srgb ? vk::Format::eR8G8B8A8Srgb : vk::Format::eR8G8B8A8Unorm;
-    case vk::Format::eB8G8R8A8Unorm:
-    case vk::Format::eB8G8R8A8Srgb:
-        return srgb ? vk::Format::eB8G8R8A8Srgb : vk::Format::eB8G8R8A8Unorm;
-    default:
+    const bool rgba8 = storage == vk::Format::eR8G8B8A8Unorm || storage == vk::Format::eR8G8B8A8Srgb;
+    const bool bgra8 = storage == vk::Format::eB8G8R8A8Unorm || storage == vk::Format::eB8G8R8A8Srgb;
+    const bool requested_bgra8 =
+        requested == vk::Format::eB8G8R8A8Unorm || requested == vk::Format::eB8G8R8A8Srgb;
+    const bool requested_rgba8 =
+        requested == vk::Format::eR8G8B8A8Unorm || requested == vk::Format::eR8G8B8A8Srgb;
+    if (!rgba8 && !bgra8) {
         return requested;
     }
+    const bool bgra = own_order || !(requested_bgra8 || requested_rgba8) ? bgra8 : requested_bgra8;
+    return bgra ? (srgb ? vk::Format::eB8G8R8A8Srgb : vk::Format::eB8G8R8A8Unorm)
+                : (srgb ? vk::Format::eR8G8B8A8Srgb : vk::Format::eR8G8B8A8Unorm);
 }
 
 constexpr vk::ImageUsageFlags InputUsage =
@@ -214,6 +228,7 @@ void FrameGenerator::DrainOverlap() {
 void FrameGenerator::Release() {
     Skip();
     if (!depth_image && !hudless_image && !fsr3 && last_provider == 0) {
+        holds.store(false, std::memory_order_release);
         return; // nothing held
     }
     // Submitted frames may still use them; the open command buffer does not.
@@ -228,6 +243,9 @@ void FrameGenerator::Release() {
     fg401_completion_scheduler.reset();
 #endif
     if (Dlss* dlss = Dlss::Get()) {
+        // lbppc: NGX may wait for the device or use a queue; never while another thread submits or presents
+        // (switching frame generation in a level crashed in the driver on the present thread).
+        std::scoped_lock submit_lock{Scheduler::submit_mutex};
         dlss->ReleaseFrameGen();
     }
     depth_view.reset();
@@ -240,6 +258,7 @@ void FrameGenerator::Release() {
     hudless_width = hudless_height = 0;
     last_provider = 0;
     last_hudless = false;
+    holds.store(false, std::memory_order_release);
     std::printf("Frame generation: off, its memory freed\n");
 }
 
@@ -572,6 +591,36 @@ u32 FrameGenerator::Generate(vk::CommandBuffer& cmdbuf, vk::Image color, vk::Ima
         last_provider = provider;
         reset = true;
     }
+    if (provider != BbSettings::FrameGenOff && had_capture && !outputs.empty() && width && height) {
+        holds.store(true, std::memory_order_release); // before any provider context is made
+    }
+    // lbppc diagnostics: BB_FPS_LOG=1: why frames had no generated frame before them, every 5 s.
+    static const bool fg_trace = [] {
+        const char* env = std::getenv("BB_FPS_LOG");
+        return env && env[0] == '1';
+    }();
+    if (fg_trace) {
+        static u32 counts[5] = {};
+        static u32 resets = 0, no_camera = 0;
+        resets += reset ? 1 : 0;
+        no_camera += capture_camera.has_matrices ? 0 : 1;
+        static auto window = now;
+        ++counts[provider == BbSettings::FrameGenOff ? 0
+                 : !had_capture                      ? 1
+                 : outputs.empty()                   ? 2
+                 : (!width || !height)               ? 3
+                                                     : 4];
+        if (now - window >= std::chrono::seconds(5)) {
+            window = now;
+            std::printf("Frame generation inputs: off %u, no scene capture %u, none wanted (limit 0) %u, "
+                        "no size %u, generating %u; reset %u, no camera matrices %u, picture before the UI "
+                        "switched %u times so far\n",
+                        counts[0], counts[1], counts[2], counts[3], counts[4], resets, no_camera,
+                        hudless_changes);
+            std::fill(std::begin(counts), std::end(counts), 0u);
+            resets = no_camera = 0;
+        }
+    }
     if (provider == BbSettings::FrameGenOff || !had_capture || outputs.empty() || !width ||
         !height) {
         // A frame without the game's scene (menu, movie, loading), or none wanted (paused for
@@ -674,6 +723,7 @@ void FrameGenerator::DestroyFsr3() {
         return;
     }
     scheduler.WaitSubmitted();
+    std::scoped_lock submit_lock{Scheduler::submit_mutex}; // lbppc: as for NGX in Release
     ffxVkFsr3_3_1_6FrameGenerationContextRetireFrame(fsr3, fsr3_frame_id);
     ffxVkFsr3_3_1_6FrameGenerationContextDestroy(fsr3);
     fsr3 = nullptr;
@@ -909,9 +959,13 @@ u32 FrameGenerator::GenerateDlss(vk::CommandBuffer cmdbuf, vk::Image color,
         if (dlss->HasAnyFrameGen()) {
             scheduler.WaitSubmitted();
         }
+        // lbppc: as in Release, NGX is not called while another thread submits or presents.
+        std::unique_lock submit_lock{Scheduler::submit_mutex};
         dlss->ReleaseFrameGen();
         const auto start = std::chrono::steady_clock::now();
-        if (!dlss->CreateFrameGen(cmdbuf, desc)) {
+        const bool created = dlss->CreateFrameGen(cmdbuf, desc);
+        submit_lock.unlock();
+        if (!created) {
             Fail(BbSettings::FrameGenDlss, "DLSS Frame Generation feature creation failed");
             return 0;
         }

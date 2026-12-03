@@ -13,7 +13,9 @@ import sys
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 FONTS = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent)) / 'fonts'
-# The logo (the stitched globe): logo.png, and lbppc.ico for the window's and LBPPC.exe's icon.
+# The logo (the stitched globe, 0.2.0): logo.png (459 px, transparent), lbppc.ico for the window's and LBPPC.exe's icon,
+# logo-256.png for Linux menus, logo-128.rgba for the game window (run.py). logo.png is Ethan's LBPPC-Icons
+# Transparent.png cropped; the other three are built from it by tools/make_icons.py (logo_icon below).
 ASSETS = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent)) / 'assets'
 
 
@@ -23,6 +25,72 @@ def logo_image(size):
         return Image.open(ASSETS / 'logo.png').convert('RGBA').resize((size, size), Image.LANCZOS)
     except OSError:
         return None
+
+
+_ICONS = {}
+
+
+def logo_icon(size, source=None):
+    """The logo made for one small pixel size (window, taskbar and title-bar icons, lbppc.ico's frames), or None when
+    logo.png is missing. A plain shrink of the 459 px globe is soft and, below about 32 px, its stitches and plaid
+    turn to grey noise. Here: up to 32 px the texture is smoothed away first (median filter) and colour and contrast
+    lifted so land and sea stay apart; then a premultiplied shrink (halving steps, Lanczos for the last), light
+    sharpening, and a slightly steeper alpha edge so the round outline is crisp. tools/make_icons.py builds lbppc.ico
+    from the same code."""
+    from PIL import ImageEnhance
+    key = (size, source)
+    if key in _ICONS:
+        return _ICONS[key].copy()
+    try:
+        src = Image.open(source or ASSETS / 'logo.png').convert('RGBA')
+    except OSError:
+        return None
+    if size <= 32:
+        k = min(9, max(3, int(src.width / size / 2) | 1))  # about a quarter of a target pixel
+        rgb = src.convert('RGB').filter(ImageFilter.MedianFilter(k))
+        rgb = ImageEnhance.Color(rgb).enhance(1.25 if size <= 24 else 1.12)
+        rgb = ImageEnhance.Contrast(rgb).enhance(1.18 if size <= 24 else 1.08)
+        src = Image.merge('RGBA', (*rgb.split(), src.getchannel('A')))
+    shrunk = src.convert('RGBa')
+    while shrunk.width > size * 4:
+        half = max(size * 4, shrunk.width // 2)
+        shrunk = shrunk.resize((half, half), Image.BOX)
+    out = shrunk.resize((size, size), Image.LANCZOS).convert('RGBA')
+    alpha = out.getchannel('A').point(lambda a: 0 if a < 24 else 255 if a > 232 else round((a - 24) * 255 / 208))
+    out = out.filter(ImageFilter.UnsharpMask(radius=0.6 if size <= 48 else 0.8,
+                                             percent=90 if size <= 24 else 70 if size <= 64 else 50, threshold=1))
+    out.putalpha(alpha)
+    _ICONS[key] = out
+    return out.copy()
+
+
+def exact_logo(size, make=logo_icon):
+    """The logo for the launcher's canvas at `size` design pixels: ui_scale.image makes it again at the shown pixel
+    size (info['exact']) instead of resizing this one, so the globe is crisp at any scale."""
+    img = make(size)
+    if img is not None:
+        img.info['exact'] = (id(img), img.size, make)
+    return img
+
+
+LOGO_MARGIN = 1 / 8  # shadowed_logo: the shadow's room on each side, as a part of the whole image
+
+
+def shadowed_logo(size):
+    """The globe over a soft shadow of its own, so it stands off any artwork: `size` pixels square, the globe
+    LOGO_MARGIN in from each side; None without logo.png. For exact_logo (the banner's and the cards' globe)."""
+    margin = round(size * LOGO_MARGIN)
+    globe = logo_icon(size - 2 * margin)
+    if globe is None:
+        return None
+    out = Image.new('RGBA', (size, size), (5, 6, 12, 0))
+    shade = Image.new('L', out.size, 0)
+    shade.paste(globe.getchannel('A').point(lambda a: a * 170 // 255), (margin, margin + round(margin * 0.3)))
+    out.putalpha(shade.filter(ImageFilter.GaussianBlur(margin * 0.36)))
+    out.alpha_composite(globe, (margin, margin))
+    return out
+
+
 S = 2  # drawing scale
 
 NIGHT = (22, 26, 42)
@@ -318,7 +386,7 @@ def tag(text, colour):
 
 def window_button(kind, fill):
     """The title bar's minimise ('min') or close button: a small hand-cut square, a white symbol."""
-    w = h = 24 * S
+    w = h = 28 * S
     mask, pad = handcut_mask(w, h, seed=kind, corner=0.34)
     img = Image.new('RGBA', mask.size, fill + (0,))
     img.putalpha(mask)
@@ -334,22 +402,30 @@ def window_button(kind, fill):
     return finish(out), margin
 
 
+TITLE_RULE = 2  # the lime rule along the title bar's bottom; everything else is centred in the felt above it
+TITLE_GLOBE = (10, 4)  # the title bar's globe: x, y (and as much room below it), its own canvas item (title_globe)
+
+
+def title_globe(h):
+    """The title bar's globe, made at the pixel size it is shown at (exact_logo), or None without logo.png."""
+    return exact_logo(h - TITLE_RULE - 2 * TITLE_GLOBE[1])
+
+
 def title_bar(w, h, subtitle):
-    """The window's title bar: night felt, a lime rule under it, a small LBPPC sticker and `subtitle`."""
+    """The window's title bar: night felt, a lime rule under it, room for the globe (title_globe, placed on top as
+    its own item so it is made at its shown size), a small LBPPC sticker and `subtitle`."""
     img = felt(w * S, h * S, (14, 17, 30)).convert('RGBA')
     d = ImageDraw.Draw(img)
-    d.line((0, h * S - 2 * S, w * S, h * S - 2 * S), fill=LIME, width=2 * S)
-    globe = logo_image(h - 10)
-    if globe:
-        globe = globe.resize((globe.width * S, globe.height * S), Image.LANCZOS)
-        img.alpha_composite(globe, (9 * S, (h * S - globe.height) // 2))
-    x = 9 * S + (globe.width + 5 * S if globe else 2 * S)
-    f = font(17, 'Bold')
+    d.rectangle((0, (h - TITLE_RULE) * S, w * S, h * S), fill=LIME)
+    middle = (h - TITLE_RULE) * S // 2
+    globe = (ASSETS / 'logo.png').is_file()
+    x = TITLE_GLOBE[0] * S + ((h - TITLE_RULE - 2 * TITLE_GLOBE[1]) * S + 8 * S if globe else 3 * S)
+    f = font(23, 'Bold')
     logo = sticker_text('LBPPC', f, ORANGE, CREAM, 3 * S)
-    img.alpha_composite(logo, (x, (h * S - logo.height) // 2))
+    img.alpha_composite(logo, (x, middle - logo.height // 2))
     if subtitle:
-        x += logo.width + 6 * S
-        d.text((x, h // 2 * S + S), subtitle, font=font(12, 'Medium', subtitle), fill=(170, 178, 196), anchor='lm')
+        x += logo.width + 8 * S
+        d.text((x, middle + S), subtitle, font=font(13, 'Medium', subtitle), fill=(170, 178, 196), anchor='lm')
     return finish(img)
 
 

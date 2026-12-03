@@ -437,3 +437,44 @@
 435|Déconnecté.
 436|Connecté via lbppc.com en tant que {name}.
 437|Se déconnecter
+438|8 caractères ou plus. Les autres appareils connectés à ce compte devront se reconnecter.
+439|Saisissez d'abord votre mot de passe actuel dans la case Mot de passe, ou réinitialisez-le par e-mail.
+440|Changer le mot de passe
+441|Oublié ? Réinitialiser par e-mail
+442|Un nouveau mot de passe pour {name}. C'est celui que vous utiliserez partout : ici, dans le jeu et sur lbppc.com.
+443|Nouveau mot de passe
+444|Nouveau mot de passe (confirmation)
+445|Compte en ligne
+446|Changement du mot de passe...
+447|Afficher
+448|Vider le cache des shaders
+449|Les deux nouveaux mots de passe ne sont pas identiques.
+450|Saisissez d'abord votre pseudo en ligne.
+451|Mot de passe changé. Utilisez le nouveau dans le lanceur, dans le jeu et sur lbppc.com.
+452|Supprimer le cache des shaders ?\n\nLe jeu le reconstruit au prochain démarrage : attendez-vous à quelques saccades pendant les premières minutes. Vos sauvegardes ne sont pas touchées.
+453|Cache des shaders vidé. Il sera reconstruit la prochaine fois que vous appuierez sur Jouer.
+454|Le mot de passe n'a pas pu être changé : {error}
+455|Le mot de passe n'a pas pu être changé.
+456|Masquer
+457|Fermez le jeu avant de vider le cache des shaders.
+458|Le cache des shaders est déjà vide.
+459|Le cache des shaders n'a pas pu être vidé : {error}
+460|{count} fichiers de voix ({languages}) manquent ou sont différents : ils ne servent que pour jouer dans cette langue (les voix anglaises remplacent celles qui manquent).
+461|{file} est différent de celui de la 1.28 (endommagé ou modifié)
+462|Fichiers du jeu : {problems}. Par exemple, {example}. {what}
+463|{count} langues
+464|{file} est manquant
+465|{file} s'appelle {found} dans votre copie (Linux distingue les majuscules des minuscules : renommez-le)
+466|{file} fait {found} octets, celui de la 1.28 en fait {expected}
+467|{file} n'a pas pu être lu (erreur du disque, du lecteur réseau ou de l'antivirus)
+468|Extrayez-le à nouveau depuis la même source, ou vérifiez le disque.
+469|Et {count} autres fichiers : par exemple, {file}.
+470|eboot.bin est encore chiffré, comme dans un paquet tout droit venu du PlayStation Store : il ne peut pas tourner sur PC. LBPPC a besoin de votre jeu et de sa mise à jour 1.28 extraits (dump) de votre propre PS4, où ils sont déchiffrés.
+471|eboot.bin n'est pas celui de LittleBigPlanet 3 1.28 (c'est une autre version). Choisissez le dossier de la mise à jour 1.28, et vérifiez que son eboot.bin vient bien de celle-ci.
+472|eboot.bin est bien celui de la 1.28, mais modifié par endroits (par un patch, un mod ou un outil qui a reconstruit le paquet). Les correctifs de LBPPC sont faits pour le fichier d'origine, et les fichiers modifiés ont planté au démarrage : utilisez l'eboot.bin d'une mise à jour 1.28 non modifiée.
+473|eboot.bin ne peut pas être lu comme un programme PS4 : il est endommagé ou tronqué. Extrayez à nouveau la mise à jour 1.28.
+474|{count} illisibles
+475|{count} avec d'autres majuscules
+476|Renommez-les comme le jeu les nomme, ou extrayez avec un outil qui conserve les noms.
+477|Extrayez à nouveau le jeu et la mise à jour 1.28.
+478|Pas de eboot.bin dans ce dossier. « {name} » est une partie d’un téléchargement que Google Drive a divisé en plusieurs fichiers zip : extrais toutes les parties dans le même dossier, puis choisis le dossier qui contient eboot.bin.

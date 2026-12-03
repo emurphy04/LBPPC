@@ -58,7 +58,7 @@ struct UniqueBuffer {
 
     UniqueBuffer& operator=(UniqueBuffer&& other) noexcept {
         if (this != &other) {
-            Destroy();
+            Destroy(__builtin_return_address(0));
             device = other.device;
             buffer = std::exchange(other.buffer, VK_NULL_HANDLE);
             bda_addr = std::exchange(other.bda_addr, 0);
@@ -71,7 +71,8 @@ struct UniqueBuffer {
     void Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
                 VmaAllocationInfo* out_alloc_info);
 
-    void Destroy();
+    /// `caller` (LBP3_RECORD_CHECK): who destroys the buffer.
+    void Destroy(const void* caller = nullptr);
 
     vk::Device device;
     vk::Buffer buffer{};

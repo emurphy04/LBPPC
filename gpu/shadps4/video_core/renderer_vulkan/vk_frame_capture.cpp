@@ -33,17 +33,20 @@ struct Entry {
     std::vector<std::pair<Target, bool>> sampled; ///< textures (false) and storage images (true)
     std::string note;
     std::vector<std::string> buffers; ///< dumped constants, per draw
+    std::vector<std::string> draw_lines; ///< lbp3 F83: one line per draw (shaders, textures)
 };
 
 // GPU thread only.
 std::vector<Entry> entries;
 std::vector<std::pair<Target, bool>> pending_sampled;
 std::vector<std::string> pending_buffers;
+std::vector<std::string> pending_views; ///< lbp3 F83: view format/swizzle per pending_sampled
+u32 frame_draw_lines = 0;               ///< lbp3 F83: per-draw lines written this recording
 
 void AddBuffers(Entry& entry) {
     // Constants of full-screen passes (post-processing: camera matrices) and of the first draw
     // of each geometry pass.
-    if (entry.draws <= 4) {
+    if (entry.draws <= 4 || FrameCapture::F83()) { // lbp3 F83: every draw's constants
         for (auto& b : pending_buffers) {
             entry.buffers.push_back(std::move(b));
         }
@@ -53,7 +56,7 @@ void AddBuffers(Entry& entry) {
 bool pass_open = false;
 std::mutex display_mutex;
 std::vector<VAddr> display_buffers;
-// bbport: read on every draw; the game registers a handful of display buffers once.
+// lbp3: read on every draw; the game registers a handful of display buffers once.
 std::array<std::atomic<VAddr>, 16> display_list{};
 std::atomic<u32> display_count{0};
 
@@ -81,6 +84,7 @@ void AddSampled(Entry& entry) {
         }
     }
     pending_sampled.clear();
+    pending_views.clear();
 }
 
 void AddShader(Entry& entry, u64 hash) {
@@ -89,13 +93,37 @@ void AddShader(Entry& entry, u64 hash) {
     }
 }
 
+std::mutex result_mutex;
+std::string result; ///< for the menu (FrameCapture::LastResult)
+
+void SetResult(std::string text) {
+    std::printf("Frame capture: %s\n", text.c_str());
+    std::scoped_lock lk{result_mutex};
+    result = std::move(text);
+}
+
+// LBP3_CAPTURE_DIR, else <user>/captures (LBP3_GPU_USER_DIR, the saves folder).
+std::filesystem::path CaptureDir() {
+    if (const char* dir = std::getenv("LBP3_CAPTURE_DIR"); dir && dir[0]) {
+        return dir;
+    }
+    const char* user = std::getenv("LBP3_GPU_USER_DIR");
+    return std::filesystem::path(user && user[0] ? user : "user") / "captures";
+}
+
 void Write(VAddr presented) {
-    const char* dir = std::getenv("BB_CAPTURE_DIR");
-    const std::string path =
-        std::format("{}/frame_{}.txt", dir ? dir : ".", static_cast<long long>(std::time(nullptr)));
+    const auto dir = CaptureDir();
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const std::time_t now = std::time(nullptr);
+    char stamp[32];
+    std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", std::localtime(&now));
+    static u32 sequence = 0;
+    const std::string path = (dir / std::format("frame_{}_{}.txt", stamp, ++sequence)).string();
     FILE* f = std::fopen(path.c_str(), "w");
     if (!f) {
         std::printf("Frame capture: cannot write %s\n", path.c_str());
+        SetResult("Capture failed: cannot write " + path);
         return;
     }
     std::fprintf(f, "presented buffer %#llx\n", static_cast<unsigned long long>(presented));
@@ -126,24 +154,78 @@ void Write(VAddr presented) {
         for (const auto& b : e.buffers) {
             std::fprintf(f, "%s\n", b.c_str());
         }
+        for (const auto& d : e.draw_lines) { // lbp3 F83
+            std::fprintf(f, "%s\n", d.c_str());
+        }
     }
     std::fclose(f);
     std::printf("Frame capture: %zu passes written to %s\n", entries.size(), path.c_str());
+    SetResult(std::format("Frame captured ({} passes): {}", entries.size(), path));
 }
 
 } // namespace
 
+// lbp3 F111 ring (LBP3_F111_RING=1): passes are always recorded and the last ones kept; when
+// the texture cache sees a photo/thumbnail capture target bound (F111Mark), the ring is written
+// at the next frame boundary, so the file holds the frame that drew the capture.
+bool FrameCapture::Ring() {
+    static const bool on = [] {
+        const char* env = std::getenv("LBP3_F111_RING");
+        return env && env[0] == '1';
+    }();
+    return on;
+}
+void FrameCapture::F111Mark() {
+    if (Ring()) ring_dump.store(true, std::memory_order_release);
+}
+
 void FrameCapture::OnFlip(VAddr presented_address) {
     last_presented.store(presented_address, std::memory_order_relaxed);
     flips.fetch_add(1, std::memory_order_release);
-    static const char* trigger = std::getenv("BB_CAPTURE_TRIGGER");
-    if (trigger && state.load(std::memory_order_relaxed) == Idle &&
-        std::filesystem::exists(trigger)) {
+    if (Ring() && state.load(std::memory_order_relaxed) == Idle) {
+        state.store(Recording, std::memory_order_release);
+        return;
+    }
+    static const char* trigger = std::getenv("LBP3_CAPTURE_TRIGGER");
+    // lbp3 F114: in ring mode the trigger file marks the ring (written at the 2nd frame boundary).
+    if (Ring() && trigger && std::filesystem::exists(trigger)) {
         std::error_code ec;
         std::filesystem::remove(trigger, ec);
+        F111Mark();
+    }
+    if (state.load(std::memory_order_relaxed) != Idle) {
+        return;
+    }
+    bool arm = requested.exchange(false, std::memory_order_acq_rel);
+    if (!arm && trigger && std::filesystem::exists(trigger)) {
+        std::error_code ec;
+        std::filesystem::remove(trigger, ec);
+        arm = true;
+    }
+    if (arm) {
+        // lbp3 F83: with LBP3_F83=1 a capture also fires the present dump
+        // (LBP3_PRESENT_DUMP_TRIGGER), so one trigger records the frame list, the pass dumps
+        // (vk_rasterizer F83Dump) and the finished picture.
+        if (F83()) {
+            if (const char* file = std::getenv("LBP3_PRESENT_DUMP_TRIGGER"); file && file[0]) {
+                if (FILE* f = std::fopen(file, "w")) {
+                    std::fclose(f);
+                }
+            }
+        }
         state.store(Armed, std::memory_order_release);
         std::printf("Frame capture: armed\n");
     }
+}
+
+void FrameCapture::Request() {
+    SetResult("Capturing the next frame...");
+    requested.store(true, std::memory_order_release);
+}
+
+std::string FrameCapture::LastResult() {
+    std::scoped_lock lk{result_mutex};
+    return result;
 }
 
 void FrameCapture::Poll() {}
@@ -186,7 +268,19 @@ void FrameCapture::BeginPass(const VideoCore::ImageInfo* const* colors, u32 num_
                                         display_buffers.end();
         }
     }
-    // Frame boundaries in the command stream: the pass that writes a display buffer.
+    // Frame boundaries in the command stream: the pass that writes a display buffer as its only
+    // target. lbp3: God of War III also draws scene passes (two targets) into display buffers.
+    display = display && targets.size() == 1;
+    // LBP3_CAPTURE_MIN_PASSES=n: a frame boundary ends a recording only after n passes (frames
+    // that touch a display buffer twice early on, e.g. while an in-world video plays).
+    static const size_t min_passes = [] {
+        const char* env = std::getenv("LBP3_CAPTURE_MIN_PASSES");
+        return env ? size_t(std::strtoul(env, nullptr, 10)) : size_t(0);
+    }();
+    if (display && state.load(std::memory_order_relaxed) == Recording &&
+        entries.size() < min_passes) {
+        display = false;
+    }
     const bool new_pass = !(pass_open && !entries.empty() && !entries.back().compute &&
                             entries.back().colors == targets);
     // lbppc: LBPPC_CAPTURE_SPAN=n records across n display buffer passes (LBP3 draws into the
@@ -203,24 +297,47 @@ void FrameCapture::BeginPass(const VideoCore::ImageInfo* const* colors, u32 num_
         pass_open = true;
         return;
     }
-    if (display && new_pass) {
+    if (display && new_pass && Ring() && state.load(std::memory_order_relaxed) == Recording) {
+        boundaries = 0;
+        // Ring mode: keep the last passes across frames; write them once a capture was marked.
+        static u32 boundaries_since_mark = 0;
+        if (ring_dump.load(std::memory_order_acquire)) {
+            if (++boundaries_since_mark >= 2) {
+                entries.push_back({.compute = true, .note = "F111 ring: written here (2nd frame boundary after the capture target was bound)"});
+                Write(last_presented.load(std::memory_order_relaxed));
+                ring_dump.store(false, std::memory_order_release);
+                boundaries_since_mark = 0;
+                entries.clear();
+            }
+        }
+        if (entries.size() > 1500) {
+            entries.erase(entries.begin(), entries.begin() + (entries.size() - 1500));
+        }
+        entries.push_back({.compute = true, .note = std::format("---- frame boundary (display pass), flip {} ----", flips.load(std::memory_order_relaxed))});
+        frame_draw_lines = 0;
+        pass_open = false;
+    } else if (display && new_pass) {
         boundaries = 0;
         if (state.load(std::memory_order_relaxed) == Recording) {
             Write(last_presented.load(std::memory_order_relaxed));
             entries.clear();
+            frame_draw_lines = 0; // lbp3 F83
             pending_sampled.clear();
+            pending_views.clear();
             pending_buffers.clear();
             state.store(Idle, std::memory_order_release);
             return;
         }
+        // lbp3 F81: keep the pending bindings: they belong to this first pass (the display
+        // pass, e.g. LBP3's final composite), whose textures were otherwise never listed.
         entries.clear();
-        pending_sampled.clear();
-        pending_buffers.clear();
+        frame_draw_lines = 0; // lbp3 F83
         pass_open = false;
         state.store(Recording, std::memory_order_release);
     }
     if (state.load(std::memory_order_relaxed) != Recording) {
         pending_sampled.clear();
+        pending_views.clear();
         pending_buffers.clear();
         return;
     }
@@ -236,11 +353,28 @@ void FrameCapture::BeginPass(const VideoCore::ImageInfo* const* colors, u32 num_
 void FrameCapture::Draw(u64 vs_hash, u64 ps_hash, u32 num_indices, u32 num_instances) {
     if (state.load(std::memory_order_relaxed) != Recording || entries.empty() ||
         entries.back().compute) {
+        // lbp3 F81: drop this draw's bindings so they do not show up in the next pass.
+        pending_sampled.clear();
+        pending_views.clear();
+        pending_buffers.clear();
         return;
     }
     auto& e = entries.back();
     ++e.draws;
     e.indices += u64(num_indices) * std::max(num_instances, 1u);
+    // lbp3 F83: per-draw line, so a capture names the draw (shaders, index count) and the
+    // textures it samples, with the view format/swizzle its T# asked for (sRGB vs UNORM views).
+    if (F83() && frame_draw_lines < 6000) {
+        ++frame_draw_lines;
+        std::string line = std::format("  draw {} vs {:016x} ps {:016x} idx {} inst {}", e.draws,
+                                       vs_hash, ps_hash, num_indices, num_instances);
+        for (size_t i = 0; i < pending_sampled.size(); ++i) {
+            const auto& [t, storage] = pending_sampled[i];
+            line += std::format(" | {}{}{}", storage ? "w " : "", Describe(t),
+                                i < pending_views.size() ? pending_views[i] : std::string{});
+        }
+        e.draw_lines.push_back(std::move(line));
+    }
     AddShader(e, vs_hash);
     AddShader(e, ps_hash);
     AddSampled(e);
@@ -250,6 +384,7 @@ void FrameCapture::Draw(u64 vs_hash, u64 ps_hash, u32 num_indices, u32 num_insta
 void FrameCapture::Dispatch(u64 cs_hash, u32 x, u32 y, u32 z) {
     if (state.load(std::memory_order_relaxed) != Recording) {
         pending_sampled.clear();
+        pending_views.clear();
         pending_buffers.clear();
         return;
     }
@@ -266,7 +401,8 @@ void FrameCapture::Dispatch(u64 cs_hash, u32 x, u32 y, u32 z) {
 }
 
 void FrameCapture::Buffer(u64 stage_hash, u32 slot, VAddr address, const void* data, u64 size) {
-    const u64 bytes = std::min<u64>(size, 1024) & ~u64(3);
+    // lbp3: a null source (ring or flat user data without backing) crashed the capture.
+    const u64 bytes = data ? std::min<u64>(size, 1024) & ~u64(3) : 0;
     std::string out = std::format("  buffer stage {:016x} slot {} at {:#x} size {}:", stage_hash,
                                   slot, address, size);
     const auto* words = static_cast<const float*>(data);
@@ -282,7 +418,36 @@ void FrameCapture::Buffer(u64 stage_hash, u32 slot, VAddr address, const void* d
 void FrameCapture::Sampled(const VideoCore::ImageInfo& info, bool storage) {
     if (pending_sampled.size() < 64) {
         pending_sampled.emplace_back(ToTarget(info), storage);
+        pending_views.resize(pending_sampled.size());
     }
+}
+
+bool FrameCapture::F83() {
+    static const bool on = [] {
+        const char* env = std::getenv("LBP3_F83");
+        return env && env[0] == '1';
+    }();
+    return on;
+}
+
+void FrameCapture::SampledView(u32 view_format, u32 swizzle) {
+    if (pending_sampled.empty() || pending_views.size() != pending_sampled.size()) {
+        return;
+    }
+    // lbp3 F83: identity swizzle and the image's own format are left out.
+    static constexpr char names[] = "i01rgba"; // vk::ComponentSwizzle eIdentity..eA
+    std::string text;
+    if (static_cast<vk::Format>(view_format) != pending_sampled.back().first.format) {
+        text += std::format(" view {}", vk::to_string(static_cast<vk::Format>(view_format)));
+    }
+    if (swizzle != 0) {
+        text += " swz ";
+        for (u32 c = 0; c < 4; ++c) {
+            const u32 v = (swizzle >> (8 * c)) & 0xff;
+            text += v < 7 ? names[v] : '?';
+        }
+    }
+    pending_views.back() = std::move(text);
 }
 
 void FrameCapture::Note(const char* text) {

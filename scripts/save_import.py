@@ -105,6 +105,9 @@ def find_saves(folder):
     folder = Path(folder)
     if not folder.is_dir():
         raise ImportError_(t('That folder doesn\'t exist.'))
+    # The 00000001 folder itself chosen (it holds the bigfart/playfart files): the save is the folder around it.
+    if folder.name == '00000001' and any(re.match(r'^(big|little|play|create)fart', p.name) for p in folder.iterdir()):
+        folder = folder.parent
     save, problem = save_at(folder)
     if save:
         return [save]

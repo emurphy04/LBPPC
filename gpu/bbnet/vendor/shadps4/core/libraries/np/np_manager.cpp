@@ -7,6 +7,8 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "common/elf_info.h"
@@ -18,6 +20,7 @@
 #include "core/libraries/np/np_error.h"
 #include "core/libraries/np/np_handler/np_handler.h"
 #include "core/libraries/np/np_manager.h"
+#include "core/libraries/np/np_request_table.h"
 #include "core/tls.h"
 #include "core/user_manager.h"
 #include "core/user_settings.h"
@@ -26,7 +29,6 @@ namespace Libraries::Np::NpManager {
 
 static bool g_shadnet_enabled = false;
 static s32 g_firmware_version = -1;
-static s32 g_active_requests = 0;
 static std::mutex g_request_mutex;
 
 static std::map<std::string, std::function<void()>> g_np_callbacks;
@@ -36,19 +38,10 @@ static std::mutex g_np_state_callbacks_mutex;
 
 constexpr s32 ORBIS_NP_STATE_CALLBACK_MAX = 8;
 
-// Internal types for storing request-related information
-enum class NpRequestState {
-    None = 0,
-    Ready = 1,
-    Aborted = 2,
-    Complete = 3,
-};
-
-struct NpRequest {
-    NpRequestState state;
-    bool async;
-    s32 result;
-};
+// lbppc: the request table and its lifecycle are in np_request_table.h (#57).
+using NpRequest = NpRequestTable::Request;
+static_assert(NpRequestTable::kLimit == ORBIS_NP_MANAGER_REQUEST_LIMIT);
+static_assert(NpRequestTable::kIdOffset == ORBIS_NP_MANAGER_REQUEST_ID_OFFSET);
 
 static void FillCountryCodeFromProfile(Libraries::UserService::OrbisUserServiceUserId user_id,
                                        OrbisNpCountryCode* out) {
@@ -109,75 +102,38 @@ static void FillDateOfBirthFromProfile(Libraries::UserService::OrbisUserServiceU
     out->day = ok ? static_cast<u16>(d) : 1;
 }
 
-static std::vector<NpRequest> g_requests;
+static NpRequestTable g_requests; // guarded by g_request_mutex
 
 static s32 CreateNpRequest(bool async) {
     std::scoped_lock lk{g_request_mutex};
-
-    if (g_active_requests == ORBIS_NP_MANAGER_REQUEST_LIMIT) {
-        return ORBIS_NP_ERROR_REQUEST_MAX;
-    }
-
-    s32 req_index = 0;
-    while (req_index < static_cast<s32>(g_requests.size())) {
-        // Find first nonexistant request
-        if (g_requests[req_index].state == NpRequestState::None) {
-            // There is no request at this index, set the index to ready then break.
-            g_requests[req_index].state = NpRequestState::Ready;
-            g_requests[req_index].async = async;
-            break;
-        }
-        req_index++;
-    }
-
-    if (req_index == static_cast<s32>(g_requests.size())) {
-        // There are no requests to replace.
-        NpRequest new_request{NpRequestState::Ready, async, 0};
-        g_requests.emplace_back(new_request);
-    }
-
-    // Offset by one, first returned ID is 0x20000001
-    g_active_requests++;
-    return req_index + ORBIS_NP_MANAGER_REQUEST_ID_OFFSET + 1;
+    return g_requests.Create(async);
 }
 
 // Validate a request ID and return the NpRequest*, or nullptr + error code.
 // Writes the error code to *out_err when returning nullptr.
 static NpRequest* GetRequest(s32 req_id, s32* out_err) {
-    if (req_id == 0) {
-        *out_err = ORBIS_NP_ERROR_INVALID_ARGUMENT;
-        return nullptr;
-    }
-    s32 req_index = req_id - ORBIS_NP_MANAGER_REQUEST_ID_OFFSET - 1;
-    if (g_active_requests == 0 || req_index < 0 ||
-        req_index >= static_cast<s32>(g_requests.size()) ||
-        g_requests[req_index].state == NpRequestState::None) {
-        *out_err = ORBIS_NP_ERROR_REQUEST_NOT_FOUND;
-        return nullptr;
-    }
-    auto& req = g_requests[req_index];
-    if (req.state == NpRequestState::Complete) {
-        req.result = ORBIS_NP_ERROR_INVALID_ARGUMENT;
-        *out_err = ORBIS_NP_ERROR_INVALID_ARGUMENT;
-        return nullptr;
-    }
-    if (req.state == NpRequestState::Aborted) {
-        req.result = ORBIS_NP_ERROR_ABORTED;
-        *out_err = ORBIS_NP_ERROR_ABORTED;
-        return nullptr;
-    }
-    return &req;
+    return g_requests.Begin(req_id, out_err);
 }
 
-// Complete a request and return OK (or SIGNED_OUT for async when disabled).
-static s32 CompleteRequest(NpRequest& req, s32 result) {
-    req.state = NpRequestState::Complete;
-    req.result = result;
-    if (result != ORBIS_OK && req.async) {
-        // Async requests always return OK immediately; result is read via PollAsync/WaitAsync.
-        return ORBIS_OK;
+// lbppc (#57): a request answered with an error is logged with the call and the user, so a log
+// says what failed (the first 3 of each call and result, then every 100th).
+static void LogFailedRequest(const char* call, s32 user_id, s32 result) {
+    static std::map<std::pair<std::string, s32>, unsigned long> counts;
+    const unsigned long n = ++counts[{call, result}];
+    if (n <= 3 || n % 100 == 0) {
+        LOG_INFO(Lib_NpManager, "{} for user {} answered {:#x} ({} times; signed in: {})", call,
+                 user_id, static_cast<u32>(result), n,
+                 g_shadnet_enabled &&
+                     Libraries::Np::NpHandler::GetInstance().IsPsnSignedIn(user_id));
     }
-    return result;
+}
+
+// Complete a request: an async call returns OK and its result is read with PollAsync/WaitAsync.
+static s32 CompleteRequest(NpRequest& req, s32 result, const char* call = "?", s32 user_id = -1) {
+    if (result != ORBIS_OK) {
+        LogFailedRequest(call, user_id, result);
+    }
+    return NpRequestTable::Complete(req, result, call, user_id);
 }
 
 s32 PS4_SYSV_ABI sceNpCreateRequest() {
@@ -204,6 +160,9 @@ s32 PS4_SYSV_ABI sceNpCheckNpAvailability(s32 req_id, OrbisNpOnlineId* online_id
     }
     const s32 user_id = Libraries::Np::NpHandler::GetInstance().GetUserIdByOnlineId(*online_id);
     if (user_id == -1) {
+        std::scoped_lock lk{g_request_mutex};
+        LogFailedRequest("sceNpCheckNpAvailability (not a player on this PC)", user_id,
+                         ORBIS_NP_ERROR_USER_NOT_FOUND);
         return ORBIS_NP_ERROR_USER_NOT_FOUND;
     }
     return sceNpCheckNpAvailabilityA(req_id, user_id);
@@ -221,7 +180,7 @@ s32 PS4_SYSV_ABI sceNpCheckNpAvailabilityA(s32 req_id,
     if (!req)
         return err;
     if (!g_shadnet_enabled || !Libraries::Np::NpHandler::GetInstance().IsPsnSignedIn(user_id)) {
-        return CompleteRequest(*req, ORBIS_NP_ERROR_SIGNED_OUT);
+        return CompleteRequest(*req, ORBIS_NP_ERROR_SIGNED_OUT, "sceNpCheckNpAvailability", user_id);
     }
     LOG_DEBUG(Lib_NpManager, "req_id = {:#x}, user_id = {}", req_id, user_id);
     return CompleteRequest(*req, ORBIS_OK);
@@ -238,7 +197,7 @@ s32 PS4_SYSV_ABI sceNpCheckNpReachability(s32 req_id,
     if (!req)
         return err;
     if (!g_shadnet_enabled || !Libraries::Np::NpHandler::GetInstance().IsPsnSignedIn(user_id)) {
-        return CompleteRequest(*req, ORBIS_NP_ERROR_SIGNED_OUT);
+        return CompleteRequest(*req, ORBIS_NP_ERROR_SIGNED_OUT, "sceNpCheckNpReachability", user_id);
     }
     LOG_DEBUG(Lib_NpManager, "req_id = {:#x}, user_id = {}", req_id, user_id);
     return CompleteRequest(*req, ORBIS_OK);
@@ -273,7 +232,7 @@ s32 PS4_SYSV_ABI sceNpCheckPlus(s32 req_id, const OrbisNpCheckPlusParameter* par
         return err;
     if (!g_shadnet_enabled ||
         !Libraries::Np::NpHandler::GetInstance().IsPsnSignedIn(param->user_id)) {
-        return CompleteRequest(*req, ORBIS_NP_ERROR_SIGNED_OUT);
+        return CompleteRequest(*req, ORBIS_NP_ERROR_SIGNED_OUT, "sceNpCheckPlus", param->user_id);
     }
     LOG_DEBUG(Lib_NpManager, "req_id = {:#x}, features = {:#x}", req_id, param->features);
     // Grant PS+  shadNet has no subscription gating.
@@ -306,7 +265,7 @@ s32 PS4_SYSV_ABI sceNpGetAccountLanguageA(s32 req_id,
     if (!req)
         return err;
     if (!g_shadnet_enabled || !Libraries::Np::NpHandler::GetInstance().IsPsnSignedIn(user_id)) {
-        return CompleteRequest(*req, ORBIS_NP_ERROR_SIGNED_OUT);
+        return CompleteRequest(*req, ORBIS_NP_ERROR_SIGNED_OUT, "sceNpGetAccountLanguage", user_id);
     }
     LOG_DEBUG(Lib_NpManager, "req_id = {:#x}, user_id = {}", req_id, user_id);
     FillLanguageCodeFromProfile(user_id, language);
@@ -349,7 +308,8 @@ sceNpGetParentalControlInfoA(s32 req_id, Libraries::UserService::OrbisUserServic
     if (!req)
         return err;
     if (!g_shadnet_enabled || !Libraries::Np::NpHandler::GetInstance().IsPsnSignedIn(user_id)) {
-        return CompleteRequest(*req, ORBIS_NP_ERROR_SIGNED_OUT);
+        return CompleteRequest(*req, ORBIS_NP_ERROR_SIGNED_OUT, "sceNpGetParentalControlInfo",
+                               user_id);
     }
     *age = GetAgeFromProfile(user_id);
     std::memset(info, 0, sizeof(OrbisNpParentalControlInfo));
@@ -362,21 +322,8 @@ s32 PS4_SYSV_ABI sceNpAbortRequest(s32 req_id) {
     LOG_DEBUG(Lib_NpManager, "called req_id = {:#x}", req_id);
 
     std::scoped_lock lk{g_request_mutex};
-
-    s32 req_index = req_id - ORBIS_NP_MANAGER_REQUEST_ID_OFFSET - 1;
-    if (g_active_requests == 0 || req_index < 0 ||
-        req_index >= static_cast<s32>(g_requests.size()) ||
-        g_requests[req_index].state == NpRequestState::None) {
-        return ORBIS_NP_ERROR_REQUEST_NOT_FOUND;
-    }
-
-    if (g_requests[req_index].state == NpRequestState::Complete) {
-        // If the request is already complete, abort is ignored.
-        return ORBIS_OK;
-    }
-
-    g_requests[req_index].state = NpRequestState::Aborted;
-    return ORBIS_OK;
+    // A finished request ignores the abort; one not finished ends with ABORTED.
+    return g_requests.Abort(req_id);
 }
 
 s32 PS4_SYSV_ABI sceNpSetTimeout(s32 req_id, s32 resolve_retry, u32 resolve_timeout,
@@ -399,11 +346,7 @@ s32 PS4_SYSV_ABI sceNpSetTimeout(s32 req_id, s32 resolve_retry, u32 resolve_time
     }
 
     std::scoped_lock lk{g_request_mutex};
-
-    s32 req_index = req_id - ORBIS_NP_MANAGER_REQUEST_ID_OFFSET - 1;
-    if (g_active_requests == 0 || req_index < 0 ||
-        req_index >= static_cast<s32>(g_requests.size()) ||
-        g_requests[req_index].state == NpRequestState::None) {
+    if (g_requests.Find(req_id) == nullptr) {
         return ORBIS_NP_ERROR_REQUEST_NOT_FOUND;
     }
 
@@ -412,73 +355,36 @@ s32 PS4_SYSV_ABI sceNpSetTimeout(s32 req_id, s32 resolve_retry, u32 resolve_time
     return ORBIS_OK;
 }
 
+// lbppc (#57): every request is finished by the call made on it (nothing runs in the background),
+// so Wait and Poll answer alike: finished with its result. A failed one was logged with its cause
+// when it finished (LogFailedRequest); polls are not logged one by one any more (1,333 lines in one
+// 0.1.5 log).
 s32 PS4_SYSV_ABI sceNpWaitAsync(s32 req_id, s32* result) {
     if (result == nullptr) {
         return ORBIS_NP_ERROR_INVALID_ARGUMENT;
     }
-
     std::scoped_lock lk{g_request_mutex};
-
-    s32 req_index = req_id - ORBIS_NP_MANAGER_REQUEST_ID_OFFSET - 1;
-    if (g_active_requests == 0 || req_index < 0 ||
-        req_index >= static_cast<s32>(g_requests.size()) ||
-        g_requests[req_index].state == NpRequestState::None) {
-        return ORBIS_NP_ERROR_REQUEST_NOT_FOUND;
-    }
-
-    if (!g_requests[req_index].async || g_requests[req_index].state == NpRequestState::Ready) {
-        return ORBIS_NP_ERROR_INVALID_ID;
-    }
-
-    // Since we're not actually performing any sort of network request here,
-    // we can just set result based on the request and return.
-    *result = g_requests[req_index].result;
-    LOG_WARNING(Lib_NpManager, "called req_id = {:#x}, returning result = {:#x}", req_id,
-                static_cast<u32>(*result));
-    return ORBIS_OK;
+    const s32 ret = g_requests.Poll(req_id, result);
+    LOG_DEBUG(Lib_NpManager, "req_id = {:#x}: {:#x}, result {:#x}", req_id, static_cast<u32>(ret),
+              ret == NpRequestTable::kPollFinished ? static_cast<u32>(*result) : 0u);
+    return ret;
 }
 
 s32 PS4_SYSV_ABI sceNpPollAsync(s32 req_id, s32* result) {
     if (result == nullptr) {
         return ORBIS_NP_ERROR_INVALID_ARGUMENT;
     }
-
     std::scoped_lock lk{g_request_mutex};
-
-    s32 req_index = req_id - ORBIS_NP_MANAGER_REQUEST_ID_OFFSET - 1;
-    if (g_active_requests == 0 || req_index < 0 ||
-        req_index >= static_cast<s32>(g_requests.size()) ||
-        g_requests[req_index].state == NpRequestState::None) {
-        return ORBIS_NP_ERROR_REQUEST_NOT_FOUND;
-    }
-
-    if (!g_requests[req_index].async || g_requests[req_index].state == NpRequestState::Ready) {
-        return ORBIS_NP_ERROR_INVALID_ID;
-    }
-
-    // Since we're not actually performing any sort of network request here,
-    // we can just set result based on the request and return.
-    *result = g_requests[req_index].result;
-    LOG_WARNING(Lib_NpManager, "called req_id = {:#x}, returning result = {:#x}", req_id,
-                static_cast<u32>(*result));
-    return ORBIS_OK;
+    const s32 ret = g_requests.Poll(req_id, result);
+    LOG_DEBUG(Lib_NpManager, "req_id = {:#x}: {:#x}, result {:#x}", req_id, static_cast<u32>(ret),
+              ret == NpRequestTable::kPollFinished ? static_cast<u32>(*result) : 0u);
+    return ret;
 }
 
 s32 PS4_SYSV_ABI sceNpDeleteRequest(s32 req_id) {
     LOG_DEBUG(Lib_NpManager, "called req_id = {:#x}", req_id);
-
     std::scoped_lock lk{g_request_mutex};
-
-    s32 req_index = req_id - ORBIS_NP_MANAGER_REQUEST_ID_OFFSET - 1;
-    if (g_active_requests == 0 || req_index < 0 ||
-        req_index >= static_cast<s32>(g_requests.size()) ||
-        g_requests[req_index].state == NpRequestState::None) {
-        return ORBIS_NP_ERROR_REQUEST_NOT_FOUND;
-    }
-
-    g_active_requests--;
-    g_requests[req_index].state = NpRequestState::None;
-    return ORBIS_OK;
+    return g_requests.Delete(req_id);
 }
 
 s32 PS4_SYSV_ABI sceNpGetAccountCountry(OrbisNpOnlineId* online_id,
@@ -1013,6 +919,9 @@ s32 PS4_SYSV_ABI sceNpRegisterStateCallback(OrbisNpStateCallback callback, void*
     if (!EmulatorSettings.GetLocalNpUser().empty() ||
         (g_shadnet_enabled && Libraries::Np::NpHandler::GetInstance().IsPsnSignedIn(1))) {
         QueueNpStateEvent(1, OrbisNpState::SignedIn);
+    } else if (EmulatorSettings.IsGameNetDown()) {
+        // lbppc (#91): the sign-in failed before the game listened: it hears SignedOut, as offline.
+        QueueNpStateEvent(1, OrbisNpState::SignedOut);
     }
     return ORBIS_OK;
 }
@@ -1119,10 +1028,7 @@ s32 PS4_SYSV_ABI sceNpSetGamePresenceOnline(s32 req_id, const OrbisNpOnlineId* o
     }
 
     std::scoped_lock lk{g_request_mutex};
-    s32 req_index = req_id - ORBIS_NP_MANAGER_REQUEST_ID_OFFSET - 1;
-    if (g_active_requests == 0 || req_index < 0 ||
-        req_index >= static_cast<s32>(g_requests.size()) ||
-        g_requests[req_index].state == NpRequestState::None) {
+    if (g_requests.Find(req_id) == nullptr) {
         return ORBIS_NP_ERROR_REQUEST_NOT_FOUND;
     }
 

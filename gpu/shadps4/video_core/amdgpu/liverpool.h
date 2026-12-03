@@ -9,7 +9,6 @@
 #include <deque>
 #include <coroutine>
 #include <exception>
-#include <memory>
 #include <mutex>
 #include <semaphore>
 #include <span>
@@ -18,7 +17,6 @@
 #include <queue>
 
 #include "common/assert.h"
-#include "bbport_command_buffers.h"
 #include "common/slot_vector.h"
 #include "common/types.h"
 #include "common/unique_function.h"
@@ -69,10 +67,10 @@ struct Liverpool {
     Regs regs{};
     std::array<CbDbExtent, NUM_COLOR_BUFFERS> last_cb_extent{};
     CbDbExtent last_db_extent{};
-    /// bbport: register blocks written since the last draw handed to the draw recording thread
+    /// lbp3: register blocks written since the last draw handed to the draw recording thread
     /// (Rasterizer::PostDraw sends them along).
     RegDirty pipe_dirty;
-    /// bbport: fence writes handed to the draw recording thread and not yet done there: a
+    /// lbp3: fence writes handed to the draw recording thread and not yet done there: a
     /// WaitRegMem on one of them is met in stream order without waiting for that thread.
     struct PendingFence {
         VAddr address;
@@ -81,10 +79,12 @@ struct Liverpool {
         u64 position;
     };
     std::deque<PendingFence> pending_fences;
+    /// lbp3: a compute RELEASE_MEM ran since the last flush (Process submits it).
+    bool compute_release_unflushed = false;
     void NotePendingFences(const auto& event);
     bool PendingFenceValue(VAddr address, u32& value);
     void NotePendingWrite(const struct PM4CmdWriteData& write_data, u32 num_bytes);
-    /// bbport: running checksum of graphics-register packets (see ApplyGraphicsRegisterPacket).
+    /// lbp3: running checksum of graphics-register packets (see ApplyGraphicsRegisterPacket).
     u64 gfx_reg_checksum{};
     /// Top-level graphics submissions, numbered for the draw preparation workers.
     static constexpr u64 NoSeq = ~0ull;
@@ -103,6 +103,9 @@ public:
 
     void SubmitDone() noexcept {
         std::scoped_lock lk{submit_mutex};
+        mapped_queues[GfxQueueId].ccb_buffer_offset = 0;
+        mapped_queues[GfxQueueId].dcb_buffer_offset = 0;
+        submit_done_ns = SubmitDoneStamp();
         submit_done = true;
         submit_cv.notify_one();
     }
@@ -112,11 +115,11 @@ public:
         submit_cv.wait(lk, [this] { return num_submits == 0; });
     }
 
-    /// bbport: also the draw recording thread and the fences it deferred are done (see
+    /// lbp3: also the draw recording thread and the fences it deferred are done (see
     /// work_retired). sceGnmSubmitDone does not block the guest when this is true.
     bool IsGpuIdle() const {
         static const bool use_retired = [] {
-            const char* env = std::getenv("BB_WORK_RETIRED");
+            const char* env = std::getenv("LBP3_WORK_RETIRED");
             return !(env && env[0] == '0');
         }();
         return num_submits == 0 && (work_retired || !use_retired);
@@ -152,8 +155,22 @@ public:
         }
     }
 
+    void ReserveCopyBufferSpace() {
+        GpuQueue& gfx_queue = mapped_queues[GfxQueueId];
+        std::scoped_lock lk(gfx_queue.m_access);
+        constexpr size_t GfxReservedSize = 2_MB >> 2;
+        gfx_queue.ccb_buffer.reserve(GfxReservedSize);
+        gfx_queue.dcb_buffer.reserve(GfxReservedSize);
+    }
+
     inline ComputeProgram& GetCsRegs() {
         return mapped_queues[curr_qid].cs_state;
+    }
+
+    /// True while PM4 processing is on the graphics ring, where dispatches are ordered against
+    /// draws.
+    inline bool IsProcessingGfxQueue() const {
+        return curr_qid == GfxQueueId;
     }
 
     struct AscQueueInfo {
@@ -165,7 +182,7 @@ public:
         std::array<u32, Pm4BufferSize> tmp_packet;
         u32 tmp_dwords;
     };
-    Common::SlotVector<AscQueueInfo> asc_queues{};
+    Common::SlotVector<AscQueueInfo> asc_queues{64};
 
     std::thread::id GetGpuCommandProcessorThread() {
         return gpu_id;
@@ -210,8 +227,9 @@ private:
         Handle handle;
     };
 
-    Task ProcessGraphics(std::span<const u32> dcb, std::span<const u32> ccb, u64 seq = NoSeq,
-                         std::shared_ptr<const BbCommandBufferCopy> command_copy = {});
+    using CmdBuffer = std::pair<std::span<const u32>, std::span<const u32>>;
+    CmdBuffer CopyCmdBuffers(std::span<const u32> dcb, std::span<const u32> ccb);
+    Task ProcessGraphics(std::span<const u32> dcb, std::span<const u32> ccb, u64 seq = NoSeq);
     Task ProcessCeUpdate(std::span<const u32> ccb);
     template <bool is_indirect = false>
     Task ProcessCompute(std::span<const u32> acb, u32 vqid);
@@ -221,6 +239,10 @@ private:
 
     struct GpuQueue {
         std::mutex m_access{};
+        std::atomic<u32> dcb_buffer_offset;
+        std::atomic<u32> ccb_buffer_offset;
+        std::vector<u32> dcb_buffer;
+        std::vector<u32> ccb_buffer;
         std::queue<Task::Handle> submits{};
         ComputeProgram cs_state{};
     };
@@ -254,10 +276,13 @@ private:
     const bool guest_markers_enabled;
     std::jthread process_thread{};
     std::atomic<u32> num_submits{};
-    /// bbport: false from a submission until its draws and deferred fences are done (stage A
+    /// lbp3: false from a submission until its draws and deferred fences are done (stage A
     /// decrements num_submits once it has decoded a submission, before that). Under
     /// submit_mutex with num_submits.
     std::atomic<bool> work_retired{true};
+    /// lbp3 F43: steady ns of the guest's SubmitDone being handled (0 = none pending).
+    std::atomic<u64> submit_done_ns{0};
+    static u64 SubmitDoneStamp() noexcept;
     std::atomic<u32> num_commands{};
     std::atomic<bool> submit_done{};
     std::mutex submit_mutex;

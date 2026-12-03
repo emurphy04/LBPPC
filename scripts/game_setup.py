@@ -178,6 +178,20 @@ def system_files_problem(found):
     return text
 
 
+# Google Drive splits a large folder download into zips named <folder>-<UTC time>Z-<n>-<part>, e.g.
+# "LBP3-20261123T223529Z-1-001": extracted one by one, each part holds only some of the files (#84).
+DRIVE_PART = re.compile(r'.+-\d{8}T\d{6}Z-\d+-\d{3}$')
+
+
+def split_download_part(path, levels=4):
+    """The name of the folder at or above `path` that is one part of a split Google Drive download, or None."""
+    path = Path(path)
+    for folder in [path, *path.parents][:levels + 1]:
+        if DRIVE_PART.fullmatch(folder.name):
+            return folder.name
+    return None
+
+
 class Folder:
     """One of the player's folders, read: where its files are, which game and version it is."""
 
@@ -208,6 +222,11 @@ class Folder:
             if found:
                 return system_files_problem(found)
         if not self.root or (what == 'game' and not (self.root / 'eboot.bin').is_file()):
+            part = split_download_part(self.chosen)
+            if part:
+                return t('No eboot.bin in this folder. "{name}" is one part of a download that Google Drive split '
+                         'into several zip files: extract all the parts into the same folder, then choose the folder '
+                         'with eboot.bin inside.', name=part)
             found = system_files_only(self.chosen)
             if found:
                 return system_files_problem(found)

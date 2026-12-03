@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// lbp3 lbp3 F61 OVERLAYAA. The game draws UI gooey, highlights and dimming overlays (vs 828ca39e)
+// after the post composite (= after the temporal upscaler), depth-tested against the scene depth.
+// That depth carries the AA camera jitter, so an overlay's occlusion edge samples the occluder at
+// a different sub-pixel position every frame (shimmer); an unjittered depth (F51 STABLEDEPTH)
+// makes the edge stable but binary per pixel (aliased).
+// Here the overlay layer D = scene after the overlays - scene before them (copied at the first draw
+// after the upscale that is tested against the scene depth) is kept for the last 8 frames (one jitter cycle). Where the overlay layer flickers (jumps by at least half its
+// range between two frames; moving or fading overlays change in small steps) and the camera was
+// static for the whole cycle, the frame shows the scene + the cycle's mean of D:
+// the occlusion test averaged over the cycle's 8 sub-pixel depth samples = an 8x supersampled
+// (anti-aliased) and, with the full cycle in the box, constant edge. The mean is clamped to the
+// current 3x3 range of D (animated overlays do not ghost). Everything else is left untouched.
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0, rgba8) uniform image2D scene;           // after the overlays, in/out
+layout(binding = 1, rgba8) uniform readonly image2D base;   // before the overlays
+layout(binding = 2, rgb10_a2) uniform image2DArray ring;    // D * 0.5 + 0.5 of the last 8 frames
+layout(binding = 3) uniform texture2D depth_tex;            // scene depth (jittered)
+layout(binding = 4, r8) uniform image2D age;                // bit per present (last 8): D differed
+                                                            // from the same phase one cycle earlier
+
+layout(push_constant) uniform Constants {
+    uvec2 size;
+    uint slot;     // ring layer for this frame
+    uint valid;    // static presents in a row (0: the camera moved, the pattern restarts)
+    uint mode;     // 1 on; debug: 2 averaged red / not repeating green / not jumpy blue, 3 |D|, 4 D range
+    float edge;    // relative depth range in 3x3 that counts as a depth edge (< 0: no depth test)
+    float vary;    // min change of D over the cycle (0..1) that counts as flicker
+    uint pass;     // 0: compare with one cycle ago, 2: store this frame's D, 1: resolve
+    float repeat;  // max change of D against the same jitter phase one cycle earlier
+    uint misses;   // presents of the last 8 allowed to differ from one cycle earlier
+};
+
+const uint N = 8u;
+
+vec3 Ring(ivec2 p, uint layer) {
+    return imageLoad(ring, ivec3(p, int(layer))).rgb * 2.0 - 1.0;
+}
+
+void main() {
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(size.x) || p.y >= int(size.y)) {
+        return;
+    }
+    const vec4 a = imageLoad(scene, p);
+    const vec3 b = imageLoad(base, p).rgb;
+    if (pass == 0u) {
+        // Jitter flicker repeats every cycle (same phase, same coverage); moving or animated UI
+        // does not. The layer about to be replaced holds D of the same phase one cycle ago: this
+        // present differs when its D lies outside that layer's 3x3 range (an edge that crept by
+        // under a pixel in a cycle stays inside it, UI that moves faster or changes does not).
+        const vec3 d_now = a.rgb - b;
+        vec3 omin = vec3(1e9), omax = vec3(-1e9);
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                const vec3 v = Ring(clamp(p + ivec2(x, y), ivec2(0), ivec2(size) - 1), slot);
+                omin = min(omin, v);
+                omax = max(omax, v);
+            }
+        }
+        const vec3 e = max(omin - d_now, d_now - omax);
+        uint bits = uint(imageLoad(age, p).r * 255.0 + 0.5);
+        bits = valid == 0u ? 0xffu
+                           : ((bits << 1u) | (max(e.r, max(e.g, e.b)) > repeat ? 1u : 0u)) & 0xffu;
+        imageStore(age, p, vec4(float(bits) / 255.0));
+        return;
+    }
+    if (pass == 2u) {
+        imageStore(ring, ivec3(p, int(slot)), vec4((a.rgb - b) * 0.5 + 0.5, 0.0));
+        return;
+    }
+    // Averaged only where the phases of the last cycle repeated the cycle before (a static
+    // jitter pattern; a slowly creeping edge flips a phase now and then): UI that moves or
+    // changes differs on most presents and is shown as drawn, for 2 cycles after it stops too;
+    // a present that differs right now is never averaged (no ghost of the old content).
+    // The 3x3 neighbourhood must be settled as well (no averaging next to a moving edge).
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            const ivec2 q = clamp(p + ivec2(x, y), ivec2(0), ivec2(size) - 1);
+            const uint bits = uint(imageLoad(age, q).r * 255.0 + 0.5);
+            if (mode < 3u && ((bits & 1u) != 0u || bitCount(bits) > misses)) {
+                if (mode == 2u) {
+                    imageStore(scene, p, vec4(mix(a.rgb, vec3(0.0, 1.0, 0.0), 0.5), a.a));
+                }
+                return;
+            }
+        }
+    }
+    const vec3 d = Ring(p, slot);
+    if (mode >= 3u) {
+        // Debug: 3 = |D| x4, 4 = range of D over the cycle x8 (no mask).
+        vec3 v = abs(d) * 4.0;
+        if (mode == 4u) {
+            vec3 mn = vec3(1e9), mx = vec3(-1e9);
+            for (uint i = 0u; i < N; ++i) {
+                const vec3 r = Ring(p, i);
+                mn = min(mn, r);
+                mx = max(mx, r);
+            }
+            v = (mx - mn) * 8.0;
+        }
+        imageStore(scene, p, vec4(clamp(v, 0.0, 1.0), a.a));
+        return;
+    }
+    // Over a scene depth edge?
+    const ivec2 last = ivec2(size) - 1;
+    float lo = 0.0, hi = 0.0;
+    for (int y = -1; y <= 1 && edge >= 0.0; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            const float v = texelFetch(depth_tex, clamp(p + ivec2(x, y), ivec2(0), last), 0).r;
+            lo = (x == -1 && y == -1) ? v : min(lo, v);
+            hi = (x == -1 && y == -1) ? v : max(hi, v);
+        }
+    }
+    // Optional (edge >= 0): only over a scene depth edge (relative 3x3 range).
+    const bool depth_edge = edge < 0.0 || (hi - lo) > edge * max(abs(hi), abs(lo)) + 1e-7;
+    if (!depth_edge) {
+        return;
+    }
+    // The cycle's mean and range of D.
+    vec3 sum = vec3(0.0), rmin = vec3(1e9), rmax = vec3(-1e9);
+    for (uint i = 0u; i < N; ++i) {
+        const vec3 v = Ring(p, i);
+        sum += v;
+        rmin = min(rmin, v);
+        rmax = max(rmax, v);
+    }
+    const vec3 range = rmax - rmin;
+    // Jitter flicker jumps between the covered and the uncovered value; an overlay that moves or
+    // fades changes in small steps (left as drawn). Largest luma step between consecutive frames
+    // (the ring in order, oldest to newest) against the luma range of the cycle.
+    const vec3 w = vec3(0.299, 0.587, 0.114);
+    float lmin = 1e9, lmax = -1e9, jump = 0.0;
+    float prev = dot(Ring(p, (slot + 1u) % N), w);
+    lmin = lmax = prev;
+    for (uint i = 2u; i <= N; ++i) {
+        const float cur = dot(Ring(p, (slot + i) % N), w);
+        jump = max(jump, abs(cur - prev));
+        lmin = min(lmin, cur);
+        lmax = max(lmax, cur);
+        prev = cur;
+    }
+    const bool jumpy = jump >= 0.5 * (lmax - lmin);
+    if (max(range.r, max(range.g, range.b)) < vary || !jumpy) {
+        if (mode == 2u) {
+            imageStore(scene, p, vec4(mix(a.rgb, vec3(0.0, 0.0, 1.0), 0.5), a.a));
+        }
+        return;
+    }
+    // Current neighbourhood of D (the overlay as drawn now).
+    vec3 nmin = d, nmax = d;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            const ivec2 q = clamp(p + ivec2(x, y), ivec2(0), last);
+            const vec3 v = Ring(q, slot);
+            nmin = min(nmin, v);
+            nmax = max(nmax, v);
+        }
+    }
+    const vec3 mean = clamp(sum / float(N), nmin, nmax);
+    vec3 outc = clamp(b + mean, 0.0, 1.0);
+    if (mode == 2u) {
+        outc = vec3(1.0, 0.0, 0.0);
+    }
+    imageStore(scene, p, vec4(outc, a.a));
+}

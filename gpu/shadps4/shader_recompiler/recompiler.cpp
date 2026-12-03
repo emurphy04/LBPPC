@@ -4,6 +4,7 @@
 #include "common/logging/classes.h"
 #include "shader_recompiler/frontend/control_flow_graph.h"
 #include "shader_recompiler/frontend/decode.h"
+#include "shader_recompiler/frontend/render_scale.h"
 #include "shader_recompiler/frontend/structured_control_flow.h"
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/ir/passes/ir_passes.h"
@@ -77,6 +78,35 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
     while (!slice.atEnd()) {
         program.ins_list.emplace_back(decoder.decodeInstruction(slice));
     }
+    // lbppc diagnostics (#43): LBPPC_OP_CENSUS=<file of program hashes> prints, for each listed program as it is
+    // translated, how many instructions of each opcode it holds (opcode numbers and counts only).
+    if (static const char* census = std::getenv("LBPPC_OP_CENSUS"); census) {
+        static std::vector<u64> wanted = [] {
+            std::vector<u64> list;
+            if (FILE* f = std::fopen(std::getenv("LBPPC_OP_CENSUS"), "r")) {
+                char token[64];
+                while (std::fscanf(f, "%63s", token) == 1) {
+                    list.push_back(std::strtoull(token, nullptr, 16));
+                }
+                std::fclose(f);
+            }
+            return list;
+        }();
+        if (std::find(wanted.begin(), wanted.end(), info.pgm_hash) != wanted.end()) {
+            std::map<u32, u32> counts;
+            for (const auto& inst : program.ins_list) {
+                ++counts[u32(inst.opcode)];
+            }
+            std::string line = fmt::format("Op census: {:016x} stage {} n {}:", info.pgm_hash,
+                                           u32(info.sw_stage), program.ins_list.size());
+            for (const auto& [op, n] : counts) {
+                line += fmt::format(" {}={}", op, n);
+            }
+            std::puts(line.c_str());
+        }
+    }
+    // lbp3: programs that hard-code the 1080p pixel size follow the render size.
+    RenderScale::PatchLiterals(info.pgm_hash, program.ins_list);
 
     // Clear any previous pooled data.
     pools.ReleaseContents();
@@ -96,6 +126,7 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
     }
     Shader::Optimization::SsaRewritePass(program);
     Shader::Optimization::ConstantPropagationPass(program.post_order_blocks);
+    Shader::Optimization::ReadLaneEliminationPass(program);
     if (info.sw_stage == SwStage::TessellationControl) {
         Shader::Optimization::TessellationPreprocess(program, runtime_info);
         Shader::Optimization::HullShaderTransform(program, runtime_info);
@@ -104,7 +135,6 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
         Shader::Optimization::DomainShaderTransform(program, runtime_info);
     }
     Shader::Optimization::RingAccessElimination(program, runtime_info);
-    Shader::Optimization::ReadLaneEliminationPass(program);
     Shader::IR::DumpProgram(program, info, "pre-res-discover.");
     auto resources = Shader::Optimization::ResourceDiscoverPass(program, profile);
     Shader::Optimization::FlattenExtendedUserdataPass(program);
@@ -116,7 +146,6 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
     Shader::Optimization::LowerUserClipPlanes(program, runtime_info);
     Shader::Optimization::PhiSimplificationPass(program);
     Shader::Optimization::InverseBallotEliminationPass(program);
-    Shader::Optimization::LowerHardwareIntrinsics(program);
     Shader::IR::DumpProgram(program, info, "pre-lower-phi.");
 
     // Prepare for structurization by clearing flow graph and lowering phis
@@ -138,6 +167,7 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
     Shader::Optimization::SharedMemoryBarrierPass(program, runtime_info, profile);
     Shader::Optimization::DeadCodeEliminationPass(program);
     Shader::Optimization::LowerWave64BallotPass(program, runtime_info, profile);
+    Shader::Optimization::LowerHardwareIntrinsics(program);
     Shader::Optimization::ConstantPropagationPass(program.post_order_blocks);
     Shader::Optimization::DeadCodeEliminationPass(program);
     if (info.sw_stage == SwStage::Fragment && profile.needs_integer_interpolation_fix) {

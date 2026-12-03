@@ -53,7 +53,7 @@ public:
                  vk::PipelineStageFlags2 dst_stage, vk::AccessFlags2 dst_access,
                  std::optional<VideoCore::SubresourceRange> subres_range = {});
 
-    /// BB_GPU_PROFILE: a profiler segment for a transfer of `image` while it lives; the
+    /// LBP3_GPU_PROFILE: a profiler segment for a transfer of `image` while it lives; the
     /// segment it interrupted continues afterwards.
     class TransferMark {
     public:
@@ -68,10 +68,21 @@ public:
     };
     void UploadImage(VideoCore::Image* dst, const VideoCore::Buffer* src,
                      std::span<const vk::BufferImageCopy> upload_copies);
-    void DownloadImage(VideoCore::Image* src, const VideoCore::Buffer* dst,
+    /// Returns false (with a warning) when the copies do not fit in `dst`; nothing is recorded.
+    bool DownloadImage(VideoCore::Image* src, const VideoCore::Buffer* dst,
                        std::span<const vk::BufferImageCopy> download_copies);
+    /// lbp3: the format the image was created with (GetSupportedFormat fallbacks applied).
+    [[nodiscard]] vk::Format HostFormat(const VideoCore::Image& image) const;
+    /// lbp3: buffer bytes `copies` of `image` write (end of the furthest copy).
+    [[nodiscard]] u64 DownloadSize(const VideoCore::Image& image,
+                                   std::span<const vk::BufferImageCopy> copies) const;
 
     void CopyImage(VideoCore::Image* src, VideoCore::Image* dst);
+    /// lbp3: mip 0 of an image sharing guest memory with `dst` (texture_cache aliasing).
+    void CopyAliasImage(VideoCore::Image* src, VideoCore::Image* dst, const vk::Extent3D& extent);
+    /// lbp3 B1-RENDER ATLAS: src (whole, mip 0 layer 0) into dst at row dst_y.
+    void CopyImageRows(VideoCore::Image* src, VideoCore::Image* dst, u32 dst_y,
+                       const vk::Extent3D& extent);
     void CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst,
                              const VideoCore::Buffer* buffer, u64 offset);
     void CopyMip(VideoCore::Image* src, VideoCore::Image* dst, u32 mip, u32 slice);
@@ -86,11 +97,21 @@ public:
     void CopyDepthStencil(VideoCore::Image* src, VideoCore::Image* dst,
                           const VideoCore::SubresourceRange& sub_range);
 
+    void CopyStencilToColor(VideoCore::Image* src, VideoCore::Image* dst, u32 pack);
+
     void ResolveImage(VideoCore::Image* src, VideoCore::Image* dst,
                       const VideoCore::SubresourceRange& src_range,
                       const VideoCore::SubresourceRange& dst_range);
     void ClearImage(VideoCore::Image* dst, const VideoCore::SubresourceRange& range,
                     const vk::ClearValue& clear_value);
+
+    /// lbp3: lbp3 F81: dst = (mask & value) | (~mask & dst) on every texel of mip 0 / layer 0
+    /// of a 32-bit colour image, through an R32 uint storage view (the guest's masked fill).
+    void MaskFillImage(VideoCore::Image* dst, u32 mask, u32 value);
+
+    /// lbp3: F96 BLOOMTICK: store = copy image (mip 0, layer 0) to a private copy, else copy the
+    /// private copy back, so the bloom source's feedback sees the same image for one 60 Hz tick.
+    void BloomHold(VideoCore::Image* image, bool store);
 
     void SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool copy_backing = true);
 
@@ -102,7 +123,7 @@ public:
 
     void FlushBarriers();
 
-    /// bbport: runs before this thread changes image state (layouts, pending image
+    /// lbp3: runs before this thread changes image state (layouts, pending image
     /// barriers): the rasterizer joins its texture binding helper there (BindHelper).
     void SetImageAccessHook(void (*hook)(void*), void* context) {
         image_access_hook = hook;
@@ -124,7 +145,7 @@ private:
     BarrierTracker barrier_tracker;
     VideoCore::Image::Barriers image_barriers;
     vk::MemoryBarrier2 memory_barrier{};
-    // bbport: ranges inserted into barrier_tracker since its last Clear(); re-inserting a
+    // lbp3: ranges inserted into barrier_tracker since its last Clear(); re-inserting a
     // contained range is a no-op, and draws re-bind the same ranges constantly.
     struct AccessMemo {
         u64 resource;
@@ -135,6 +156,13 @@ private:
     };
     std::array<AccessMemo, 512> access_memo{};
     u32 access_epoch = 1;
+    // lbp3: lbp3 F81 masked fill pipeline (created on first use).
+    vk::UniqueDescriptorSetLayout mask_fill_set_layout;
+    VideoCore::UniqueImage bloom_hold_image; // lbp3: F96 BLOOMTICK
+    std::vector<VideoCore::UniqueImage> bloom_hold_retired; // lbp3: F96 only on a size change
+    vk::ImageLayout bloom_hold_layout{vk::ImageLayout::eUndefined};
+    vk::UniquePipelineLayout mask_fill_layout;
+    vk::UniquePipeline mask_fill_pipeline;
 };
 
 } // namespace Vulkan

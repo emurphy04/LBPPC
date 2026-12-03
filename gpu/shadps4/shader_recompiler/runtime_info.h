@@ -78,7 +78,7 @@ struct SwVertexRuntimeInfo {
     bool operator==(const SwVertexRuntimeInfo& other) const noexcept = default;
 };
 
-/// bbport: object motion vectors for temporal upscaling. G-buffer vertex shaders store their
+/// lbp3: object motion vectors for temporal upscaling. G-buffer vertex shaders store their
 /// clip-space positions per referenced vertex and read the previous frame's; the
 /// fragment shader writes the screen-space difference to an extra color attachment.
 struct MotionVectors {
@@ -111,7 +111,7 @@ struct HwVertexRuntimeInfo {
     bool emulate_depth_negative_one_to_one{};
     bool clip_disable{};
     u32 user_clip_plane_mask{};
-    /// bbport: object motion vectors (G-buffer draws), see MotionVectors below.
+    /// lbp3: object motion vectors (G-buffer draws), see MotionVectors below.
     bool motion_vectors{};
 
     bool operator==(const HwVertexRuntimeInfo& other) const noexcept = default;
@@ -167,11 +167,14 @@ struct HwGeometryRuntimeInfo {
     AmdGpu::GsScenario mode;
     std::span<const u32> vs_copy;
     u64 vs_copy_hash;
+    /// lbp3: object motion vectors from the emitted vertices (LBP3 EsGs scene draws).
+    bool motion_vectors{};
 
     bool operator==(const HwGeometryRuntimeInfo& other) const {
-        return num_outputs == other.num_outputs && outputs == other.outputs && num_invocations &&
-               other.num_invocations && output_vertices == other.output_vertices &&
-               in_primitive == other.in_primitive &&
+        return num_outputs == other.num_outputs && outputs == other.outputs &&
+               motion_vectors == other.motion_vectors &&
+               num_invocations == other.num_invocations &&
+               output_vertices == other.output_vertices && in_primitive == other.in_primitive &&
                std::ranges::equal(out_primitive, other.out_primitive) &&
                vs_copy_hash == other.vs_copy_hash;
     }
@@ -193,7 +196,7 @@ struct PsColorBuffer {
     // GCN applies blend factors to min/max ops while Vulkan ignores them. For the self-scaled
     // pattern min/max(src*src, dst*dst) the shader squares its color output instead, keeping
     // the attachment in the squared domain end to end.
-    u32 blend_self_scale : 1;
+    u32 blend_self_scale : 1; ///< lbp3: unused, kept so cached shader keys stay valid
     AmdGpu::CompMapping swizzle;
 
     bool operator==(const PsColorBuffer& other) const = default;
@@ -201,10 +204,11 @@ struct PsColorBuffer {
 
 struct HwFragmentRuntimeInfo {
     struct PsInput {
-        u8 param_index;
-        bool is_default;
-        bool is_flat;
-        u8 default_value;
+        u16 param_index : 5;
+        u16 is_default : 1;
+        u16 is_flat : 1;
+        u16 default_value : 2;
+        u16 : 7;
 
         bool IsDefault() const {
             return is_default && !is_flat;
@@ -221,14 +225,21 @@ struct HwFragmentRuntimeInfo {
     u32 num_inputs;
     std::array<PsInput, 32> inputs;
     std::array<PsColorBuffer, MaxColorBuffers> color_buffers;
-    AmdGpu::ShaderExportFormat z_export_format;
-    u8 num_samples{1};
-    u8 mrtz_mask{};
-    bool front_face_all_bits{false};
-    bool dual_source_blending{false};
-    bool clip_distance_emulation{false};
-    /// bbport: writes the object motion vector to MotionVectors::Output.
-    bool motion_vectors{false};
+    AmdGpu::ShaderExportFormat z_export_format : 4;
+    u32 num_samples : 8;
+    u32 mrtz_mask : 4;
+    u32 front_face_all_bits : 1;
+    u32 dual_source_blending : 1;
+    u32 clip_distance_emulation : 1;
+    u32 depth_before_shader : 1;
+    /// lbp3: writes the object motion vector to MotionVectors::Output.
+    u32 motion_vectors : 1;
+    /// lbp3 F78 (LBP3_EARLYZ, lbp3_early_z.h): the draw state allows EarlyFragmentTests
+    /// for a shader without side effects / also for one that kills. 0 when the toggle is off,
+    /// so existing cached runtime infos (zero padding) still match.
+    u32 early_z : 1;
+    u32 early_z_kill : 1;
+    u32 : 9;
 
     bool operator==(const HwFragmentRuntimeInfo& other) const noexcept {
         return std::ranges::equal(color_buffers, other.color_buffers) &&
@@ -239,6 +250,8 @@ struct HwFragmentRuntimeInfo {
                dual_source_blending == other.dual_source_blending &&
                clip_distance_emulation == other.clip_distance_emulation &&
                motion_vectors == other.motion_vectors &&
+               depth_before_shader == other.depth_before_shader &&
+               early_z == other.early_z && early_z_kill == other.early_z_kill &&
                std::ranges::equal(inputs.begin(), inputs.begin() + num_inputs, other.inputs.begin(),
                                   other.inputs.begin() + num_inputs);
     }
@@ -263,13 +276,15 @@ struct RuntimeInfo {
     SwStage sw_stage;
     HwStage hw_stage;
     struct Properties {
-        AmdGpu::FpDenormMode fp_denorm_mode32;
-        AmdGpu::FpDenormMode fp_denorm_mode16_64;
-        AmdGpu::FpRoundMode fp_round_mode32;
-        AmdGpu::FpRoundMode fp_round_mode16_64;
-        u32 num_user_data;
-        u32 num_input_vgprs;
-        u32 num_allocated_vgprs;
+        AmdGpu::FpDenormMode fp_denorm_mode32 : 2;
+        AmdGpu::FpDenormMode fp_denorm_mode16_64 : 2;
+        AmdGpu::FpRoundMode fp_round_mode32 : 2;
+        AmdGpu::FpRoundMode fp_round_mode16_64 : 2;
+        u32 num_allocated_vgprs : 8;
+        u32 num_user_data : 5;
+        u32 num_input_vgprs : 2;
+        u32 dx10_clamp : 1;
+        u32 reserved : 8;
         bool operator==(const Properties&) const noexcept = default;
     } props;
     union SwInfo {

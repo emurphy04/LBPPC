@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm> // lbp3 F78
+#include <atomic>
 #include <cstdio>
+#include <mutex>
 #include <span>
 #include <type_traits>
 #include <utility>
@@ -389,7 +392,8 @@ void SetupCapabilities(const Info& info, const Profile& profile, const RuntimeIn
     }
 }
 
-void DefineEntryPoint(const Info& info, EmitContext& ctx, Id main) {
+void DefineEntryPoint(const Info& info, const RuntimeInfo& runtime_info, EmitContext& ctx,
+                      Id main) {
     const std::span interfaces(ctx.interfaces.data(), ctx.interfaces.size());
     spv::ExecutionModel execution_model{};
     switch (info.sw_stage) {
@@ -419,7 +423,7 @@ void DefineEntryPoint(const Info& info, EmitContext& ctx, Id main) {
                                        : spv::ExecutionMode::VertexOrderCw);
         break;
     }
-    case SwStage::Fragment:
+    case SwStage::Fragment: {
         execution_model = spv::ExecutionModel::Fragment;
         if (ctx.profile.lower_left_origin_mode) {
             ctx.AddExecutionMode(main, spv::ExecutionMode::OriginLowerLeft);
@@ -429,10 +433,39 @@ void DefineEntryPoint(const Info& info, EmitContext& ctx, Id main) {
         if (info.has_discard) {
             ctx.AddCapability(spv::Capability::DemoteToHelperInvocation);
         }
-        if (info.stores.GetAny(IR::Attribute::Depth)) {
+        const bool stores_depth = info.stores.Get(IR::Attribute::Depth);
+        if (stores_depth) {
             ctx.AddExecutionMode(main, spv::ExecutionMode::DepthReplacing);
         }
+        if (runtime_info.hw.fs.depth_before_shader) {
+            ctx.AddExecutionMode(main, spv::ExecutionMode::EarlyFragmentTests);
+            ASSERT_MSG(!stores_depth, "DEPTH_BEFORE_SHADER enabled with depth exporting shader");
+        } else if (runtime_info.hw.fs.early_z) {
+            // lbp3 F78 (LBP3_EARLYZ, video_core/renderer_vulkan/lbp3_early_z.h): early tests
+            // only where they cannot change the result: no depth/stencil/mask export, no stores
+            // or atomics that hidden pixels would have to run, and a kill only when the draw
+            // writes neither depth nor stencil (early_z_kill; mode 2 = diagnostic override).
+            const bool side_effects =
+                info.has_storage_images || info.uses_buffer_atomic_float_min_max ||
+                info.uses_image_atomic_float_min_max || info.uses_buffer_int64_atomics ||
+                std::ranges::any_of(info.buffers, [](const auto& b) { return b.is_written; }) ||
+                std::ranges::any_of(info.images,
+                                    [](const auto& i) { return i.is_written || i.is_atomic; });
+            const bool exports = stores_depth || info.stores.Get(IR::Attribute::StencilRef) ||
+                                 info.stores.Get(IR::Attribute::SampleMask);
+            if (!side_effects && !exports &&
+                (!info.has_discard || runtime_info.hw.fs.early_z_kill)) {
+                ctx.AddExecutionMode(main, spv::ExecutionMode::EarlyFragmentTests);
+                static std::atomic<u32> logged{0};
+                if (logged.fetch_add(1, std::memory_order_relaxed) < 200) {
+                    std::printf("EARLYZ: ps %016llx early tests%s\n",
+                                static_cast<unsigned long long>(info.pgm_hash),
+                                info.has_discard ? " (kills)" : "");
+                }
+            }
+        }
         break;
+    }
     case SwStage::Geometry:
         execution_model = spv::ExecutionModel::Geometry;
         ctx.AddExecutionMode(main, GetInputPrimitiveType(ctx.runtime_info.hw.gs.in_primitive));
@@ -447,6 +480,8 @@ void DefineEntryPoint(const Info& info, EmitContext& ctx, Id main) {
         }
         ctx.AddExecutionMode(main, spv::ExecutionMode::OutputVertices, ctx.gs_output_vertices);
         ctx.AddExecutionMode(main, spv::ExecutionMode::Invocations, ctx.gs_invocations);
+        // (merge G1: their sgdc3 c90754b clamp to the copy shader's vertices is not applied on top:
+        // the split above already keeps every geometry shader within the limit.)
         break;
     default:
         UNREACHABLE_MSG("Stage {}", u32(info.hw_stage));
@@ -666,11 +701,10 @@ std::vector<u32> EmitSPIRV(const Profile& profile, const RuntimeInfo& runtime_in
                            const IR::Program& program, Bindings& binding) {
     EmitContext ctx{profile, runtime_info, program.info, binding};
     const Id main{DefineMain(ctx, program)};
-    DefineEntryPoint(program.info, ctx, main);
+    DefineEntryPoint(program.info, runtime_info, ctx, main);
     SetupCapabilities(program.info, profile, runtime_info, ctx);
     SetupFloatMode(ctx, profile, runtime_info, main);
     PatchPhiNodes(program, ctx);
-    binding.user_data += program.info.ud_mask.NumRegs();
     return ctx.Assemble();
 }
 

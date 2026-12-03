@@ -259,6 +259,22 @@ private:
     std::optional<Endpoint> relay_server_;
     std::set<u32> relayed_peers_; // IPv4, network order
 
+    // lbppc: packets to and from each peer, for co-op logs (#34, #7, #57: one PC's world held
+    // while the other plays). Reported every 10 s while they change (ReportTraffic), so two
+    // players' logs show whether one side's packets stopped arriving, went through the relay, or
+    // were dropped before the game read them.
+    struct PeerTraffic {
+        u64 sent = 0, sent_bytes = 0, sent_relayed = 0, send_errors = 0;
+        u64 received = 0, received_bytes = 0, received_relayed = 0;
+        u64 to_game = 0, dropped_full = 0, dropped_other_peer = 0, dropped_no_port = 0;
+        size_t largest_sent = 0, largest_received = 0;
+        bool relay_noted = false;
+    };
+    std::map<u32, PeerTraffic> traffic_; // by peer IPv4, network order
+    Clock::time_point next_traffic_report_{};
+    PeerTraffic* TrafficFor(const Endpoint& peer);
+    void ReportTraffic(Clock::time_point now);
+
     std::thread thread_;
     std::atomic<bool> stop_{false};
     Host::WakeHandle kick_;

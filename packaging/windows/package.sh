@@ -59,9 +59,16 @@ if [[ -f out/lbppc_dlss.dll && -f out/nvngx_dlss.dll ]]; then
 else
     echo 'No DLSS in this package (packaging/windows/import_dlss.py)' >&2
 fi
-# The shader list (tools/shader_list.py): recorded pipelines and where their shaders are, no game code.
-if [[ -f out/lbp3-shaders.bin ]]; then
+# The shader list (tools/shader_list.py): recorded pipelines and where their shaders are, no game code. Only one
+# recorded with this game's shader build (the 16 characters after the header; the game refuses another build's).
+list_build=$( [[ -f out/lbp3-shaders.bin && $(head -c 8 out/lbp3-shaders.bin) == LBPSLST3 ]] &&
+              head -c 36 out/lbp3-shaders.bin | tail -c 16 || true)
+if [[ -n $list_build ]] && grep -qaF "$list_build" out/LBPPC-Game.exe; then
     cp out/lbp3-shaders.bin "$dest/bin/"
+    echo "Shader list: shader build $list_build"
+elif [[ -f out/lbp3-shaders.bin ]]; then
+    echo "WARNING: no shader list in this package: out/lbp3-shaders.bin (shader build ${list_build:-unknown}) is" \
+         'not for this game build; record it again (tools/shader_list.py, "Rebuild")' >&2
 else
     echo 'No shader list in this package (tools/shader_list.py)' >&2
 fi
@@ -71,18 +78,47 @@ cp -r scripts "$dest/"
 cp -r patches "$dest/"
 cp tools/shadnet_account.py tools/refresh_account.py "$dest/tools/"
 cp run.py input.ini LICENSE LICENSE-GPL-2.0 README.md "$dest/"
+# Test builds (0.1.6-beta1): the test switches, every line off (run.py reads beta.env beside lbppc.ini).
+[[ $version == *-* ]] && cp packaging/beta.env "$dest/"
 mkdir -p "$dest/assets" && cp launcher/assets/logo-128.rgba "$dest/assets/"  # the game window's icon (run.py)
 cp docs/online.md docs/troubleshooting.md "$dest/docs/"
 cp gpu/third_party/wepoll/LICENSE "$dest/licenses/wepoll-LICENSE.txt"
 cp gpu/third_party/httplib/LICENSE "$dest/licenses/cpp-httplib-LICENSE.txt"
 cp packaging/windows/licenses/*.txt "$dest/licenses/" 2>/dev/null || true
 cp launcher/fonts/Fredoka-OFL.txt "$dest/licenses/"
+# The in-game menu's fonts from LittleBigPlanet 3 PC (built into the game: Inter, Fredoka, Patrick Hand, Tabler Icons).
+cp gpu/third_party/fonts/LICENSE-*.txt "$dest/licenses/"
 cp gpu/bbnet/SHADNET-PORT.md "$dest/licenses/online-code-NOTICE.md"
 for package in protobuf abseil-cpp openssl miniupnpc zlib SDL3 ffmpeg; do
     license=/clang64/share/licenses/$package/LICENSE
     if [[ -f $license ]]; then cp "$license" "$dest/licenses/$package-LICENSE.txt"; fi
 done
 find "$dest" -name __pycache__ -prune -exec rm -r {} +
+# No path of the build PC in what ships (packaging/scan_local_paths.py, from LittleBigPlanet 3 PC): the repository
+# and the user profile in any spelling, as ASCII/UTF-8 and UTF-16, in our binaries (LBPPC.exe with its frozen modules
+# unpacked) and our text files; MSYS2's install paths too in the binaries (run.py names C:\msys64 on purpose, for
+# development builds). The CLANG64 and Python DLLs are third-party builds, not checked. __FILE__ is repo-relative
+# (-fmacro-prefix-map, gpu/CMakeLists.txt).
+home=${USERPROFILE:-$(cygpath -w "/c/Users/$(id -un)")}
+mine=()
+for needle in "$(cygpath -m "$PWD")" "$(cygpath -w "$PWD")" "$(cygpath -m "$home")" "$(cygpath -w "$home")" \
+              "$(cygpath -u "$home")"; do
+    mine+=(--needle "$needle")
+done
+binaries=("$(cygpath -w "$dest/LBPPC.exe")" "$(cygpath -w "$dest/bin/LBPPC-Game.exe")")
+[[ -f $dest/bin/lbppc_dlss.dll ]] && binaries+=("$(cygpath -w "$dest/bin/lbppc_dlss.dll")")
+texts=()
+while IFS= read -r -d '' f; do texts+=("$(cygpath -w "$f")"); done < <(
+    find "$dest/run.py" "$dest/scripts" "$dest/tools" "$dest/patches" "$dest/docs" "$dest"/*.md "$dest"/*.ini \
+         "$dest"/*.env -type f -print0 2>/dev/null)
+scan() { out/pyenv/Scripts/python.exe "$(cygpath -w "$PWD/packaging/scan_local_paths.py")" "$@"; }
+if ! { scan "${mine[@]}" --needle msys64 --needle /clang64/ --allow 'D:/W/B/src/' "${binaries[@]}" &&
+       scan "${mine[@]}" "${texts[@]}"; } > out/path-scan.txt; then
+    echo "The package holds paths of the build PC (out/path-scan.txt):" >&2
+    head -40 out/path-scan.txt >&2
+    exit 1
+fi
+grep '^Local paths:' out/path-scan.txt
 mkdir -p dist
 zip=dist/LBPPC-$version-windows
 rm -f "$zip.zip"

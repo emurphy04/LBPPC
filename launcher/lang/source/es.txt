@@ -437,3 +437,44 @@
 435|Sesión cerrada.
 436|Sesión iniciada con lbppc.com como {name}.
 437|Cerrar sesión
+438|8 caracteres o más. Los demás dispositivos conectados a esta cuenta tendrán que volver a iniciar sesión.
+439|Escribe primero tu contraseña actual en la casilla Contraseña, o restablécela por correo.
+440|Cambiar contraseña
+441|¿La olvidaste? Restablecer por correo
+442|Una contraseña nueva para {name}. Es la que usarás en todas partes: aquí, en el juego y en lbppc.com.
+443|Contraseña nueva
+444|Repite la contraseña nueva
+445|Cuenta en línea
+446|Cambiando la contraseña...
+447|Mostrar
+448|Borrar caché de shaders
+449|Las dos contraseñas nuevas no coinciden.
+450|Escribe primero tu nombre en línea.
+451|Contraseña cambiada. Usa la nueva en el lanzador, en el juego y en lbppc.com.
+452|¿Borrar la caché de shaders?\n\nEl juego la vuelve a crear la próxima vez que se inicie: espera algunos tirones durante los primeros minutos. Tus partidas guardadas no se tocan.
+453|Caché de shaders borrada. Se vuelve a crear la próxima vez que pulses Jugar.
+454|No se pudo cambiar la contraseña: {error}
+455|No se pudo cambiar la contraseña.
+456|Ocultar
+457|Cierra el juego antes de borrar la caché de shaders.
+458|La caché de shaders ya está vacía.
+459|No se pudo borrar la caché de shaders: {error}
+460|Faltan o son distintos {count} archivos de voz ({languages}): solo hacen falta para jugar en ese idioma (donde falta una, se usa la voz en inglés).
+461|{file} es distinto del de la 1.28 (dañado o modificado)
+462|Archivos del juego: {problems}. Por ejemplo, {example}. {what}
+463|{count} idiomas
+464|{file} no está
+465|{file} se llama {found} en tu copia (Linux distingue mayúsculas y minúsculas: cámbiale el nombre)
+466|{file} ocupa {found} bytes, el de la 1.28 ocupa {expected}
+467|{file} no se pudo leer (un error del disco, de la unidad de red o del antivirus)
+468|Vuelve a extraerlo de la misma fuente, o revisa la unidad.
+469|Y {count} archivos más: por ejemplo, {file}.
+470|eboot.bin sigue cifrado, como en un paquete recién sacado de la PlayStation Store: así no puede ejecutarse en un PC. LBPPC necesita tu juego y su actualización 1.28 volcados desde tu propia PS4, donde se descifran.
+471|eboot.bin no es el de LittleBigPlanet 3 1.28 (es otra versión). Elige la carpeta de la actualización 1.28 y comprueba que su eboot.bin venía con ella.
+472|eboot.bin es el de la 1.28, pero cambiado en algunos puntos (por un parche, un mod o una herramienta que volvió a montar el paquete). Las correcciones de LBPPC están hechas para el archivo sin cambios, y los modificados se han cerrado al arrancar: usa el eboot.bin de una actualización 1.28 sin modificar.
+473|eboot.bin no se puede leer como programa de PS4: está dañado o incompleto. Vuelve a extraer la actualización 1.28.
+474|{count} no se pudieron leer
+475|{count} con otras mayúsculas
+476|Cámbiales el nombre como los llama el juego, o extrae con una herramienta que conserve los nombres.
+477|Vuelve a extraer el juego y la actualización 1.28.
+478|No hay eboot.bin en esta carpeta. «{name}» es una parte de una descarga que Google Drive dividió en varios archivos zip: extrae todas las partes en la misma carpeta y luego elige la carpeta que tiene eboot.bin dentro.

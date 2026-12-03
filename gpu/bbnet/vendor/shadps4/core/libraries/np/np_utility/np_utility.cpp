@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -16,6 +17,7 @@
 #include "core/libraries/np/np_handler/np_handler.h"
 #include "core/libraries/np/np_utility/np_utility.h"
 #include "core/libraries/np/np_utility/np_utility_ctx.h"
+#include "core/libraries/np/np_utility/np_lookup_cache.h"
 
 namespace Libraries::Np::NpUtility {
 
@@ -24,6 +26,7 @@ std::map<OrbisNpLookupTitleCtxId, LookupTitleCtx> g_lookup_title_ctxs;
 std::map<OrbisNpLookupRequestId, std::shared_ptr<LookupRequestCtx>> g_lookup_requests;
 OrbisNpLookupTitleCtxId g_lookup_next_ctx_id = 1;
 OrbisNpLookupRequestId g_lookup_next_req_id = 1;
+LookupCache g_lookup_cache; // lbppc (#57)
 
 std::mutex g_word_filter_mutex;
 std::map<OrbisNpWordFilterTitleCtxId, WordFilterTitleCtx> g_word_filter_title_ctxs;
@@ -207,14 +210,43 @@ s32 PS4_SYSV_ABI sceNpLookupNpId(OrbisNpLookupRequestId reqId, const OrbisNpOnli
 
     // Global online ID to account ID resolution
     const std::string targetOnlineId(OnlineIdView(*onlineId));
-    Libraries::Np::NpHandler::GetInstance().ResolveOnlineId(
-        searching_user_id, targetOnlineId,
-        [req, npId](s32 result, u64 /*accountId*/, const std::string& canonicalOnlineId) {
-            if (result == ORBIS_OK && npId != nullptr) {
-                SetNpId(*npId, canonicalOnlineId);
-            }
-            req->SetResult(result);
-        });
+
+    // lbppc (#57): names that cannot be online IDs are answered at once, and answers are kept
+    // (np_lookup_cache.h).
+    const auto now = LookupCache::Clock::now();
+    if (!IsPossibleOnlineId(targetOnlineId)) {
+        static std::atomic<unsigned long long> refused{0};
+        const unsigned long long n = ++refused;
+        if (n <= 3 || n % 500 == 0) {
+            LOG_INFO(Lib_NpUtility, "'{}' is not an online ID: no such user, not asked ({} so far)",
+                     targetOnlineId, n);
+        }
+        req->SetResult(ORBIS_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_USER_NPID);
+    } else if (const auto known = g_lookup_cache.Find(targetOnlineId, now)) {
+        if (known->result == ORBIS_OK) {
+            SetNpId(*npId, known->canonical);
+        }
+        const unsigned long long hits = g_lookup_cache.Hits();
+        if (hits <= 3 || hits % 500 == 0) {
+            LOG_INFO(Lib_NpUtility, "'{}' answered from the last lookup ({:#x}; {} answered so)",
+                     targetOnlineId, static_cast<u32>(known->result), hits);
+        }
+        req->SetResult(known->result);
+    } else {
+        Libraries::Np::NpHandler::GetInstance().ResolveOnlineId(
+            searching_user_id, targetOnlineId,
+            [req, npId, targetOnlineId](s32 result, u64 /*accountId*/,
+                                        const std::string& canonicalOnlineId) {
+                if (result == ORBIS_OK || result == ORBIS_NP_COMMUNITY_SERVER_ERROR_NO_SUCH_USER_NPID) {
+                    g_lookup_cache.Store(targetOnlineId, result == ORBIS_OK, canonicalOnlineId,
+                                         result, LookupCache::Clock::now());
+                }
+                if (result == ORBIS_OK && npId != nullptr) {
+                    SetNpId(*npId, canonicalOnlineId);
+                }
+                req->SetResult(result);
+            });
+    }
 
     if (!req->isAsync) {
         return req->Wait();

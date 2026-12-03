@@ -112,6 +112,12 @@ public:
         return key;
     }
 
+    /// lbp3 (merge G1): their MIN/MAX blend rewrite's second draw (vk_blend_rewrite.h) is built by
+    /// their graphics pipeline, which waits for A4 with their pipeline cache: none here.
+    vk::Pipeline SquarePassHandle() const noexcept {
+        return {};
+    }
+
     /// Gets the attributes and bindings for vertex inputs.
     template <typename Attribute, typename Binding>
     void GetVertexInputs(VertexInputs<Attribute>& attributes, VertexInputs<Binding>& bindings,
@@ -136,6 +142,14 @@ private:
     };
     std::unique_ptr<DeferredBuild> deferred_build;
     std::atomic<bool> built{true};
+
+public:
+    /// lbppc (#68): how it was made (bit 0: preloaded/listed, bit 1: built in the background),
+    /// whether the driver call ran and what it returned (VkResult), for the log when its draws
+    /// are skipped. Written before `built` is set.
+    u8 origin = 0;
+    bool build_ran = false;
+    int build_result = 0;
 };
 
 struct ClipDistanceShaderKey {

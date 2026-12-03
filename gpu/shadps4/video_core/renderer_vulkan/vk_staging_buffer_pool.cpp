@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include "bbport_toggles.h"
+#include "lbp3_toggles.h"
 #include <algorithm>
 #include <bit>
 #include <cstdlib>
@@ -21,10 +21,10 @@ using VideoCore::MemoryType;
 
 namespace {
 
-// bbport: staging memory is populated (allocated and cleared) by the kernel on first CPU access,
+// lbp3: staging memory is populated (allocated and cleared) by the kernel on first CPU access,
 // ~2 ms per 16 MiB block. Streaming bursts a few seconds apart re-created the blocks trimmed
 // in between and copies into them ran at 0.3 GB/s (stutter). Blocks now live 30 s idle, the
-// upload ring keeps BB_STAGING_KEEP_MB (512) and is populated at startup.
+// upload ring keeps LBP3_STAGING_KEEP_MB (512) and is populated at startup.
 constexpr u64 RING_IDLE_FRAMES = 3000;
 constexpr u64 VRAM_RING_IDLE_FRAMES = 600; ///< bbport: a few seconds
 constexpr u64 LARGE_IDLE_FRAMES = 3000;
@@ -41,7 +41,7 @@ u64 RoundAllocationSize(u64 size) {
 
 StagingBufferPool::StagingBufferPool(const Instance& instance_, Scheduler& scheduler_)
     : instance{instance_}, scheduler{scheduler_} {
-    const char* env = std::getenv("BB_STAGING_KEEP_MB");
+    const char* env = std::getenv("LBP3_STAGING_KEEP_MB");
     keep_blocks = (env ? std::strtoull(env, nullptr, 10) : 512) * 1_MB / BLOCK_SIZE;
     // bbport: the VRAM ring (scratch for detiling and copies) keeps far less: blocks kept for a
     // burst of uploads at an area load stayed in VRAM for good (~300 MiB on the test route).
@@ -62,17 +62,17 @@ StagingBufferPool::StagingBufferPool(const Instance& instance_, Scheduler& sched
 
 StagingBufferPool::~StagingBufferPool() = default;
 
-StagingBufferRef StagingBufferPool::Request(u64 size, MemoryType type, u64 alignment,
-                                            bool deferred) {
+StagingBufferRef StagingBufferPool::Request(u64 size, MemoryType type, u64 alignment, bool deferred,
+                                            bool unsynchronized) {
     Ring& ring = rings[u32(type)];
     if (deferred || size > BLOCK_SIZE) {
-        return RequestLarge(size, type, deferred);
+        return RequestLarge(size, type, deferred, unsynchronized);
     }
-    return RequestFromRing(ring, size, alignment, type);
+    return RequestFromRing(ring, size, alignment, type, unsynchronized);
 }
 
 StagingBufferRef StagingBufferPool::RequestFromRing(Ring& ring, u64 size, u64 alignment,
-                                                    MemoryType type) {
+                                                    MemoryType type, bool unsynchronized) {
     Block* best{};
     u64 best_offset{};
     // bbport: the VRAM ring fills its first blocks first, so the ones a burst of uploads added
@@ -90,13 +90,18 @@ StagingBufferRef StagingBufferPool::RequestFromRing(Ring& ring, u64 size, u64 al
     }
 
     if (!best) {
-        best = &ring.blocks.emplace_back(Block{
-            .buffer =
-                std::make_unique<VideoCore::StreamBuffer>(instance, scheduler, type, BLOCK_SIZE),
-            .last_used_frame = frame,
-        });
-        ring.current = ring.blocks.size() - 1;
-        best_offset = *best->buffer->Reserve(size, alignment, false);
+        if (!ring.blocks.empty() && unsynchronized) {
+            best = &ring.blocks[(ring.current + 1) % ring.blocks.size()];
+            best_offset = 0;
+        } else {
+            best = &ring.blocks.emplace_back(Block{
+                .buffer = std::make_unique<VideoCore::StreamBuffer>(instance, scheduler, type,
+                                                                    BLOCK_SIZE),
+                .last_used_frame = frame,
+            });
+            ring.current = ring.blocks.size() - 1;
+            best_offset = *best->buffer->Reserve(size, alignment, false);
+        }
     }
 
     auto& buffer = *best->buffer;
@@ -114,7 +119,8 @@ StagingBufferRef StagingBufferPool::RequestFromRing(Ring& ring, u64 size, u64 al
     return ref;
 }
 
-StagingBufferRef StagingBufferPool::RequestLarge(u64 size, MemoryType type, bool deferred) {
+StagingBufferRef StagingBufferPool::RequestLarge(u64 size, MemoryType type, bool deferred,
+                                                 bool unsynchronized) {
     auto& cache = large_caches[u32(type)];
     const u64 max_size = std::max(size + size / 4, RoundAllocationSize(size));
 
@@ -122,7 +128,7 @@ StagingBufferRef StagingBufferPool::RequestLarge(u64 size, MemoryType type, bool
     for (LargeBuffer& entry : cache) {
         const u64 entry_size = entry.buffer->SizeBytes();
         if (entry.held || entry_size < size || entry_size > max_size ||
-            !scheduler.IsFree(entry.tick)) {
+            (!scheduler.IsFree(entry.tick) && !unsynchronized)) {
             continue;
         }
         if (!best || entry_size < best->buffer->SizeBytes()) {

@@ -1,8 +1,12 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
+#include <mutex>
+#include <vector>
 #include <cstdio>
 #include <thread>
 
@@ -16,11 +20,51 @@
 #include "core/libraries/videoout/video_out.h"
 #include "core/libraries/videoout/videoout_error.h"
 #include "core/platform.h"
+#include "video_core/buffer_cache/lbppc_drawpos.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 
 extern std::unique_ptr<Vulkan::Presenter> presenter;
 
 namespace Libraries::VideoOut {
+
+// lbppc diagnostics (#43): LBPPC_VBLANK_LOG=1: every 5 s, how often the game asked for the vblank and flip
+// status and waited for a vblank, with the first callers' return addresses (does game time follow vblanks?).
+namespace {
+enum VblankApi { GetVblank, GetFlip, WaitVblank, ApiCount };
+void NoteVblankApi(VblankApi api, const void* caller) {
+    static const bool enabled = std::getenv("LBPPC_VBLANK_LOG") != nullptr;
+    if (!enabled) {
+        return;
+    }
+    static std::mutex mutex;
+    static u64 counts[ApiCount] = {};
+    static std::vector<const void*> callers[ApiCount];
+    static auto window = std::chrono::steady_clock::now();
+    std::scoped_lock lock{mutex};
+    ++counts[api];
+    if (callers[api].size() < 4 && std::ranges::find(callers[api], caller) == callers[api].end()) {
+        callers[api].push_back(caller);
+        std::printf("Vblank log: api %d new caller %p\n", int(api), caller);
+    }
+    if (std::chrono::steady_clock::now() - window >= std::chrono::seconds(5)) {
+        window = std::chrono::steady_clock::now();
+        std::printf("Vblank log: 5 s: GetVblankStatus %llu, GetFlipStatus %llu, WaitVblank %llu\n",
+                    (unsigned long long)counts[0], (unsigned long long)counts[1], (unsigned long long)counts[2]);
+        counts[0] = counts[1] = counts[2] = 0;
+    }
+}
+} // namespace
+
+// lbp3 (merge S2, from LittleBigPlanet 3 PC): their 60 fps file marks the guest's next flip: its present kind
+// ('E' extra, 'R' real, 'S' single; lbp3gpu_mark_next_flip), discarded (lbp3gpu_discard_next_flip: completed for the
+// game, never presented) and its F94 timed target (lbp3gpu_flip_target_ms). Handed to VideoOutDriver::SubmitFlip by
+// thread-local (driver.cpp).
+std::atomic<int> g_lbp3_next_flip_kind{0};
+std::atomic<bool> g_lbp3_discard_next_flip{false};
+extern std::atomic<double> g_lbp3_next_flip_target;
+extern thread_local int t_lbp3_flip_kind;
+extern thread_local double t_lbp3_flip_target;
+extern thread_local int t_lbp3_flip_rate; // merge M-R7
 
 static std::unique_ptr<VideoOutDriver> driver;
 
@@ -187,6 +231,9 @@ s32 PS4_SYSV_ABI sceVideoOutSubmitFlip(s32 handle, s32 bufferIndex, s32 flipMode
     LOG_DEBUG(Lib_VideoOut, "bufferIndex = {}, flipMode = {}, flipArg = {}", bufferIndex, flipMode,
               flipArg);
 
+    t_lbp3_flip_kind = g_lbp3_next_flip_kind.exchange(0);
+    t_lbp3_flip_target = g_lbp3_next_flip_target.exchange(0.0); // lbp3: F94
+    t_lbp3_flip_rate = port->flip_rate;                          // merge M-R7: latched at the guest's call
     if (!driver->SubmitFlip(port, bufferIndex, flipArg)) {
         LOG_ERROR(Lib_VideoOut, "Flip queue is full");
         return ORBIS_VIDEO_OUT_ERROR_FLIP_QUEUE_FULL;
@@ -268,6 +315,7 @@ s32 PS4_SYSV_ABI sceVideoOutGetFlipStatus(s32 handle, FlipStatus* status) {
         std::unique_lock lock{port->port_mutex};
         *status = port->flip_status;
     }
+    NoteVblankApi(GetFlip, __builtin_return_address(0));
 
     LOG_TRACE(Lib_VideoOut,
               "count = {}, processTime = {}, tsc = {}, submitTsc = {}, flipArg = {}, gcQueueNum = "
@@ -292,6 +340,7 @@ s32 PS4_SYSV_ABI sceVideoOutGetVblankStatus(int handle, SceVideoOutVblankStatus*
 
     std::unique_lock lock{port->vo_mutex};
     *status = port->vblank_status;
+    NoteVblankApi(GetVblank, __builtin_return_address(0));
     return ORBIS_OK;
 }
 
@@ -358,10 +407,19 @@ s32 sceVideoOutSubmitEopFlip(s32 handle, u32 buf_id, u32 mode, s64 flip_arg, voi
     if (!port) {
         return ORBIS_VIDEO_OUT_ERROR_INVALID_HANDLE;
     }
+    // lbp3 (merge S2): their 60 fps file's marks for this flip (discarded, kind, timed target), taken now.
+    const bool discard = g_lbp3_discard_next_flip.exchange(false);
+    const int lbp3_kind = g_lbp3_next_flip_kind.exchange(0);
+    const double lbp3_target = g_lbp3_next_flip_target.exchange(0.0);
+    // lbppc (merge M-R7): the flip rate as the guest had it when it asked for this flip (driver.cpp LatchedRate).
+    const int lbp3_rate = port->flip_rate;
 
     Platform::IrqC::Instance()->RegisterOnce(
         Platform::InterruptId::GfxFlip, [=](Platform::InterruptId irq) {
             ASSERT_MSG(irq == Platform::InterruptId::GfxFlip, "An unexpected IRQ occured");
+            if (LbppcDrawPos::Enabled()) {
+                LbppcDrawPos::FlipStage(1);
+            }
             // bbport: the label write and this IRQ can arrive out of order (the write may still
             // be on its way from the draw recording thread). This stopped the game ("Out of order
             // flip IRQ"). Wait briefly for the label, then flip anyway: at worst a frame is shown
@@ -380,7 +438,13 @@ s32 sceVideoOutSubmitEopFlip(s32 handle, u32 buf_id, u32 mode, s64 flip_arg, voi
                     }
                 }
             }
-            const auto result = driver->SubmitFlip(port, buf_id, flip_arg, true);
+            if (LbppcDrawPos::Enabled()) {
+                LbppcDrawPos::FlipStage(2);
+            }
+            t_lbp3_flip_kind = lbp3_kind;
+            t_lbp3_flip_target = lbp3_target;
+            t_lbp3_flip_rate = lbp3_rate;
+            const auto result = driver->SubmitFlip(port, buf_id, flip_arg, true, discard);
             ASSERT_MSG(result, "EOP flip submission failed");
         });
 
@@ -405,6 +469,7 @@ s32 PS4_SYSV_ABI sceVideoOutWaitVblank(s32 handle) {
         return ORBIS_VIDEO_OUT_ERROR_INVALID_HANDLE;
     }
 
+    NoteVblankApi(WaitVblank, __builtin_return_address(0));
     std::unique_lock lock{port->vo_mutex};
     const auto prev_counter = port->vblank_status.count;
     port->vblank_cv.wait(lock, [&]() { return prev_counter != port->vblank_status.count; });

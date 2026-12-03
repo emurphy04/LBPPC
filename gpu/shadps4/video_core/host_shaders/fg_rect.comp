@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// lbp3: letterbox detection for frame generation (vk_frame_generation.cpp). The bounding box
+// of the pixels that are not black, in the final display buffer (with the UI) and in the
+// hudless snapshot (FSR 3's colour input). LittleBigPlanet 3 draws its own black bars (two
+// UI quads, 14 rows at 1080p) over the top and bottom of the scene after the display pass;
+// the CPU reads the boxes back a frame or more later and keeps the bars out of the generated
+// frame (and out of FSR 3's working area when the hudless frame has them too).
+// result[0..3]: min x/y final, min x/y hudless; result[4..7]: max x/y final, max x/y hudless.
+#version 450
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(binding = 0, rgba8) uniform readonly image2D final_frame;
+layout(binding = 1, rgba8) uniform readonly image2D hudless;
+layout(binding = 2, std430) buffer Result {
+    uint result[8];
+};
+
+layout(push_constant) uniform Constants {
+    float black; // a channel at or below this counts as black
+};
+
+shared uint box[8];
+
+bool Content(vec4 color) {
+    return max(color.r, max(color.g, color.b)) > black;
+}
+
+void main() {
+    const uint index = gl_LocalInvocationIndex;
+    if (index < 8u) {
+        box[index] = index < 4u ? 0xFFFFFFFFu : 0u;
+    }
+    barrier();
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 size = imageSize(final_frame);
+    if (all(lessThan(pixel, size))) {
+        const uvec2 p = uvec2(pixel);
+        if (Content(imageLoad(final_frame, pixel))) {
+            atomicMin(box[0], p.x);
+            atomicMin(box[1], p.y);
+            atomicMax(box[4], p.x);
+            atomicMax(box[5], p.y);
+        }
+        if (Content(imageLoad(hudless, pixel))) {
+            atomicMin(box[2], p.x);
+            atomicMin(box[3], p.y);
+            atomicMax(box[6], p.x);
+            atomicMax(box[7], p.y);
+        }
+    }
+    barrier();
+    if (index < 4u) {
+        if (box[index] != 0xFFFFFFFFu) {
+            atomicMin(result[index], box[index]);
+        }
+    } else if (index < 8u) {
+        if (box[index - 4u] != 0xFFFFFFFFu) {
+            atomicMax(result[index], box[index]);
+        }
+    }
+}

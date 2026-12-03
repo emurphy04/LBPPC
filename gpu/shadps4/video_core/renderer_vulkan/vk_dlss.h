@@ -34,6 +34,11 @@ public:
     /// The device could not be made with DLSS's extensions: DLSS stays off this run.
     void Disable(const std::string& reason);
     void Shutdown();
+    /// lbppc: NGX is shut down while `device` still exists, when NGX was initialized on it
+    /// (Instance's destructor). Left to the process-exit handler, NGX ran its shutdown on a
+    /// destroyed device: an access violation at exit wherever the DLSS DLLs sit beside the
+    /// executable (camera-motion-test, object-motion-cache-test in a build dir with them).
+    void ShutdownFor(vk::Device device);
 
     [[nodiscard]] bool Available() const;
     /// Why DLSS cannot run on this system (empty when it can, or before device creation).
@@ -50,6 +55,7 @@ public:
         u32 input_width, input_height, output_width, output_height;
         int quality;
         bool hdr;
+        u32 preset = 0; ///< lbp3 F113: DLSS model (NVSDK_NGX_DLSS_Hint_Render_Preset), 0 = driver default
         bool operator==(const FeatureDesc&) const = default;
     };
     struct Frame {

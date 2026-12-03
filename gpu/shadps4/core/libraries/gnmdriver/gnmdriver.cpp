@@ -1,6 +1,14 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <algorithm>
+#include <vector>
 #include "gnm_error.h"
 #include "gnmdriver.h"
 
@@ -20,14 +28,19 @@
 #include "core/libraries/videoout/video_out.h"
 #include "core/memory.h"
 #include "core/platform.h"
+#include "lbp3_toggles.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/pm4_cmds.h"
-#include "video_core/renderer_vulkan/vk_low_latency.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
+#include "video_core/renderer_vulkan/vk_low_latency.h"
 
 extern Frontend::WindowSDL* g_window;
 std::unique_ptr<Vulkan::Presenter> presenter;
 std::unique_ptr<AmdGpu::Liverpool> liverpool;
+// lbp3 60 fps test mode D (lbp3gpu_last_flip): the guest's last submit-and-flip.
+std::atomic<int> g_lbp3_last_flip_handle{-1}, g_lbp3_last_flip_index{-1};
+std::atomic<long long> g_lbp3_last_flip_arg{0};
+std::atomic<unsigned long long> g_lbp3_guest_flips{0}; // lbppc (merge M-R7): sceGnmSubmitAndFlip* calls
 
 namespace Libraries::GnmDriver {
 
@@ -88,7 +101,18 @@ static void ResetSubmissionLock(Platform::InterruptId irq) {
 static void WaitGpuIdle() {
     HLE_TRACE;
     std::unique_lock lock{m_wait_idle};
+    if (submission_lock == 0) {
+        return;
+    }
+    // lbp3 F43 (Step 0): how long the guest blocks for the previous SubmitDone to retire.
+    const u64 start = Lbp3Stats::enabled ? Lbp3Stats::SteadyNs() : 0;
     cv_lock.wait(lock, [] { return submission_lock == 0; });
+    if (start) {
+        const u64 waited = Lbp3Stats::SteadyNs() - start;
+        Lbp3Stats::guest_idle_waits.fetch_add(1, std::memory_order_relaxed);
+        Lbp3Stats::guest_idle_wait_ns.fetch_add(waited, std::memory_order_relaxed);
+        Lbp3Stats::AtomicMax(Lbp3Stats::guest_idle_wait_max_ns, waited);
+    }
 }
 
 // Write a special ending NOP packet with N DWs data block
@@ -145,19 +169,27 @@ s32 PS4_SYSV_ABI sceGnmAddEqEvent(OrbisKernelEqueue eq, u64 id, void* udata) {
 
     Platform::IrqC::Instance()->Register(
         static_cast<Platform::InterruptId>(id),
-        [=](Platform::InterruptId irq) {
+        // lbp3 (sgdc3 403d8d4): weak, the handler lives until sceGnmDeleteEqEvent and a deleted
+        // queue must drop the interrupt rather than stay alive.
+        [=, weak_equeue = std::weak_ptr{equeue}](Platform::InterruptId irq) {
             ASSERT_MSG(irq == static_cast<Platform::InterruptId>(id), "An unexpected IRQ occured");
 
             // We need to convert IRQ# to event id
             if (!IsValidEventType(irq))
                 return;
 
+            const auto live_equeue = weak_equeue.lock();
+            if (!live_equeue) {
+                return;
+            }
+
             // Event data is expected to be an event type as per sceGnmGetEqEventType.
-            equeue->TriggerEvent(static_cast<GnmEventType>(id),
-                                 OrbisKernelEvent::Filter::GraphicsCore,
-                                 reinterpret_cast<void*>(id));
+            live_equeue->TriggerEvent(static_cast<GnmEventType>(id),
+                                      OrbisKernelEvent::Filter::GraphicsCore,
+                                      reinterpret_cast<void*>(id));
         },
-        equeue);
+        // Identity key for the IRQ table, not an owning reference.
+        equeue.get());
     return ORBIS_OK;
 }
 
@@ -282,7 +314,7 @@ s32 PS4_SYSV_ABI sceGnmDeleteEqEvent(OrbisKernelEqueue eq, u64 id) {
 
     equeue->RemoveEvent(id, OrbisKernelEvent::Filter::GraphicsCore);
 
-    Platform::IrqC::Instance()->Unregister(static_cast<Platform::InterruptId>(id), equeue);
+    Platform::IrqC::Instance()->Unregister(static_cast<Platform::InterruptId>(id), equeue.get());
     return ORBIS_OK;
 }
 
@@ -294,6 +326,16 @@ int PS4_SYSV_ABI sceGnmDestroyWorkloadStream() {
 void PS4_SYSV_ABI sceGnmDingDong(u32 gnm_vqid, u32 next_offs_dw) {
     HLE_TRACE;
     LOG_DEBUG(Lib_GnmDriver, "vqid {}, offset_dw {}", gnm_vqid, next_offs_dw);
+    // lbppc diagnostics (#43): LBPPC_DISPATCH_LOG also counts compute-queue submissions.
+    static const bool dispatch_log = std::getenv("LBPPC_DISPATCH_LOG") != nullptr;
+    if (dispatch_log) {
+        static std::atomic<u64> calls{0};
+        const u64 n = calls.fetch_add(1, std::memory_order_relaxed);
+        if (n < 4 || n % 1000 == 0) {
+            std::printf("Dispatch log: DingDong #%llu vqid %u offset %u\n", (unsigned long long)n,
+                        gnm_vqid, next_offs_dw);
+        }
+    }
 
     if (gnm_vqid == 0) {
         return;
@@ -1224,7 +1266,7 @@ int PS4_SYSV_ABI sceGnmMapComputeQueue(u32 pipe_id, u32 queue_id, VAddr ring_bas
     }
 
     const auto vqid =
-        liverpool->asc_queues.insert(VAddr(ring_base_addr), read_ptr_addr, ring_size_dw, pipe_id);
+        liverpool->asc_queues.Insert(VAddr(ring_base_addr), read_ptr_addr, ring_size_dw, pipe_id);
     // We need to offset index as `dingDong` assumes it to be from the range [1..64]
     const auto gnm_vqid = vqid.index + 1;
     LOG_INFO(Lib_GnmDriver, "ASC pipe {} queue {} mapped to vqueue {}", pipe_id, queue_id,
@@ -1470,7 +1512,7 @@ s32 PS4_SYSV_ABI sceGnmSetEmbeddedPsShader(u32* cmdbuf, u32 size, u32 shader_id,
 
     constexpr static std::array ps1_code alignas(256) = {
         0xbeeb03ffu, 0x00000003u, // s_mov_b32     vcc_hi, $0x00000003
-        0x7e040280u,              // v_mov_b32     v2, 0 
+        0x7e040280u,              // v_mov_b32     v2, 0
         0xf8001803u, 0x02020202u, // exp           mrt0, v2, v2, off, off vm done
         0xbf810000u,              // s_endpgm
 
@@ -1688,6 +1730,54 @@ s32 PS4_SYSV_ABI sceGnmSetLsShader(u32* cmdbuf, u32 size, const u32* ls_regs, u3
     return ORBIS_OK;
 }
 
+// lbp3 F111 diagnostics (LBP3_F111_PSWATCH=<hex guest address>[,...]): who sets this pixel
+// shader: the return address into the game and code-like values on the stack.
+static std::mutex f111_watch_mutex;
+static std::vector<u64> f111_auto_watch;
+} // namespace Libraries::GnmDriver
+void F111AddPsWatch(u64 address) { // lbp3 F111: called by the rasterizer (LBP3_F111_PSADDR=1)
+    std::scoped_lock lk{Libraries::GnmDriver::f111_watch_mutex};
+    Libraries::GnmDriver::f111_auto_watch.push_back(address);
+}
+namespace Libraries::GnmDriver {
+static void F111PsWatch(u32 lo, void* ret_ptr, void* frame) {
+    static const std::vector<u64> watch = [] {
+        std::vector<u64> v;
+        const char* e = std::getenv("LBP3_F111_PSWATCH");
+        for (const char* q = e; q && *q;) {
+            char* end;
+            const u64 x = std::strtoull(q, &end, 16);
+            if (end == q) break;
+            v.push_back(x);
+            q = *end ? end + 1 : end;
+        }
+        return v;
+    }();
+    static int lines = 0;
+    const u64 addr = u64(lo) << 8;
+    bool hit = std::find(watch.begin(), watch.end(), addr) != watch.end();
+    if (!hit) {
+        std::scoped_lock lk{f111_watch_mutex};
+        hit = std::find(f111_auto_watch.begin(), f111_auto_watch.end(), addr) != f111_auto_watch.end();
+    }
+    if (!hit || lines >= 200) {
+        return;
+    }
+    ++lines;
+    const u64 ret = reinterpret_cast<u64>(ret_ptr);
+    std::string s = fmt::format("F111 PSWATCH ps {:#x} ret {:#x} stack:", addr, ret);
+    const u64* sp = reinterpret_cast<const u64*>(frame);
+    for (int i = 0, n = 0; i < 400 && n < 16; ++i) {
+        const u64 v = sp[i];
+        if (v > ret - (64ull << 20) && v < ret + (64ull << 20) && v != ret) {
+            s += fmt::format(" {:#x}", v);
+            ++n;
+        }
+    }
+    std::printf("%s\n", s.c_str());
+    std::fflush(stdout);
+}
+
 s32 PS4_SYSV_ABI sceGnmSetPsShader(u32* cmdbuf, u32 size, const u32* ps_regs) {
     LOG_TRACE(Lib_GnmDriver, "called");
 
@@ -1705,6 +1795,7 @@ s32 PS4_SYSV_ABI sceGnmSetPsShader(u32* cmdbuf, u32 size, const u32* ps_regs) {
             LOG_ERROR(Lib_GnmDriver, "Invalid shader address.");
             return -1;
         }
+        F111PsWatch(ps_regs[0], __builtin_return_address(0), __builtin_frame_address(0));
 
         cmdbuf = PM4CmdSetData::SetShReg(cmdbuf, 8u, ps_regs[0],
                                          0u); // SPI_SHADER_PGM_LO_PS/SPI_SHADER_PGM_HI_PS
@@ -1743,6 +1834,7 @@ s32 PS4_SYSV_ABI sceGnmSetPsShader350(u32* cmdbuf, u32 size, const u32* ps_regs)
             LOG_ERROR(Lib_GnmDriver, "Invalid shader address.");
             return -1;
         }
+        F111PsWatch(ps_regs[0], __builtin_return_address(0), __builtin_frame_address(0));
 
         cmdbuf = PM4CmdSetData::SetShReg(cmdbuf, 8u, ps_regs[0],
                                          0u); // SPI_SHADER_PGM_LO_PS/SPI_SHADER_PGM_HI_PS
@@ -2250,6 +2342,102 @@ static inline s32 PerformSubmit(u32 count, const u32* dcb_gpu_addrs[], u32* dcb_
 extern "C" void lbppc_spu_barrier(void);
 extern "C" void lbppc_running_report(void);
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+// lbp3 (research R12, 60 fps experiments E0-E2): LBP3_COUNTERS=1 logs per second the guest's
+// submit-and-flips, synced sim steps (gGame+0x3e0, read at the submit of each pass), the render
+// frame counter 0x1202b54 and the PAL cadence counter. LBP3_POKE=<vaddr>:<hex bytes>[,...] writes
+// eboot bytes (code or data) once LBP3_POKE_AFTER submits (default 1) have happened, e.g.
+// 5d2d4:00000000 (flip rate 60 Hz, E1) or 120ac62:01 (PAL sub-frame path, E2).
+static void Lbp3OnSubmitFlip() {
+    static const bool counters = [] {
+        const char* env = std::getenv("LBP3_COUNTERS");
+        return env && env[0] == '1';
+    }();
+    static const char* poke = std::getenv("LBP3_POKE");
+    if (!counters && !(poke && poke[0])) {
+        return;
+    }
+    static const uintptr_t base = [] {
+        const char* env = std::getenv("LBP3_IMAGE_BASE");
+        return env ? uintptr_t(std::strtoull(env, nullptr, 16)) : uintptr_t(0);
+    }();
+    if (!base) {
+        return;
+    }
+    static u64 submits = 0;
+    ++submits;
+    static const u64 poke_after = [] {
+        const char* env = std::getenv("LBP3_POKE_AFTER");
+        return env ? std::strtoull(env, nullptr, 10) : 1ull;
+    }();
+    if (poke && poke[0] && submits == poke_after) {
+        std::string list = poke;
+        size_t at = 0;
+        while (at < list.size()) {
+            size_t end = list.find(',', at);
+            if (end == std::string::npos) end = list.size();
+            const std::string item = list.substr(at, end - at);
+            at = end + 1;
+            const size_t colon = item.find(':');
+            if (colon == std::string::npos) continue;
+            const uintptr_t addr = base + std::strtoull(item.substr(0, colon).c_str(), nullptr, 16);
+            const std::string hex = item.substr(colon + 1);
+            std::vector<u8> bytes;
+            for (size_t i = 0; i + 1 < hex.size(); i += 2) {
+                bytes.push_back(u8(std::strtoul(hex.substr(i, 2).c_str(), nullptr, 16)));
+            }
+            DWORD old = 0;
+            if (VirtualProtect(reinterpret_cast<void*>(addr), bytes.size(), PAGE_EXECUTE_READWRITE, &old)) {
+                std::memcpy(reinterpret_cast<void*>(addr), bytes.data(), bytes.size());
+                VirtualProtect(reinterpret_cast<void*>(addr), bytes.size(), old, &old);
+                FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(addr), bytes.size());
+                std::printf("LBP3 poke: g+%s = %s (after %llu submits)\n",
+                            item.substr(0, colon).c_str(), hex.c_str(), (unsigned long long)submits);
+            } else {
+                std::printf("LBP3 poke: g+%s not writable\n", item.substr(0, colon).c_str());
+            }
+        }
+        std::fflush(stdout);
+    }
+    if (!counters) {
+        return;
+    }
+    static u64 steps = 0, window_submits = 0;
+    static u32 last_render = 0;
+    static auto window_start = std::chrono::steady_clock::now();
+    const u64 game = *reinterpret_cast<const u64*>(base + 0x12ecc80);
+    if (game) {
+        steps += *reinterpret_cast<const u32*>(game + 0x3e0);
+    }
+    ++window_submits;
+    const auto now = std::chrono::steady_clock::now();
+    const double seconds = std::chrono::duration<double>(now - window_start).count();
+    if (seconds >= 1.0) {
+        const u32 render = *reinterpret_cast<const u32*>(base + 0x1202b54);
+        std::printf("LBP3 counters: %.1f submits/s, %.1f synced sim steps/s, render counter +%.1f/s, "
+                    "PAL flag %u cadence %u\n",
+                    window_submits / seconds, steps / seconds, (render - last_render) / seconds,
+                    u32(*reinterpret_cast<const u8*>(base + 0x120ac62)),
+                    *reinterpret_cast<const u32*>(base + 0x10cf530));
+        std::fflush(stdout);
+        last_render = render;
+        steps = 0;
+        window_submits = 0;
+        window_start = now;
+    }
+}
+#else
+static void Lbp3OnSubmitFlip() {}
+#endif
+
 s32 PS4_SYSV_ABI sceGnmSubmitAndFlipCommandBuffers(u32 count, u32* dcb_gpu_addrs[],
                                                    u32* dcb_sizes_in_bytes, u32* ccb_gpu_addrs[],
                                                    u32* ccb_sizes_in_bytes, u32 vo_handle,
@@ -2266,6 +2454,13 @@ s32 PS4_SYSV_ABI sceGnmSubmitAndFlipCommandBuffersForWorkload(
     u32 workload, u32 count, u32* dcb_gpu_addrs[], u32* dcb_sizes_in_bytes, u32* ccb_gpu_addrs[],
     u32* ccb_sizes_in_bytes, u32 vo_handle, u32 buf_idx, u32 flip_mode, s64 flip_arg) {
     LOG_DEBUG(Lib_GnmDriver, "called [buf = {}]", buf_idx);
+    Lbp3OnSubmitFlip();
+    // lbppc (merge M-R7): flips the guest asked for, before the GPU thread gets to them (60 fps DRAIN:
+    // lbp3gpu_guest_flips - lbp3gpu_flips_done = frames between the game and the screen).
+    g_lbp3_guest_flips.fetch_add(1, std::memory_order_relaxed);
+    g_lbp3_last_flip_handle = int(vo_handle);
+    g_lbp3_last_flip_index = int(buf_idx);
+    g_lbp3_last_flip_arg = flip_arg;
 
     if (count != 0) {
         if (!dcb_gpu_addrs) {
@@ -2307,8 +2502,8 @@ s32 PS4_SYSV_ABI sceGnmSubmitAndFlipCommandBuffersForWorkload(
         std::scoped_lock lk{m_submit_lock};
         WaitGpuIdle();
 
-        const s32 patch_result = PatchFlipRequest(cmdbuf, size_dw, vo_handle, buf_idx, flip_mode,
-                                                  flip_arg, nullptr /*unk*/);
+        const s32 patch_result =
+            PatchFlipRequest(cmdbuf, size_dw, vo_handle, buf_idx, flip_mode, flip_arg, nullptr /*unk*/);
         if (patch_result != ORBIS_OK) {
             return patch_result;
         }
@@ -2388,7 +2583,7 @@ s32 PS4_SYSV_ABI sceGnmSubmitDone() {
 }
 
 int PS4_SYSV_ABI sceGnmUnmapComputeQueue(u32 vqid) {
-    liverpool->asc_queues.erase(Common::SlotId{vqid - 1});
+    liverpool->asc_queues.Erase(Common::SlotId{vqid - 1});
     return ORBIS_OK;
 }
 
@@ -2491,6 +2686,7 @@ s32 PS4_SYSV_ABI sceGnmUpdatePsShader(u32* cmdbuf, u32 size, const u32* ps_regs)
             LOG_ERROR(Lib_GnmDriver, "Invalid shader address.");
             return -1;
         }
+        F111PsWatch(ps_regs[0], __builtin_return_address(0), __builtin_frame_address(0));
 
         cmdbuf = PM4CmdSetData::SetShReg(cmdbuf, 8u, ps_regs[0],
                                          0u); // SPI_SHADER_PGM_LO_PS/SPI_SHADER_PGM_HI_PS
@@ -2536,6 +2732,7 @@ s32 PS4_SYSV_ABI sceGnmUpdatePsShader350(u32* cmdbuf, u32 size, const u32* ps_re
             LOG_ERROR(Lib_GnmDriver, "Invalid shader address.");
             return -1;
         }
+        F111PsWatch(ps_regs[0], __builtin_return_address(0), __builtin_frame_address(0));
 
         cmdbuf = PM4CmdSetData::SetShReg(cmdbuf, 8u, ps_regs[0],
                                          0u); // SPI_SHADER_PGM_LO_PS/SPI_SHADER_PGM_HI_PS
@@ -2945,6 +3142,10 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
     const s32 result = sceKernelGetCompiledSdkVersion(&sdk_version);
     if (result != ORBIS_OK) {
         sdk_version = 0;
+    }
+
+    if (EmulatorSettings.IsCopyGpuBuffers()) {
+        liverpool->ReserveCopyBufferSpace();
     }
 
     Platform::IrqC::Instance()->Register(Platform::InterruptId::GpuIdle, ResetSubmissionLock,

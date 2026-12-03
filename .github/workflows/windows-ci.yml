@@ -1,0 +1,109 @@
+# Windows CI (merge step P1): builds LBPPC with MSYS2 CLANG64 as build.sh does on a player's PC, then runs the tests
+# that need neither the game nor a GPU: the C++ test targets of gpu/CMakeLists.txt that create no Vulkan device, the
+# runtime's C tests that run on Windows (MP3, Videodec) and the Python tests. A second job runs the Python tests on
+# Linux (the Linux build itself is linux-appimage.yml).
+#
+# Started by a push or a pull request, or by hand (Actions > Windows CI > Run workflow). Builds only: no release, no
+# packaging, no upload but the test logs. No secrets are read; nothing from the game is used (the repository has none);
+# no vendor DLLs are fetched or built (DLSS, FSR 4 packages and XeSS stay out: their tests skip what needs them).
+# Adapted from LittleBigPlanet 3 PC's .github/workflows/release.yml (sethlikepie, Emre_exe): its MSYS2 setup.
+name: Windows CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: false # pinned: a full upgrade replaced the MSYS2 runtime mid-job in their CI
+          install: git patch
+          pacboy: >-
+            toolchain:p cmake:p ninja:p pkgconf:p python:p
+            vulkan-headers:p vulkan-loader:p vulkan-memory-allocator:p glslang:p
+            sdl3:p fmt:p boost:p robin-map:p xxhash:p ffmpeg:p zydis:p
+            spirv-tools:p spirv-headers:p spirv-cross:p
+            protobuf:p nlohmann-json:p openssl:p zlib:p magic-enum:p
+
+      - name: Build
+        run: bash build.sh
+
+      - name: C++ tests (no game, no GPU)
+        run: |
+          set -o pipefail
+          tests="fsr411-requirements-test command-buffer-test fsr4vk-post-test motion-history-test ui-composition-test
+                 ui-composition-sharp-test jpeg-test aliasing-test blend-rewrite-test depth-stencil-state-test
+                 async-compiler-test warmup-inbox-test readback-queue-test readback-sources-test wait-diagnostics-test
+                 page-state-test pad-use-test vram-warning-test upscaler-support-test lbp-upscaling-test shared-graphics-test
+                 settings-union-test input-map-test game-menu-test menu-rows-test menu-preview np-guest-test"
+          failed=0
+          for t in $tests; do
+            ninja -C out/gpu -j4 "$t" > "out/ci-$t.log" 2>&1 || { echo "BUILD FAIL $t"; tail -20 "out/ci-$t.log"; failed=1; continue; }
+            if "out/gpu/$t.exe" >> "out/ci-$t.log" 2>&1; then echo "PASS $t"; else echo "FAIL $t"; tail -20 "out/ci-$t.log"; failed=1; fi
+          done
+          exit $failed
+
+      - name: Runtime C tests (Windows)
+        run: |
+          flags="-std=c11 -O2 -g -Wall -Wextra -Werror -pthread -I. -Isrc $(pkg-config --cflags vulkan sdl3)"
+          ffmpeg="$(pkg-config --cflags --libs libavcodec libavutil libswscale)"
+          clang $flags tests/test_mp3.c src/runtime_mp3.c out/gpu/libatrac9.a $ffmpeg -lm -o out/mp3-test.exe
+          out/mp3-test.exe tests/data/sine.mp3
+          clang $flags tests/test_videodec.c $ffmpeg -o out/videodec-test.exe
+          out/videodec-test.exe tests/data/tiny.h264
+          clang -std=c11 -O2 -g -Wall -Wextra -Werror -I. -Isrc tests/test_env_compat.c src/runtime_env_compat.c -o out/env-compat-test.exe
+          out/env-compat-test.exe
+          clang -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_trophies.c src/compat_win.c -lbcrypt -lws2_32 -o out/trophies-test.exe
+          out/trophies-test.exe
+
+      - name: Python tests
+        run: |
+          for t in tests/test_save_backup.py tests/test_lbp3_ini_import.py tests/test_game_files.py tests/test_lbp3_compat.py tests/test_frame_rate_env.py tests/test_local_players_env.py tests/test_settings_menu.py tests/test_trophy_key.py tests/test_launcher_ini_sync.py tests/test_upscaling_env.py tests/test_upscaling_choice.py; do
+            python -I "$t" || exit 1
+          done
+
+      - name: Test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-ci-logs
+          path: out/ci-*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  python-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Python tests
+        run: |
+          for t in tests/test_save_backup.py tests/test_lbp3_ini_import.py tests/test_game_files.py tests/test_lbp3_compat.py tests/test_frame_rate_env.py tests/test_local_players_env.py tests/test_settings_menu.py tests/test_trophy_key.py tests/test_launcher_ini_sync.py tests/test_upscaling_env.py tests/test_upscaling_choice.py; do
+            python3 -I "$t" || exit 1
+          done

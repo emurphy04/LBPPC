@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// bbport: BB_GPU_PROFILE=1 — GPU time per render pass, dispatch and upscaler run. A timestamp is
+// lbp3: LBP3_GPU_PROFILE=1 — GPU time per render pass, dispatch and upscaler run. A timestamp is
 // written where each of them starts (and at the frame end); the time to the next timestamp is
 // charged to its label, barriers and copies recorded in between included. Results are read four
 // frames later and printed every 5 s: GPU ms per frame by label.
+// lbp3 F78: LBP3_GPU_PROFILE_FS=1 also counts fragment shader invocations per segment (pipeline
+// statistics query begun and ended with the timestamps, outside render passes): "M fs" column,
+// millions per frame (3840x2160 = 8.29 M per full-screen layer).
 
 #pragma once
 
@@ -23,7 +26,7 @@ class Scheduler;
 
 class GpuProfiler {
 public:
-    /// The profiler when BB_GPU_PROFILE=1, else null.
+    /// The profiler when LBP3_GPU_PROFILE=1, else null.
     static GpuProfiler* Get() noexcept {
         return instance_ptr;
     }
@@ -60,6 +63,7 @@ private:
     void WriteTimestamp(u64 key);
     void Collect(u32 slice);
     void Print();
+    void StatsAt(u32 query, u64 key);
 
     static constexpr u32 NumSlices = 4;
     static constexpr u32 SliceQueries = 4096;
@@ -68,6 +72,9 @@ private:
     vk::Device device;
     Scheduler& scheduler;
     vk::UniqueQueryPool pool;
+    vk::UniqueQueryPool stats_pool; ///< F78: fragment invocations, same indices as `pool`
+    bool stats_open = false;
+    u32 last_stats_query = 0;
     double period_ns = 1.0;
     u32 slice = 0;
     std::array<std::vector<u64>, NumSlices> keys; ///< label of each timestamp but the last
@@ -77,6 +84,7 @@ private:
     struct Total {
         double ms = 0;
         u64 segments = 0;
+        u64 fs_invocations = 0;
     };
     std::unordered_map<u64, Total> totals;
     u64 frames = 0;

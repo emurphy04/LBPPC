@@ -437,3 +437,44 @@
 435|Uitgelogd.
 436|Ingelogd via lbppc.com als {name}.
 437|Uitloggen
+438|8 of meer tekens. Andere apparaten die op dit account zijn ingelogd, moeten opnieuw inloggen.
+439|Typ eerst je huidige wachtwoord in het vak Wachtwoord, of stel het opnieuw in via e-mail.
+440|Wachtwoord wijzigen
+441|Vergeten? Opnieuw instellen via e-mail
+442|Een nieuw wachtwoord voor {name}. Je gebruikt het overal: hier, in de game en op lbppc.com.
+443|Nieuw wachtwoord
+444|Nieuw wachtwoord herhalen
+445|Onlineaccount
+446|Wachtwoord wijzigen...
+447|Tonen
+448|Shadercache wissen
+449|De twee nieuwe wachtwoorden zijn niet hetzelfde.
+450|Typ eerst je onlinenaam.
+451|Wachtwoord gewijzigd. Gebruik het nieuwe in de launcher, in de game en op lbppc.com.
+452|Shadercache verwijderen?\n\nDe game bouwt hem opnieuw op bij de volgende start: verwacht de eerste minuten wat haperingen. Je saves blijven onaangeroerd.
+453|Shadercache gewist. Hij wordt opnieuw opgebouwd als je de volgende keer op Spelen drukt.
+454|Het wachtwoord kon niet worden gewijzigd: {error}
+455|Het wachtwoord kon niet worden gewijzigd.
+456|Verbergen
+457|Sluit de game voordat je de shadercache wist.
+458|De shadercache is al leeg.
+459|De shadercache kon niet worden gewist: {error}
+460|{count} stembestanden ({languages}) ontbreken of zijn anders: alleen nodig om in die taal te spelen (waar er een ontbreekt, wordt de Engelse stem gebruikt).
+461|{file} verschilt van 1.28 (beschadigd of aangepast)
+462|Gamebestanden: {problems}. Bijvoorbeeld: {example}. {what}
+463|{count} talen
+464|{file} ontbreekt
+465|{file} heet {found} in jouw kopie (Linux maakt onderscheid tussen hoofdletters en kleine letters: hernoem het)
+466|{file} is {found} bytes, in 1.28 {expected}
+467|{file} kon niet worden gelezen (een fout van de schijf, de netwerkschijf of de antivirus)
+468|Pak het opnieuw uit vanaf dezelfde bron, of controleer de schijf.
+469|Ook nog {count} andere bestanden: bijvoorbeeld {file}.
+470|eboot.bin is nog versleuteld, zoals in een pakket rechtstreeks uit de PlayStation Store: zo kan het niet draaien op een pc. LBPPC heeft je game en update 1.28 nodig, gedumpt van je eigen PS4, waar ze worden ontsleuteld.
+471|eboot.bin is niet die van LittleBigPlanet 3 1.28 (het is een andere versie). Kies de map van update 1.28 en controleer of de eboot.bin daarbij hoort.
+472|eboot.bin is die van 1.28, maar op plekken veranderd (door een patch, een mod of een tool die het pakket opnieuw heeft gebouwd). De fixes van LBPPC zijn gemaakt voor het onveranderde bestand, en veranderde bestanden zijn bij het starten gecrasht: gebruik de eboot.bin van een ongewijzigde update 1.28.
+473|eboot.bin kan niet worden gelezen als PS4-programma: het is beschadigd of onvolledig. Pak update 1.28 opnieuw uit.
+474|{count} niet leesbaar
+475|{count} met andere hoofdletters
+476|Hernoem ze zoals de game ze noemt, of pak uit met een tool die de namen behoudt.
+477|Pak de game en update 1.28 opnieuw uit.
+478|Geen eboot.bin in deze map. "{name}" is een deel van een download die Google Drive in meerdere zipbestanden heeft opgesplitst: pak alle delen uit in dezelfde map en kies dan de map met eboot.bin erin.
