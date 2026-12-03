@@ -24,8 +24,8 @@
  * system (read only), the program, its own places (runtime_sandbox_prepare's list), its devices and the Wayland,
  * sound and Discord sockets. Not the rest of the home folder, the D-Bus session bus or other programs' sockets. This
  * process waits and exits with the game's code, as on Windows; when bubblewrap is missing or can't set it up, the
- * game does not start (CONTAINER_EXIT_CODE). Development: only with LBPPC_LINUX_SANDBOX=1 until the launcher's switch
- * covers Linux (docs/linux-sandbox.md, work step 4). */
+ * game does not start (CONTAINER_EXIT_CODE). Only with LBPPC_APPCONTAINER=1: the launcher's Game isolation switch,
+ * off by default on Linux until the game has been played in it there. */
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -251,10 +251,9 @@ static int bind_sockets(void) {
 }
 
 void runtime_container_start(void) {
+    /* Off unless asked for: the launcher's switch (off by default on Linux) passes 1, a run without it plays as before. */
     const char *setting = getenv("LBPPC_APPCONTAINER");
-    if (setting && setting[0] == '0') return;
-    const char *wanted = getenv("LBPPC_LINUX_SANDBOX"); /* development only, until the launcher's switch covers Linux */
-    if (!wanted || wanted[0] != '1') return;
+    if (!setting || setting[0] != '1') return;
     if (runtime_sandbox_in_container()) {
         runtime_sandbox_install(); /* seccomp and Landlock, before any thread */
         return;

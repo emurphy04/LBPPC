@@ -1,8 +1,8 @@
 # Running the game in a sandbox on Linux (design)
 
-The Linux counterpart of `docs/appcontainer-broker.md`. Steps 1 to 3 of the work below are built, behind a development
-switch
-(`LBPPC_LINUX_SANDBOX=1`) until the launcher's Game isolation switch covers Linux (step 4).
+The Linux counterpart of `docs/appcontainer-broker.md`. Steps 1 to 4 of the work below are built. On Linux the
+launcher's Game isolation switch is off by default until the real game has been played in the sandbox there (test plan
+1 to 5); the game runs in it only with `LBPPC_APPCONTAINER=1`, which the switch passes.
 
 ## Why
 
@@ -45,8 +45,8 @@ Like Windows, the game's own outer process starts the sandboxed one, so the list
 place (`runtime_sandbox_prepare`) and the exit code path is the same:
 
 1. `run.py` starts `LBPPC-Game` as today.
-2. `runtime_container_start` (Linux part, `runtime_container.c`): unless `LBPPC_APPCONTAINER=0` (the launcher's Game
-   isolation switch; the name stays for both systems), it makes the folders the game writes, builds the `bwrap`
+2. `runtime_container_start` (Linux part, `runtime_container.c`): with `LBPPC_APPCONTAINER=1` (the launcher's Game
+   isolation switch; the name stays for both systems; on Windows the sandbox is on unless it is `0`), it makes the folders the game writes, builds the `bwrap`
    command from the same list, starts `bwrap ... -- <the same command line>` with `LBPPC_CONTAINER=1`, waits, and exits
    with the game's code. No broker: nothing has to be done from outside (see Devices).
 3. Inside (`LBPPC_CONTAINER=1`): the process checks it really is in the namespace (its `/home` is the empty one, PID
@@ -179,7 +179,8 @@ nothing, when the main thread is attached:
    code on both systems, with `upscalers.ini`, which the game writes in its working folder, made first and given:
    inside the AppContainer it had not been written since isolation came), start, status fd, exit code 22, the check
    inside (`LBPPC_CONTAINER=1` and process 1 is `bwrap`). Sockets, devices, X11 and the driver caches
-   (`XDG_CACHE_HOME` in `user/cache/host`) are in it already. Only with `LBPPC_LINUX_SANDBOX=1`.
+   (`XDG_CACHE_HOME` in `user/cache/host`) are in it already. Then behind a development switch, since step 4
+   `LBPPC_APPCONTAINER=1`.
    Tested in WSL (Debian, bubblewrap 0.12, WSLg's Wayland) with a test program in place of the game (same command line
    shape, its own data folder; not kept in the tree): refused, as missing or read only, a private file and
    `.bashrc`, `.ssh`, `.aws` in the home folder, `keys.json`, `beta.env`, `user/launcher.json`, `user/online_keys`,
@@ -207,6 +208,12 @@ nothing, when the main thread is attached:
    X11 and the log's weaker-isolation line. PulseAudio's "no cookie file" note is harmless there (WSLg's server needs
    none; a desktop's server takes the same user's socket credentials). Not testable in WSL: controllers (none can be
    plugged in), Discord, a real GPU (NVIDIA, AMD), Steam's overlay, gamescope itself.
-4. Launcher: the Game isolation switch on Linux, its texts, `bwrap`'s message in the error box.
+4. Done: the launcher's Game isolation switch on Linux, off by default there (on on Windows) until the game has been
+   played in the sandbox on Linux: turning it on by default is the switch's default in `DIAGNOSTICS`
+   (`not LINUX`). Its hint and the error box say bubblewrap on Linux; the box shows the game's reason (the `STOP:`
+   line, `bwrap`'s own last message when it could not set up the sandbox). The game's development switch is gone:
+   without `LBPPC_APPCONTAINER=1` (a run without the launcher) the game plays outside the sandbox on Linux.
+   Tested in WSL with the stand-in programs: steps 1 to 3's checks again with `LBPPC_APPCONTAINER=1` (0 unexpected);
+   `0` and no variable play outside. The launcher's Linux page itself not yet seen on a Linux desktop.
 5. The rest of the test plan; the limits above decided one by one (network namespace, microphone, Discord started
    later, hot-plugged `hidraw`).

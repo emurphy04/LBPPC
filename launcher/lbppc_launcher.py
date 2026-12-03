@@ -188,9 +188,11 @@ DIAGNOSTICS = [('frame_stats', 'BB_FRAME_STATS', N_('Frame log'), N_('Frame rate
                 N_('What the game\'s Friends menu holds, every 5 seconds while online.'), False),
                ('async_shaders', 'BB_ASYNC_PIPELINES', N_('Background shader builds'),
                 N_('Builds new shaders without pausing. Off: no pop-in, but short freezes.'), True),
+               # Linux (bubblewrap, docs/linux-sandbox.md): off at first, until the game has been played in it on Linux.
                ('isolation', 'LBPPC_APPCONTAINER', N_('Game isolation'),
-                N_('The game reads only its own files (a Windows AppContainer). Off if something stops working.'),
-                True)]
+                N_('The game sees only its own files (a bubblewrap sandbox). Off if something stops working.') if LINUX
+                else N_('The game reads only its own files (a Windows AppContainer). Off if something stops working.'),
+                not LINUX)]
 # 0.2.0 (Ethan): the two 60 fps test rules (LBPPC_60FPS_SLOW_START, LBPPC_60FPS_SLOW_PC) are no longer on the Debug
 # page; they stay hidden developer switches, off unless set in the environment.
 # merge M-R11 (design review): the Debug page's panels, in this order; the lbppc.ini switches (LO.DEBUG) go with the
@@ -3217,19 +3219,25 @@ class Launcher(tk.Tk):
         elif code == 0:
             self.set_state(t('Closed'), MUTED)
         elif code == ISOLATION_EXIT_CODE:
-            # The game stopped before running: in its AppContainer or not at all (runtime_container.c). Never quietly
-            # without it, where it could read all of the player's files.
+            # The game stopped before running: in its sandbox (AppContainer, bubblewrap) or not at all
+            # (runtime_container.c). Never quietly without it, where it could read all of the player's files.
             self.set_state(t('Game isolation could not start'), ERROR)
             if self.direct:
                 self.reveal()
             if not self.log_shown:
                 self.toggle_log()
             reason = self.isolation_failure or t('see the log')
-            messagebox.showerror(t('Game isolation'), t(
-                'The game did not start: Windows could not run it in its AppContainer, which keeps it away from your '
-                'files.\n\nReason: {reason}\n\nTo play anyway, turn off Game isolation on the Debug page. The game '
-                'still can\'t start programs or change files outside its folders, but it can read your files.',
-                reason=reason), parent=self)
+            if LINUX:
+                text = t('The game did not start: its sandbox (bubblewrap), which keeps it away from your files, could '
+                         'not be set up.\n\nReason: {reason}\n\nTo play anyway, turn off Game isolation on the Debug '
+                         'page. Without it the game can read and change your files like any other program.',
+                         reason=reason)
+            else:
+                text = t('The game did not start: Windows could not run it in its AppContainer, which keeps it away '
+                         'from your files.\n\nReason: {reason}\n\nTo play anyway, turn off Game isolation on the '
+                         'Debug page. The game still can\'t start programs or change files outside its folders, but it '
+                         'can read your files.', reason=reason)
+            messagebox.showerror(t('Game isolation'), text, parent=self)
         else:
             self.set_state(t('Ended with an error: see the log'), ERROR)
             if self.direct:
