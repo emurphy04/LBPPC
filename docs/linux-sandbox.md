@@ -1,0 +1,179 @@
+# Running the game in a sandbox on Linux (design)
+
+The Linux counterpart of `docs/appcontainer-broker.md`. Nothing here is built yet.
+
+## Why
+
+The same reason as on Windows: the game's code, and every level, object and file it gets from the server or from
+other players, runs natively on the player's PC. A bug in the engine's scripting or file parsing that an attacker
+can reach turns into code running as the player. Today on Linux that code can read and change everything the player
+can: their documents, SSH keys, browser and Discord data, the launcher's settings and trophy key, and it can start
+programs. The goal is what the Windows isolation gives: the game reads only its own files, writes only its own
+folders, starts no program, and the launcher's Game isolation switch turns it off.
+
+## What Linux offers
+
+| Tool | What it limits | Root needed | Kernel | Gap on its own |
+|---|---|---|---|---|
+| Landlock | opening files and folders (by path, set by the process on itself); from ABI 6 also connecting to abstract Unix sockets and signalling outside | no | 5.13+ (ABI 6: 6.12+) | does not limit connecting to Unix sockets by path: the D-Bus session bus, `systemd --user` and X11 stay reachable |
+| seccomp | system calls (`execve`, `ptrace`, `mount`, ...) | no | 3.5+ | no paths |
+| Namespaces through bubblewrap (`bwrap`) | what the process sees: its own `/`, `/home`, `/run/user`, `/tmp`, `/dev`, processes | no (user namespaces) | 3.8+, distribution rules apply | needs `bwrap` installed |
+
+Landlock alone is not enough. A game taken over could talk to the D-Bus session bus and ask `systemd --user` to run a
+command outside any sandbox (`StartTransientUnit`), which ends the isolation; under X11 it could also read other
+windows' key presses and send its own to a terminal. Only a separate view of the file system can leave those sockets
+out, as Flatpak does.
+
+**Choice: bubblewrap for what the game sees, then seccomp and Landlock set by the game on itself.** The namespace is
+the wall; seccomp stops it starting programs (as the child-process mitigation on Windows); Landlock is a second wall
+for files and, on 6.12+, closes abstract sockets (X11's `@/tmp/.X11-unix/X0`) that the shared network namespace
+leaves open.
+
+Not chosen:
+- **A copy of `bwrap` inside the AppImage.** It can't be setuid there, and Ubuntu 24.04+ (AppArmor's user namespace
+  restriction) allows user namespaces only to programs with a profile, which the system's `/usr/bin/bwrap` has and a
+  bundled copy doesn't. The system's `bwrap` is used: Ubuntu, Fedora, SteamOS and any system with Flatpak have it.
+- **Flatpak packaging.** A different way to ship, not a sandbox for the AppImage players have.
+- **Landlock and seccomp only when `bwrap` is missing.** It would look like isolation while leaving D-Bus open. The
+  game does not start instead (below), as on Windows.
+
+## Shape
+
+Like Windows, the game's own outer process starts the sandboxed one, so the list of the game's folders stays in one
+place (`runtime_sandbox_prepare`) and the exit code path is the same:
+
+1. `run.py` starts `LBPPC-Game` as today.
+2. `runtime_container_start` (Linux part, `runtime_container.c`): unless `LBPPC_APPCONTAINER=0` (the launcher's Game
+   isolation switch; the name stays for both systems), it makes the folders the game writes, builds the `bwrap`
+   command from the same list, starts `bwrap ... -- <the same command line>` with `LBPPC_CONTAINER=1`, waits, and exits
+   with the game's code. No broker: nothing has to be done from outside (see Devices).
+3. Inside (`LBPPC_CONTAINER=1`): the process checks it really is in the namespace (its `/home` is the empty one, PID
+   1 is `bwrap`'s), and at `runtime_thread_attach_main` (`runtime_sandbox_install`, Linux part) sets
+   `PR_SET_NO_NEW_PRIVS`, the Landlock rules and the seccomp filter, before any game code runs.
+4. `bwrap --json-status-fd` tells the outer process when the sandbox is up (`child-pid`). `bwrap` ending before that
+   means it could not set it up: the game does not start, exit code 22, with `bwrap`'s own message on the `STOP:`
+   line; the launcher shows it as on Windows. The same when `bwrap` is missing ("install bubblewrap, or turn Game
+   isolation off").
+
+## What the game sees
+
+Everything not listed does not exist inside. `DATA` is `LBPPC_DATA_DIR` (`~/.local/share/LBPPC` in the AppImage).
+
+| Inside | From | How |
+|---|---|---|
+| `/usr`, `/etc`, `/lib*`, `/bin`, `/sbin` (as links where the system merges them into `/usr`) | the system | read only |
+| the AppImage's mount (`$APPDIR`, `/tmp/.mount_*`) or the checkout's `out/` and `gpu/` | the program | read only |
+| `/proc` | new, for this PID namespace | |
+| `/sys` | the system | read only (Mesa, NVIDIA and SDL enumerate devices there) |
+| `/run/udev` | the system | read only (SDL's controller list) |
+| `/dev` | new: `null`, `zero`, `random`, `urandom`, `tty`, a private `/dev/shm` | |
+| `/dev/dri`, `/dev/nvidia*`, `/dev/input`, `/dev/hidraw*` present at start, `/dev/snd` | the system | devices |
+| `/tmp` | new, empty | |
+| `$HOME` | new, empty | then only the places below |
+| `DATA/out` (the prepared game), the game folder (`--app0`), the update (`--update`), DLC folders | the player | read only |
+| `DATA/user/<each folder runtime_sandbox_prepare lists to write>` (`savedata`, `saves`, `cache`, `shader`, `log`, `temp0`, ...), `DATA/user/trophies.log`, `DATA/lbppc.ini`, `DATA/input.ini` | the player | read and write |
+| `DATA/user/<each folder it lists to read>` (`sys_modules`, `patches`, `cheats`, `custom_*`, `fonts`, `addcont`), `toggles.txt` | the player | read only |
+| `~/.cache/mesa_shader_cache*`, `~/.cache/nvidia`, `~/.cache/radv_builtin_shaders*` | the player | read and write, made first (the driver's own shader caches) |
+| `~/.local/share/vulkan`, `/usr/share/vulkan` | the player, the system | read only (Vulkan layers: MangoHud, OBS's capture, Steam's overlay) |
+
+Not there: `DATA/user/launcher.json`, `DATA/keys.json` (the trophy key), `DATA/user/online_keys`, `DATA/beta.env`,
+the rest of `$HOME` (documents, `.ssh`, browsers, Discord's and Steam's data), other drives under `/media` and
+`/mnt`.
+
+## Sockets
+
+`$XDG_RUNTIME_DIR` inside is a new, empty folder with only:
+
+- the Wayland socket (`$WAYLAND_DISPLAY`); with it the game uses Wayland (`SDL_VIDEO_DRIVER=wayland`) and gets no
+  X11 at all: `DISPLAY` unset, `/tmp/.X11-unix` not there;
+- PipeWire (`pipewire-0`) and PulseAudio (`pulse/native`), for sound;
+- Discord's `discord-ipc-N`, from wherever Discord made it (the plain, Flatpak or Snap Discord), under the name
+  `runtime_discord.c` looks for.
+
+Not there: the D-Bus session bus (`bus`), `systemd/`, `gnupg/`, the keyring, `ssh-agent`, Docker's or Podman's
+socket, any other program's.
+
+X11 only when there is no Wayland (an X11 session, a Steam Deck in Game Mode where gamescope gives X11): that X server's
+socket and the `XAUTHORITY` file. The log and the launcher say isolation is weaker there: an X11 client can read and
+send key presses to the other windows of that server.
+
+## Devices
+
+No broker on Linux. Controllers are `/dev/input/event*` and `/dev/hidraw*`, which the player's session can already open
+(systemd-logind gives the active seat's user access); the game opens them itself, as today.
+
+- `/dev/input` is bound as a folder, so a controller plugged in later appears.
+- `/dev/hidraw*` sit directly in `/dev`: only the ones present at start are bound. A pad plugged in later works
+  through the kernel's driver (`/dev/input`, buttons, sticks, rumble, motion for DualSense and DualShock 4), without
+  what only HID gives (DualSense trigger effects). To check against what players use; a later step could bind the
+  whole `/dev` read path with Landlock limiting it.
+- GPU: `/dev/dri` (Mesa, and NVIDIA's DRM node), `/dev/nvidia0`, `nvidiactl`, `nvidia-modeset`, `nvidia-uvm` when
+  present.
+- `/dev/snd` for ALSA when there is neither PipeWire nor PulseAudio.
+
+GPU usage in the overlay and Discord need nothing from outside either: `/proc` and `/sys` of the game's own processes,
+and the Discord socket above.
+
+## Limits the game sets on itself
+
+At `runtime_sandbox_install`, after the process may have started again for its memory range and before any game code:
+
+- `PR_SET_NO_NEW_PRIVS` (`bwrap` sets it too).
+- **seccomp** (x86-64 only; any other architecture number refused): `EPERM` for `execve`, `execveat`, `ptrace`,
+  `process_vm_readv`, `process_vm_writev`, `mount`, `umount2`, `pivot_root`, `unshare`, `setns`, `clone` and `clone3`
+  with namespace flags (`clone3` answered `ENOSYS` so the C library falls back to `clone`, whose flags a filter can
+  read), `keyctl`, `add_key`, `request_key`, `bpf`, `perf_event_open`, `userfaultfd`, `kexec_*`, module loading,
+  `io_uring_setup` (its operations would bypass this filter; the game doesn't use it), `ioctl` `TIOCSTI` and
+  `TIOCLINUX`. The game starts no program today (no `system`, `popen` or `exec` in `src/` or the shim).
+- **Landlock**, at the highest ABI the kernel has: read for the read-only places above, read and write for the
+  writable ones, device use (`IOCTL_DEV`, ABI 5) for the device folders, and on ABI 6 the abstract Unix socket and
+  signal scopes. Older kernels: what their ABI covers, said in the log; no Landlock at all (before 5.13, or turned
+  off): the namespace alone, said in the log. Network rules are not used (the game needs the network).
+
+## What stays possible for a game taken over
+
+- **The network**, as on Windows. Unlike Windows, this PC's own services too: the network namespace is shared, so
+  `127.0.0.1` reaches local servers (a local LBPPC server works, so no exit 22 for it here; also any local web
+  service, Steam's localhost port). Closing it needs a network namespace with its own route out (`pasta` or
+  `slirp4netns`): a later step.
+- **The microphone**: PipeWire and PulseAudio let any client record. Flatpak answers this with portals and
+  `xdg-dbus-proxy`; not in the first version.
+- **Its own files**: the saves, `lbppc.ini`, the caches, as on Windows.
+- **X11 sessions**: see Sockets.
+- **Discord started after the game**: its socket was not there to bind; no in-game status that session (the launcher's
+  own status still works). A later step could pass it through the outer process, as the Windows broker does.
+
+## Where it won't start (exit code 22, with the reason)
+
+- `bwrap` missing, or not allowed to make user namespaces (a hardened kernel with
+  `kernel.unprivileged_userns_clone=0`, an AppArmor setup without the `bwrap` profile).
+- Already inside a sandbox that forbids nested namespaces: LBPPC started from the Flatpak build of Steam, or inside
+  another Flatpak or Snap. The message names it.
+- The checks inside fail (`LBPPC_CONTAINER=1` but not in a namespace).
+
+## Test plan
+
+1. Ubuntu 24.04 (GNOME, Wayland), Fedora (KDE, Wayland), an X11 session, Steam Deck desktop and Game Mode, an NVIDIA
+   and an AMD GPU: the game starts, shader caches are reused (second start as fast as without the sandbox).
+2. Controllers: DualSense over USB and Bluetooth, an Xbox pad; plugged in before and after the start; rumble, LEDs,
+   motion, touchpad, trigger effects.
+3. Sound, Discord status, the overlay's GPU usage, MangoHud and OBS's Vulkan capture, Steam's overlay when started
+   from Steam.
+4. Saves (Main and another save file), trophies, the in-game menu's settings, "Apply and restart", frame generation.
+5. Online, co-op.
+6. The negative test, as on Windows: a program run in the same `bwrap` arguments with the same limits tries a test file
+   in `~/Documents`, `~/.ssh`, the browser and Discord folders, `launcher.json`, `keys.json`, writing in `user/` and
+   `out/`, connecting to `$XDG_RUNTIME_DIR/bus` and to X11's abstract socket, `execve("/bin/sh")`: all refused; its
+   own places allowed.
+7. Isolation off: the game starts as today.
+8. `bwrap` missing, user namespaces off, Flatpak Steam: exit 22, the launcher says why.
+
+## Work, in order
+
+1. `runtime_container.c`, Linux part: the `bwrap` command from `runtime_sandbox_prepare`'s list, start, status fd,
+   exit code 22, the checks inside. Isolation on, nothing else yet: test plan 1, 7, 8.
+2. `runtime_sandbox_install`, Linux part: seccomp and Landlock. Test plan 6.
+3. Sockets and devices as above; the X11 case. Test plan 2, 3.
+4. Launcher: the Game isolation switch on Linux, its texts, `bwrap`'s message in the error box.
+5. The rest of the test plan; the limits above decided one by one (network namespace, microphone, Discord started
+   later, hot-plugged `hidraw`).
