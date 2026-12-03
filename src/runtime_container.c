@@ -619,7 +619,9 @@ static int has_grant(PACL dacl, DWORD mask, int dir) {
     if (!dacl) return 0;
     for (DWORD i = 0; i < dacl->AceCount; ++i) {
         ACE_HEADER *ace;
-        if (!GetAce(dacl, i, (void **)&ace) || ace->AceType != ACCESS_ALLOWED_ACE_TYPE) continue;
+        /* Its own entry only: one inherited from a folder goes when that folder's grant is taken back. */
+        if (!GetAce(dacl, i, (void **)&ace) || ace->AceType != ACCESS_ALLOWED_ACE_TYPE || (ace->AceFlags & INHERITED_ACE))
+            continue;
         ACCESS_ALLOWED_ACE *allowed = (ACCESS_ALLOWED_ACE *)ace;
         const BYTE inherit = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
         if (EqualSid((PSID)&allowed->SidStart, container) && (allowed->Mask & mask) == mask &&
@@ -706,7 +708,42 @@ static int revoke_w(const wchar_t *path, int any) {
     return ok;
 }
 
-/* The folder a file is in (or the folder itself), given to read. */
+/* The program's folder or the prepared game's (out\ in a checkout), to read: what it holds one by one, not the folder
+ * whole, because the launcher keeps there what the game must not read: the bug reports (with its settings, beta.env,
+ * lbppc.ini) and the earlier runs' logs. The folder itself only for its name; a grant of it whole, as earlier versions
+ * gave it, is taken back first. (An explicit deny for the container does not keep it out: Windows' AppContainer check
+ * goes by the allow entries.) */
+static void grant_folder_contents(const wchar_t *folder) {
+    revoke_w(folder, 0);
+    grant_w(folder, READ_ACCESS, 0);
+    wchar_t pattern[MAX_PATH];
+    if (_snwprintf(pattern, MAX_PATH, L"%ls\\*", folder) < 0) return;
+    WIN32_FIND_DATAW entry;
+    HANDLE find = FindFirstFileW(pattern, &entry);
+    if (find == INVALID_HANDLE_VALUE) return;
+    do {
+        const wchar_t *name = entry.cFileName;
+        if (!wcscmp(name, L".") || !wcscmp(name, L"..") || !_wcsicmp(name, L"reports") || !_wcsicmp(name, L"logs"))
+            continue;
+        /* A link (junction, symbolic link) would give what it points to: not followed. */
+        if (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;
+        wchar_t path[MAX_PATH];
+        if (_snwprintf(path, MAX_PATH, L"%ls\\%ls", folder, name) < 0) continue;
+        grant_w(path, READ_ACCESS, (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0);
+    } while (FindNextFileW(find, &entry));
+    FindClose(find);
+}
+
+static int same_folder(const wchar_t *a, const wchar_t *b) {
+    wchar_t full_a[MAX_PATH], full_b[MAX_PATH];
+    return GetFullPathNameW(a, MAX_PATH, full_a, NULL) && GetFullPathNameW(b, MAX_PATH, full_b, NULL) &&
+           !_wcsicmp(full_a, full_b);
+}
+
+static wchar_t program_folder[MAX_PATH];
+
+/* A folder named on the command line (the game, its update), given whole to read; for a file (the prepared game),
+ * what its folder holds, as grant_folder_contents. */
 static void grant_read(const wchar_t *path) {
     const DWORD attributes = GetFileAttributesW(path);
     if (attributes == INVALID_FILE_ATTRIBUTES) return;
@@ -722,7 +759,7 @@ static void grant_read(const wchar_t *path) {
     if (other > slash) slash = other;
     if (slash) {
         *slash = 0;
-        grant_w(folder, READ_ACCESS, 1);
+        if (!same_folder(folder, program_folder)) grant_folder_contents(folder); /* done already */
     }
 }
 
@@ -731,17 +768,28 @@ static int starts_with_folder(const wchar_t *path, const wchar_t *folder) {
     return n && !_wcsnicmp(path, folder, n) && (path[n] == L'\\' || path[n] == L'/');
 }
 
-/* The folders of the DLLs this process has loaded (the game loads the same ones), except Windows' own. */
-static void grant_module_folders(void) {
+/* The program's own folder (bin\ in a release, out\ in a checkout: the DLLs and data it loads later, DLSS, FSR, the
+ * shader cache) as grant_folder_contents, and the other DLLs this process has loaded (the game loads the same ones)
+ * one by one, except Windows' own. One by one: a DLL another program put in (Steam's overlay, a security product's
+ * hook) must not open its whole folder (Steam's holds its login tokens and other games' saves). */
+static void grant_modules(void) {
     wchar_t windows[MAX_PATH] = L"";
+    wchar_t *const program = program_folder;
     GetWindowsDirectoryW(windows, MAX_PATH);
+    if (GetModuleFileNameW(NULL, program, MAX_PATH)) {
+        wchar_t *slash = wcsrchr(program, L'\\');
+        if (slash) *slash = 0;
+        grant_folder_contents(program);
+    }
     HMODULE modules[512];
     DWORD needed = 0;
     if (!K32EnumProcessModules(GetCurrentProcess(), modules, sizeof(modules), &needed)) return;
     for (DWORD i = 0; i < needed / sizeof(HMODULE) && i < 512; ++i) {
         wchar_t path[MAX_PATH];
-        if (!GetModuleFileNameW(modules[i], path, MAX_PATH) || starts_with_folder(path, windows)) continue;
-        grant_read(path);
+        if (!GetModuleFileNameW(modules[i], path, MAX_PATH) || starts_with_folder(path, windows) ||
+            (*program && starts_with_folder(path, program)))
+            continue;
+        grant_w(path, READ_ACCESS, 0);
     }
 }
 
@@ -819,7 +867,7 @@ static int local_server(const char *value) {
  * one by one, to read or to write, as runtime_sandbox_prepare lists them. With taking_back, the same walk takes it
  * all back. */
 static void give_folders(void) {
-    grant_module_folders();
+    grant_modules();
     int argc = 0;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     const char *user = "user";

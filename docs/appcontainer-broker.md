@@ -19,7 +19,7 @@ players natively, this is the remaining way a parser bug could hurt the player.
 | Area | Inside an AppContainer |
 |---|---|
 | Memory range | AppContainer forces high-entropy ASLR, which put the first thread's stack inside the PS4 range (`0x10_0000_0000`–`0xfc_0000_0000`) every time, and the range could not be reserved. Fixed by creating the process with `PROCESS_CREATION_MITIGATION_POLICY_HIGH_ENTROPY_ASLR_ALWAYS_OFF \| BOTTOM_UP_ASLR_ALWAYS_OFF` (LBPPC-Game.exe is linked without high-entropy VA anyway). |
-| Files | Only what is granted to the container's SID: the install folder, the folders of the DLLs it loads, the game and update folders (read), its folders in `user/` and three files (write; they also need the low label `runtime_sandbox.c` gives them). |
+| Files | Only what is granted to the container's SID: what the install folder holds (not the bug reports and logs kept there), the DLLs it loads (each file), the game and update folders (read), its folders in `user/` and three files (write; they also need the low label `runtime_sandbox.c` gives them). |
 | Vulkan, window, FSR, Reflex, audio, saves, caches | Work. |
 | Controllers | Not seen. SDL reads DualSense, DualShock 4 and Switch Pro through HID, which an AppContainer cannot open: neither device capabilities (`humanInterfaceDevice`, `lowLevelDevices`, `usb`, `bluetooth`) nor SDL's Windows.Gaming.Input backend helped. |
 | GPU usage (overlay) | Empty: it reads Windows' performance counters (PDH, `\GPU Engine(*)\Utilization Percentage`), which an AppContainer cannot query. |
@@ -67,8 +67,14 @@ run.py ──starts──> LBPPC-Game.exe (outer: the broker, the user's own rig
    loopback, unspecified or own address, `localhost`, or the computer's name), the game does not start (exit code 22,
    the launcher says why): never quietly outside the container. Game isolation off plays with such a server.
 3. **Grants** (one inheritable ACE for the container's SID, added only when missing):
-   - read and execute: the install folder, and the folder of every non-system module this process has loaded (covers
-     MSYS2's `clang64\bin` in development builds and nothing extra in packaged ones);
+   - read and execute: what the install folder holds (and the prepared game's folder, `out\` in a checkout), entry by
+     entry: not its `reports\` (the bug reports carry the launcher's settings, `beta.env`, `lbppc.ini`) nor its
+     `logs\`, and no link in it. An explicit deny for the container on those two does not keep it out (tested: the
+     container still lists them), so they are simply never granted. Then every other non-system module this process
+     has loaded, file by file, never its folder: MSYS2's `clang64\bin` holds `python3.exe` and much more, and a DLL
+     injected by another program (Steam's overlay, a security product) would open that program's folder;
+   - a grant counts as there already only when it is the place's own entry, not one inherited from a folder: that
+     folder's grant may be taken back later in the same run (a DLL folder given whole by an earlier version);
    - read: the game folder (`--app0`), the update folder (`--update`), the DLC folders;
    - modify: the folders and files `runtime_sandbox.c` labels low. The list moves to `runtime.h` so both modules use
      one copy.
