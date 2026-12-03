@@ -58,7 +58,8 @@ run.py ──starts──> LBPPC-Game.exe (outer: the broker, the user's own rig
    (players on the same network).
 2. **Loopback**: an AppContainer cannot reach this PC (`127.0.0.1`, `::1`, or its own LAN addresses) without an
    exemption that needs administrator rights. If `LBPPC_SERVER` or shadNet names this PC (its host, resolved, is a
-   loopback, unspecified or own address, `localhost`, or the computer's name), skip the container and say so.
+   loopback, unspecified or own address, `localhost`, or the computer's name), the game does not start (exit code 22,
+   the launcher says why): never quietly outside the container. Game isolation off plays with such a server.
 3. **Grants** (one inheritable ACE for the container's SID, added only when missing):
    - read and execute: the install folder, and the folder of every non-system module this process has loaded (covers
      MSYS2's `clang64\bin` in development builds and nothing extra in packaged ones);
@@ -183,7 +184,7 @@ outer process; lowering the integrity is skipped (an AppContainer token is alrea
 
 ## Limits that stay
 
-- A server on this PC (loopback): no container.
+- A server on this PC (loopback): the game does not start with isolation on; off, it plays with it.
 - DLSS frame generation, overlays injected into the game (Steam, OBS hook capture) and online play are untested
   inside.
 - Windows 10 1809 or later (the mitigation policy flags and `DeleteAppContainerProfile`).
@@ -198,14 +199,23 @@ outer process; lowering the integrity is skipped (an AppContainer token is alrea
 ## Test plan
 
 1. DualSense over USB and Bluetooth, DualShock 4, Switch Pro, an Xbox pad: buttons, sticks, triggers, the touchpad,
-   motion (head tilt), rumble; unplug and plug back in a level; two pads.
+   motion (head tilt), rumble; unplug and plug back in a level; two pads. *Partly: a DualSense over USB only.*
 2. The log's `Input: ... input X ms old when read` before and after: the broker must not add more than ~2 ms.
-3. The overlay's GPU usage against Task Manager.
-4. Saves, trophies, the in-game menu's settings, frame generation (DLSS and FSR), "Apply and restart".
-5. Online with an account, co-op with a second player.
-6. A file outside the granted folders (a text file in Documents): the game must not be able to open it (a debug
-   switch that tries, logged).
-7. The setting off: grants and the profile removed.
+   *Done: 0.4-0.5 ms, as without the container.*
+3. The overlay's GPU usage against Task Manager. *Measured through the broker (4-5% at the title); not compared.*
+4. Saves, trophies, the in-game menu's settings, frame generation (DLSS and FSR), "Apply and restart". *Partly:
+   saves mount, a save file other than Main reaches the Pod; a save written, a trophy, the restarts and frame
+   generation not yet seen inside.*
+5. Online with an account, co-op with a second player. *Not yet.*
+6. A file outside the granted folders (a text file in Documents): the game must not be able to open it. *Done with a
+   test program run in LBPPC.Game with the game's capabilities (the same token; not kept in the tree): denied
+   (error 5) a test file in Documents, listing and writing Documents, Desktop, the user profile, `AppData\Roaming`,
+   Discord's data, Chrome's profile, `.ssh`, `user/launcher.json`, `user/online_keys`, new files in `user/` and
+   `out/`, `launcher/` and another drive's root; allowed `lbppc.ini`, `user/savedata`, writing in `user/temp` and
+   the game's folder. Inside, the shell's known folders are empty or the container's own: the real paths are passed
+   in from outside.*
+7. The setting off: grants and the profile removed. *Done: 32 places taken back, the record removed, the profile
+   deleted; given again in 2.3 s on the next run.*
 
 ## Work, in order
 
@@ -222,7 +232,7 @@ outer process; lowering the integrity is skipped (an AppContainer token is alrea
    (`bbgpu_set_gpu_load_source`).
 4. Done, differently: no opt-in setting. Isolation is on by default with an opt-out switch on the launcher's Debug
    page; switching it off takes the grants back and deletes the profile.
-5. The test plan.
+5. The test plan: in progress (see above).
 6. Done: the container no longer gets the whole user folder (it holds the launcher's settings): only the folder's
    own attributes and names, and its game folders one by one (read: `sys_modules`, `cheats`, `patches`, `custom_*`,
    `fonts`, `addcont`, `toggles.txt`; write: the sandbox's list). Grants from earlier versions on `user/` are taken
