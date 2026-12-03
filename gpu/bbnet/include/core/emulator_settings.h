@@ -30,6 +30,17 @@ public:
         return shadnet.empty() ? GetLocalNpUser() : shadnet.substr(0, 16);
     }
     void SetShadNetSessionDisabled(bool v) { shadnet_session_disabled.store(v); }
+    /// lbppc (#91): the start's shadNet sign-in failed (refused, server offline). LBP3 then sat on "Connecting
+    /// to the LittleBigPlanet 3 server" for ever: the network looked up and nobody signed in. Until a later
+    /// sign-in succeeds, the network library reports the cable unplugged, as offline play does, and the game
+    /// goes on offline. LBPPC_SIGNIN_FAIL_OFFLINE=0 turns that off.
+    void SetGameNetDown(bool down) {
+        if (!down || Flag("LBPPC_SIGNIN_FAIL_OFFLINE", true))
+            game_net_down.store(down);
+    }
+    bool IsGameNetDown() const { return game_net_down.load(); }
+    /// What the game's network library reports: online play on and no failed sign-in.
+    bool IsNetworkUpForGame() const { return IsConnectedToNetwork() && !IsGameNetDown(); }
     std::string GetShadNetServer() const { return Text("BB_SHADNET_SERVER"); }
     /// lbppc: signed in locally, the PSN Web API is answered by the HTTP layer itself (http.cpp LocalWebApiHost).
     std::string GetShadNetWebApiServer() const {
@@ -56,5 +67,6 @@ public:
     }
 private:
     std::atomic<bool> shadnet_session_disabled{false};
+    std::atomic<bool> game_net_down{false};
 };
 #define EmulatorSettings (*BbNetSettingsImpl::GetInstance())

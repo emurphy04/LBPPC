@@ -27,7 +27,16 @@ MIN_PASSWORD = 8
 
 
 class AccountError(Exception):
-    """Why an account was not created, in words for the player."""
+    """Why an account was not created, in words for the player. code: shadNet's error number, when it sent one."""
+
+    def __init__(self, *args, code=None):
+        super().__init__(*args)
+        self.code = code
+
+
+# shadNet's LoginAlreadyLoggedIn: the server still holds an earlier session of the account (the game's, closed a moment
+# ago; the server drops a stale one after about 75 s).
+ALREADY_SIGNED_IN = 6
 
 
 def check_name_and_password(name, password):
@@ -236,7 +245,7 @@ class ShadnetSession:
         code = body[0] if body else 1
         if code:
             raise AccountError(t(_FRIEND_ERRORS[code]) if code in _FRIEND_ERRORS else
-                               t('shadNet error {code}.', code=code))
+                               t('shadNet error {code}.', code=code), code=code)
 
     @staticmethod
     def _parse_login(body):

@@ -12,6 +12,8 @@
 #include <unistd.h>
 #endif
 
+#include <atomic>
+#include <cstdio>
 #include <common/singleton.h>
 #include "common/logging/log.h"
 #include "core/emulator_settings.h"
@@ -96,7 +98,17 @@ int PS4_SYSV_ABI sceNetCtlUnregisterCallbackV6() {
 }
 
 int PS4_SYSV_ABI sceNetCtlCheckCallback() {
-    LOG_DEBUG(Lib_NetCtl, "(STUBBED) called");
+    // lbppc (#91): after a failed sign-in, the registered callbacks hear that the cable is unplugged
+    // (as offline play's runtime netctl tells them), and plugged in again when a later sign-in
+    // succeeds: LBP3 then stops "connecting" and goes on offline.
+    static std::atomic<bool> told_up{true};
+    const bool up = EmulatorSettings.IsNetworkUpForGame() || !EmulatorSettings.IsConnectedToNetwork();
+    if (told_up.exchange(up) != up) {
+        std::printf(up ? "Online: signed in after all; the network is back for the game\n"
+                       : "Online: sign-in failed; the game goes on offline "
+                         "(LBPPC_SIGNIN_FAIL_OFFLINE=0 keeps it waiting)\n");
+        netctl.CheckCallback();
+    }
     return ORBIS_OK;
 }
 
@@ -162,7 +174,7 @@ int PS4_SYSV_ABI sceNetCtlGetIfStat() {
 
 int PS4_SYSV_ABI sceNetCtlGetInfo(int code, OrbisNetCtlInfo* info) {
     LOG_DEBUG(Lib_NetCtl, "code = {}", code);
-    if (!EmulatorSettings.IsConnectedToNetwork()) {
+    if (!EmulatorSettings.IsNetworkUpForGame()) {
         return ORBIS_NET_CTL_ERROR_NOT_CONNECTED;
     }
 
@@ -353,7 +365,7 @@ int PS4_SYSV_ABI sceNetCtlGetScanInfoForSsidScanIpcInt() {
 }
 
 int PS4_SYSV_ABI sceNetCtlGetState(int* state) {
-    const auto connected = EmulatorSettings.IsConnectedToNetwork();
+    const auto connected = EmulatorSettings.IsNetworkUpForGame(); // lbppc: #91
     LOG_DEBUG(Lib_NetCtl, "connected = {}", connected);
     const auto current_state =
         connected ? ORBIS_NET_CTL_STATE_IPOBTAINED : ORBIS_NET_CTL_STATE_DISCONNECTED;

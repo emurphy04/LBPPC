@@ -79,6 +79,7 @@ struct Dlss::Impl {
     int frame_gen_max{};
     std::string problem;
     bool eligible{true}, instance_ready{}, device_ready{}, initialized{}, available{};
+    vk::Device device{}; ///< lbppc: the device NGX was initialized on (ShutdownFor)
 
     void Disable(std::string_view reason) {
         eligible = available = false;
@@ -189,6 +190,7 @@ void Dlss::Initialize(vk::Instance instance, vk::PhysicalDevice physical, vk::De
         return;
     }
     impl->initialized = true;
+    impl->device = device;
     if (!impl->api->Initialize(instance, physical, device,
                                VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr,
                                VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr)) {
@@ -223,7 +225,7 @@ bool Dlss::CreateFeature(vk::CommandBuffer command, const FeatureDesc& desc) {
     impl->feature.reset();
     const BbDlssFeature feature{desc.input_width,  desc.input_height, desc.output_width,
                                 desc.output_height, desc.quality,      0,
-                                0,                  desc.hdr ? 1 : 0};
+                                desc.preset,        desc.hdr ? 1 : 0};
     if (!impl->api->CreateFeature(command, &feature)) {
         return false;
     }
@@ -326,6 +328,13 @@ void Dlss::Shutdown() {
         impl->api->Shutdown();
         impl->initialized = false;
     }
+    impl->device = vk::Device{};
+}
+
+void Dlss::ShutdownFor(vk::Device device) {
+    if (impl->initialized && impl->device == device) {
+        Shutdown();
+    }
 }
 
 #else
@@ -341,6 +350,7 @@ void Dlss::AppendDeviceExtensions(vk::Instance, vk::PhysicalDevice, std::vector<
 void Dlss::Initialize(vk::Instance, vk::PhysicalDevice, vk::Device) {}
 void Dlss::Disable(const std::string&) {}
 void Dlss::Shutdown() {}
+void Dlss::ShutdownFor(vk::Device) {}
 bool Dlss::Available() const {
     return false;
 }

@@ -35,9 +35,10 @@ enum ImageFlagBits : u32 {
     GpuModified = 1 << 3, ///< Contents have been modified from the GPU
     Registered = 1 << 6,  ///< True when the image is registered
     Picked = 1 << 7,      ///< Temporary flag to mark the image as picked
+    Aliased = 1 << 8,     ///< lbp3: another image has the same guest address (alias_states)
     /// lbppc: the GPU has drawn into the image since its data was last in the buffer cache
-    /// (uploaded from it or written back to it).
-    NotInBuffer = 1 << 8,
+    /// (uploaded from it or written back to it). (Bit 8 before merge step G1; in-memory only.)
+    NotInBuffer = 1 << 9,
 };
 /// lbppc: uploads of images marked GpuDirty (reloads after buffer writes), for the Image sync log.
 inline std::atomic<u64> gpu_dirty_uploads{0}, gpu_dirty_upload_bytes{0};
@@ -146,6 +147,18 @@ struct Image {
         depth_uid = {};
     }
 
+    void AssociateStencilCopy(ImageId copy_image_id, u64 copy_image_uid) {
+        stencil_copy_id = copy_image_id;
+        stencil_copy_uid = copy_image_uid;
+        // Different from ds_write_stamp so the first use records a copy.
+        stencil_copy_stamp = ds_write_stamp + 1;
+    }
+
+    void DisassociateStencilCopy() {
+        stencil_copy_id = {};
+        stencil_copy_uid = {};
+    }
+
     ImageView& FindView(const ImageViewInfo& view_info, bool ensure_guest_samples = true);
 
     using Barriers = boost::container::small_vector<vk::ImageMemoryBarrier2, 32>;
@@ -155,7 +168,7 @@ struct Image {
 
 public:
     struct BackingImage;
-    // bbport: fields every binding of the image reads, together ahead of the large ImageInfo
+    // lbp3: fields every binding of the image reads, together ahead of the large ImageInfo
     // (they were spread over several cache lines: one miss each per texture per draw).
     ImageFlagBits flags = ImageFlagBits::Dirty;
     struct {
@@ -171,15 +184,29 @@ public:
         u32 depth_target : 1;
         u32 vo_surface : 1;
     } usage{};
-    bool scene_proxy = false; ///< bbport: SceneTargets holds a reduced-size proxy of it
+    bool scene_proxy = false; ///< lbp3: SceneTargets holds a reduced-size proxy of it
     /// bbport: no GPU memory for the image when it was created (RetryAllocation).
     bool allocation_failed = false;
+    /// lbp3 (F36): the last GPU write of the whole image was a compute surface fill of
+    /// `fill_value` (every dword); its refresh can be a clear instead of a buffer copy.
+    bool fill_pending = false;
+    u32 fill_value = 0;
+    /// lbp3: lbp3 F85 trace (LBP3_F85_TRACE=1): the last operation that could change the
+    /// contents (F masked fill, U upload, C/K fill clears, R render, W storage, H hash skip),
+    /// its pixel shader (renders) and the guest present it happened in; the ops after the
+    /// last applied masked fill (one letter each, capped).
+    char f85_op = 'N';
+    u64 f85_ps = 0;
+    u64 f85_present = 0;
+    u64 f85_fill_present = ~0ull;
+    char f85_since_fill[160]{};
+    u8 f85_since_len = 0;
     VAddr track_addr = 0;
     VAddr track_addr_end = 0;
     VAddr guest_begin = 0; ///< info.guest_address
     VAddr guest_end = 0;   ///< info.guest_address + info.guest_size
     BackingImage* backing{};
-    /// bbport: gc tick of the last LRU touch; skips the LRU list (a cache miss) when current.
+    /// lbp3: gc tick of the last LRU touch; skips the LRU list (a cache miss) when current.
     mutable u64 lru_touched_tick = ~0ULL;
     u64 tick_accessed_last{};
     /// lbppc: order of the last binding that let the GPU write the image (NotInBuffer), so images
@@ -188,12 +215,22 @@ public:
     ImageId depth_id{};
     u64 depth_uid{};
     u64 image_uid{};
+    /// lbp3: order of the last GPU write, to sync images sharing memory (texture_cache.h).
+    u64 alias_generation{};
+    u64 atlas_synced_generation{}; ///< lbp3 B1-RENDER ATLAS: alias_generation counter at the last row-tile sync
+    bool atlas_dirty{false}; ///< lbp3 B1-RENDER ATLAS: a render target inside this image was drawn since
 
     ImageInfo info;
     Vulkan::Runtime* runtime;
     Common::SlotVector<ImageView>* slot_image_views;
     vk::ImageAspectFlags aspect_mask = vk::ImageAspectFlagBits::eColor;
     vk::SampleCountFlags supported_samples = vk::SampleCountFlagBits::e1;
+    // Staged color copy of the stencil aspect, for reads through a color format.
+    ImageId stencil_copy_id{};
+    u64 stencil_copy_uid{};
+    u64 stencil_copy_stamp{};
+    // Bumped when the depth/stencil contents may have changed; the staged copy refreshes on it.
+    u64 ds_write_stamp{};
 
     vk::ImageUsageFlags usage_flags;
     vk::FormatFeatureFlags2 format_features;
@@ -208,12 +245,13 @@ public:
         std::vector<State> subresource_states;
         boost::container::small_vector<ImageViewInfo, 4> image_view_infos;
         boost::container::small_vector<ImageViewId, 4> image_view_ids;
-        u32 last_view = 0; ///< bbport: index of the view FindView returned last
+        u32 last_view = 0; ///< lbp3: index of the view FindView returned last
         u32 num_samples;
     };
     std::deque<BackingImage> backing_images;
     boost::container::static_vector<u64, 16> mip_hashes{};
     u64 lru_id{};
+    u64 last_gpu_write_epoch{}; ///< sgdc3: frame epoch of the last GPU write (TextureCache)
     u64 hash{};
 
 private:

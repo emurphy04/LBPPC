@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <cstdlib>
 #include "common/assert.h"
 #include "shader_recompiler/ir/ir_emitter.h"
 #include "shader_recompiler/ir/opcodes.h"
@@ -91,6 +93,18 @@ void RingAccessElimination(const IR::Program& program, const RuntimeInfo& runtim
     case HwStage::Geometry: {
         const auto& gs_info = runtime_info.hw.gs;
         info.gs_copy_data = Shader::ParseCopyShader(gs_info.vs_copy);
+        static const bool clamp_wanted = [] {
+            const char* env = std::getenv("LBP3_GS_CLAMP");
+            return !env || *env != '0';
+        }();
+        info.gs_output_vertices =
+            clamp_wanted && info.gs_copy_data.output_vertices
+                ? std::min(gs_info.output_vertices, info.gs_copy_data.output_vertices)
+                : gs_info.output_vertices;
+        if (info.gs_output_vertices != gs_info.output_vertices) {
+            LOG_WARNING(Render_Vulkan, "GS OutputVertices {} clamped to the copy shader's {}",
+                        gs_info.output_vertices, info.gs_output_vertices);
+        }
 
         u32 dwords_per_vertex = gs_info.out_vertex_data_size;
         if (info.gs_copy_data.num_comps && info.gs_copy_data.num_comps > dwords_per_vertex) {

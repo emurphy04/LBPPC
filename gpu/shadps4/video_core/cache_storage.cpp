@@ -7,6 +7,7 @@
 #include "common/thread.h"
 #include "core/emulator_settings.h"
 
+#include "video_core/cache_pairing.h"
 #include "video_core/cache_storage.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
@@ -21,19 +22,30 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace {
 
 std::mutex submit_mutex{};
-u32 num_requests{};
+// lbppc (A10): raised under submit_mutex by the submitters, lowered by the writer without it: a
+// plain u32 could lose a change (a request then waited for the next one, or the writer spun).
+std::atomic<u32> num_requests{};
 std::condition_variable_any request_cv{};
 std::queue<std::packaged_task<void()>> req_queue{};
 std::mutex m_request{};
 
 mz_zip_archive zip_ar{};
 bool ar_is_read_only{true};
+
+// lbppc (A10): the one process that writes this cache folder (see CachePairing::WriterLock).
+CachePairing::WriterLock writer_lock{};
+bool cache_writer{true};
+CachePairing::LockState lock_state{CachePairing::LockState::Writer};
 
 // bbport: cache statistics (BB_CACHE_STATS=1). Counted on the loading threads, so atomics.
 struct CacheStats {
@@ -63,44 +75,84 @@ u64 CacheMaxBytes() {
     return limit;
 }
 
+// lbppc (A10): by whole permutations (CachePairing::PlanPrune). One file at a time by age took a
+// permutation's code (written first, so older) and left its metadata, or the other way round;
+// it also took the profile and build marks (the oldest files), so the next start saw a new cache.
+// Leftover temporary files (a game ended during a write) go too.
 void PruneCache(const std::filesystem::path& dir) {
-    const u64 limit = CacheMaxBytes();
-    if (limit == 0) {
-        return;
-    }
     std::error_code error;
-    std::vector<std::pair<std::filesystem::file_time_type, std::pair<u64, std::filesystem::path>>> files;
+    std::vector<CachePairing::FileEntry> files;
     u64 total = 0;
     for (const auto& entry : std::filesystem::directory_iterator{dir, error}) {
-        if (!entry.is_regular_file(error)) {
+        std::error_code entry_error;
+        if (!entry.is_regular_file(entry_error)) {
             continue;
         }
-        const auto size = static_cast<u64>(entry.file_size(error));
-        if (error) {
+        const auto size = static_cast<u64>(entry.file_size(entry_error));
+        const auto time = entry.last_write_time(entry_error);
+        if (entry_error) {
             continue;
         }
         total += size;
-        files.emplace_back(entry.last_write_time(error), std::pair<u64, std::filesystem::path>{size, entry.path()});
+        files.push_back({entry.path().filename().string(), size,
+                         static_cast<std::int64_t>(time.time_since_epoch().count())});
     }
-    if (total <= limit) {
+    const u64 limit = CacheMaxBytes();
+    const auto plan = CachePairing::PlanPrune(files, limit);
+    if (plan.empty()) {
         return;
     }
-    std::sort(files.begin(), files.end(),
-              [](const auto& a, const auto& b) { return a.first < b.first; });
-    // Leave some headroom so the sweep does not run on every start.
-    const u64 target = limit - limit / 10;
+    std::unordered_map<std::string, u64> sizes;
+    for (const auto& f : files) {
+        sizes.emplace(f.name, f.size);
+    }
     u64 removed = 0;
-    for (const auto& [time, info] : files) {
-        if (total <= target) {
-            break;
-        }
-        if (std::filesystem::remove(info.second, error)) {
-            total -= std::min(total, info.first);
+    for (const auto& name : plan) {
+        if (std::filesystem::remove(dir / name, error)) {
+            total -= std::min(total, sizes[name]);
             ++removed;
         }
     }
     LOG_WARNING(Render, "Shader cache pruned: {} file(s) removed, {} MiB left (cap {} MiB)", removed,
                 total >> 20, limit >> 20);
+}
+
+// lbppc (A10): written beside and renamed into place, so a game that ends during the write never
+// leaves a truncated blob; a temporary file that cannot be put in place is removed.
+template <typename T>
+bool WriteFileAtomic(const std::filesystem::path& path, const std::vector<T>& v) {
+    using namespace Common::FS;
+    auto temp{path};
+    temp += ".tmp";
+    std::error_code error;
+    {
+        auto file = IOFile{temp, FileAccessMode::Create};
+        if (!file.IsOpen()) {
+            return false;
+        }
+        if (file.Write(v) != v.size()) {
+            file.Close();
+            std::filesystem::remove(temp, error);
+            return false;
+        }
+    }
+    std::filesystem::rename(temp, path, error);
+    if (error) {
+        std::filesystem::remove(temp, error);
+        return false;
+    }
+    cache_stats.written_bytes += v.size() * sizeof(T);
+    return true;
+}
+
+void Submit(std::packaged_task<void()>&& request) {
+    {
+        std::scoped_lock lock{m_request};
+        req_queue.emplace(std::move(request));
+    }
+    std::scoped_lock lk{submit_mutex};
+    ++num_requests;
+    request_cv.notify_one();
 }
 
 } // namespace
@@ -113,7 +165,7 @@ void ProcessIO(const std::stop_token& stoken) {
     while (!stoken.stop_requested()) {
         {
             std::unique_lock lk{submit_mutex};
-            Common::CondvarWait(request_cv, lk, stoken, [&] { return num_requests; });
+            Common::CondvarWait(request_cv, lk, stoken, [&] { return num_requests.load() != 0; });
         }
 
         if (stoken.stop_requested()) {
@@ -140,8 +192,6 @@ void ProcessIO(const std::stop_token& stoken) {
         }
     }
 }
-
-constexpr const char* DriverCacheExtension = ".vkcache";
 
 constexpr std::string GetBlobFileExtension(BlobType type) {
     switch (type) {
@@ -177,6 +227,35 @@ void DataBase::Open() {
     if (const char* override_dir = std::getenv("BB_CACHE_DIR"); override_dir != nullptr && *override_dir != '\0') {
         cache_root = std::filesystem::u8path(override_dir);
     }
+    // lbppc (A10): two games on one cache folder (two installs sharing BB_CACHE_DIR, a start
+    // while the last one is still closing) each numbered permutations without the other and
+    // interleaved their writes. The first holds the folder; a second reads it and writes nothing.
+    {
+        std::error_code error;
+        std::filesystem::create_directories(cache_root, error);
+        auto lock_path = cache_root / game_info.GameSerial();
+        lock_path += ".lock";
+        // A game still closing holds it for a moment: waited for, up to 5 s.
+        lock_state = writer_lock.AcquireWaiting(lock_path, 5000, 100, [](int ms) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+        });
+        cache_writer = lock_state == CachePairing::LockState::Writer;
+        if (!cache_writer) {
+            if (lock_state == CachePairing::LockState::Busy) {
+                std::printf("Pipeline cache: another game is using %s: this one reads it and "
+                            "saves nothing to it\n",
+                            cache_root.string().c_str());
+            } else {
+                std::printf("Pipeline cache: cannot write in %s (read-only folder or no "
+                            "permission): the cache is read and nothing is saved to it\n",
+                            cache_root.string().c_str());
+            }
+            std::fflush(stdout);
+            if (EmulatorSettings.IsPipelineCacheArchived()) {
+                return; // an archive is rewritten by its writer: not opened at all
+            }
+        }
+    }
     if (EmulatorSettings.IsPipelineCacheArchived()) {
         mz_zip_zero_struct(&zip_ar);
 
@@ -195,7 +274,9 @@ void DataBase::Open() {
         if (!std::filesystem::exists(cache_path)) {
             std::filesystem::create_directories(cache_path);
         }
-        PruneCache(cache_path);
+        if (cache_writer) {
+            PruneCache(cache_path);
+        }
     }
 
     io_worker = std::jthread{ProcessIO};
@@ -230,46 +311,31 @@ void DataBase::Close() {
     LOG_INFO(Render, "Cache dumped");
 }
 
+// Runs on the writer thread: one blob, in place when this returns true.
+template <typename T>
+bool WriteBlob(BlobType type, std::filesystem::path path, const std::vector<T>& v) {
+    path.replace_extension(GetBlobFileExtension(type));
+    if (EmulatorSettings.IsPipelineCacheArchived()) {
+        ASSERT_MSG(!ar_is_read_only,
+                   "The archive is read-only. Did you forget to call `FinishPreload`?");
+        if (!mz_zip_writer_add_mem(&zip_ar, path.string().c_str(), v.data(), v.size() * sizeof(T),
+                                   MZ_BEST_COMPRESSION)) {
+            LOG_ERROR(Render, "Failed to add {} to the archive", path.string().c_str());
+            return false;
+        }
+        return true;
+    }
+    // bbport: write beside and rename into place (WriteFileAtomic).
+    return WriteFileAtomic(path, v);
+}
+
 template <typename T>
 bool WriteVector(const BlobType type, std::filesystem::path&& path_, std::vector<T>&& v) {
-    {
-        auto request = std::packaged_task<void()>{[=]() {
-            auto path{path_};
-            path.replace_extension(GetBlobFileExtension(type));
-            if (EmulatorSettings.IsPipelineCacheArchived()) {
-                ASSERT_MSG(!ar_is_read_only,
-                           "The archive is read-only. Did you forget to call `FinishPreload`?");
-                if (!mz_zip_writer_add_mem(&zip_ar, path.string().c_str(), v.data(),
-                                           v.size() * sizeof(T), MZ_BEST_COMPRESSION)) {
-                    LOG_ERROR(Render, "Failed to add {} to the archive", path.string().c_str());
-                }
-            } else {
-                // bbport: write beside and rename into place, so a game that ends during the
-                // write (the queue is not drained at exit) never leaves a truncated blob that
-                // the next start would load.
-                using namespace Common::FS;
-                auto temp{path};
-                temp += ".tmp";
-                {
-                    const auto file = IOFile{temp, FileAccessMode::Create};
-                    if (!file.IsOpen() || file.Write(v) != v.size()) {
-                        return;
-                    }
-                }
-                std::error_code error;
-                std::filesystem::rename(temp, path, error);
-                if (!error) {
-                    cache_stats.written_bytes += v.size() * sizeof(T);
-                }
-            }
-        }};
-        std::scoped_lock lock{m_request};
-        req_queue.emplace(std::move(request));
+    if (!cache_writer) {
+        return false;
     }
-
-    std::scoped_lock lk{submit_mutex};
-    ++num_requests;
-    request_cv.notify_one();
+    Submit(std::packaged_task<void()>{
+        [type, path = std::move(path_), v = std::move(v)]() { WriteBlob(type, path, v); }});
     return true;
 }
 
@@ -329,6 +395,26 @@ bool DataBase::Save(BlobType type, const std::string& name, std::vector<u32>&& d
     return WriteVector(type, std::move(path), std::move(data));
 }
 
+bool DataBase::SavePair(const std::string& code_name, std::vector<u32>&& code,
+                        const std::string& meta_name, std::vector<u8>&& meta) {
+    if (!opened || !cache_writer) {
+        return false;
+    }
+    const bool archived = EmulatorSettings.IsPipelineCacheArchived();
+    auto code_path = archived ? std::filesystem::path{code_name} : cache_path / code_name;
+    auto meta_path = archived ? std::filesystem::path{meta_name} : cache_path / meta_name;
+    Submit(std::packaged_task<void()>{[code_path = std::move(code_path),
+                                       meta_path = std::move(meta_path), code = std::move(code),
+                                       meta = std::move(meta)]() {
+        // The metadata is the pair's commit record: never put in place over code that is not
+        // its own (a code file that could not be written keeps whatever was there).
+        if (WriteBlob(BlobType::ShaderBinary, code_path, code)) {
+            WriteBlob(BlobType::ShaderMeta, meta_path, meta);
+        }
+    }});
+    return true;
+}
+
 void DataBase::Load(BlobType type, const std::string& name, std::vector<u8>& data) {
     if (!opened) {
         return;
@@ -349,7 +435,50 @@ void DataBase::Load(BlobType type, const std::string& name, std::vector<u32>& da
     return LoadVector(type, path, data);
 }
 
-void DataBase::ForEachBlob(BlobType type, const std::function<void(std::vector<u8>&& data)>& func) {
+size_t DataBase::CountBlobs(BlobType type) {
+    const auto& ext = GetBlobFileExtension(type);
+    size_t count = 0;
+    if (EmulatorSettings.IsPipelineCacheArchived()) {
+        const auto num_files = mz_zip_reader_get_num_files(&zip_ar);
+        for (int index = 0; index < num_files; ++index) {
+            std::array<char, MZ_ZIP_MAX_ARCHIVE_FILENAME_SIZE> file_name{};
+            mz_zip_reader_get_filename(&zip_ar, index, file_name.data(), file_name.size());
+            count += std::string{file_name.data()}.ends_with(ext);
+        }
+        return count;
+    }
+    std::error_code error;
+    for (const auto& entry : std::filesystem::directory_iterator{cache_path, error}) {
+        count += entry.path().extension().string().ends_with(ext);
+    }
+    return count;
+}
+
+std::vector<std::string> DataBase::ListBlobs(BlobType type, const std::string& dir) {
+    // lbp3 F77 STAGECACHE: the stage records live in their own folder, so listing them does
+    // not walk the tens of thousands of legacy blobs beside them.
+    std::vector<std::string> names;
+    if (!opened || EmulatorSettings.IsPipelineCacheArchived()) {
+        return names;
+    }
+    const auto ext = "." + GetBlobFileExtension(type);
+    const auto path = cache_path / dir;
+    std::error_code error;
+    std::filesystem::create_directories(path, error);
+    for (const auto& entry : std::filesystem::directory_iterator{path, error}) {
+        if (entry.path().extension().string() == ext) {
+            names.push_back(entry.path().stem().string());
+        }
+    }
+    return names;
+}
+
+bool DataBase::ConcurrentReads() const {
+    return !EmulatorSettings.IsPipelineCacheArchived();
+}
+
+void DataBase::ForEachBlob(BlobType type, const std::function<void(std::vector<u8>&& data)>& func,
+                           const std::function<bool()>& stop) {
     const auto& ext = GetBlobFileExtension(type);
     if (EmulatorSettings.IsPipelineCacheArchived()) {
         const auto num_files = mz_zip_reader_get_num_files(&zip_ar);
@@ -367,6 +496,9 @@ void DataBase::ForEachBlob(BlobType type, const std::function<void(std::vector<u
         }
     } else {
         for (const auto& file_name : std::filesystem::directory_iterator{cache_path}) {
+            if (stop && stop()) {
+                return;
+            }
             if (file_name.path().extension().string().ends_with(ext)) {
                 using namespace Common::FS;
                 const auto& file = IOFile{file_name, FileAccessMode::Read};
@@ -380,6 +512,9 @@ void DataBase::ForEachBlob(BlobType type, const std::function<void(std::vector<u
     }
 }
 
+// bbport: the Vulkan driver's pipeline cache file, beside the blobs (kept by Clear()).
+constexpr const char* DriverCacheExtension = ".vkcache";
+
 std::filesystem::path DataBase::DriverCachePath() const {
     if (EmulatorSettings.IsPipelineCacheArchived()) {
         return std::filesystem::path{cache_path}.replace_extension(DriverCacheExtension);
@@ -387,8 +522,20 @@ std::filesystem::path DataBase::DriverCachePath() const {
     return cache_path / (std::string{"driver"} + DriverCacheExtension);
 }
 
+bool DataBase::IsWriter() const {
+    return cache_writer;
+}
+
+const char* DataBase::NotWriterReason() const {
+    if (cache_writer) {
+        return "";
+    }
+    return lock_state == CachePairing::LockState::Busy ? "another game holds it"
+                                                       : "its folder cannot be written";
+}
+
 void DataBase::Clear() {
-    if (!opened || EmulatorSettings.IsPipelineCacheArchived()) {
+    if (!opened || !cache_writer || EmulatorSettings.IsPipelineCacheArchived()) {
         return;
     }
     std::error_code ec;
@@ -400,6 +547,38 @@ void DataBase::Clear() {
         }
     }
     LOG_WARNING(Render, "Pipeline cache cleared ({} files): it is rebuilt for this build", removed);
+}
+
+void DataBase::Flush() {
+    Drain(std::chrono::milliseconds::max());
+}
+
+bool DataBase::Drain(std::chrono::milliseconds timeout) {
+    if (!opened) {
+        return true;
+    }
+    // The writer thread runs requests in order: once this one has run, the earlier ones have.
+    // (It takes each request's future itself, so the signal is a promise of its own.)
+    auto signal = std::make_shared<std::promise<void>>();
+    auto done = signal->get_future();
+    Submit(std::packaged_task<void()>{[signal] { signal->set_value(); }});
+    if (timeout == std::chrono::milliseconds::max()) {
+        done.wait();
+        return true;
+    }
+    return done.wait_for(timeout) == std::future_status::ready;
+}
+
+void DataBase::Remove(BlobType type, const std::string& name) {
+    if (!opened || !cache_writer || EmulatorSettings.IsPipelineCacheArchived()) {
+        return;
+    }
+    auto path = cache_path / name;
+    path.replace_extension(GetBlobFileExtension(type));
+    Submit(std::packaged_task<void()>{[path]() {
+        std::error_code error;
+        std::filesystem::remove(path, error);
+    }});
 }
 
 void DataBase::FinishPreload() {

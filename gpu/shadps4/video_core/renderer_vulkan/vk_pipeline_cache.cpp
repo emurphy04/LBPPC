@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include "bbport_write_log.h"
+#include <bit>
+#include <cstdio>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -28,13 +32,20 @@
 #include "video_core/cache_storage.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/motion_history.h"
+#include "video_core/renderer_vulkan/scene_profile.h"
 #include "video_core/renderer_vulkan/vk_draw_prep.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_serialization.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
+#include "shader_recompiler/frontend/render_scale.h"
 
 namespace Vulkan {
+
+// lbp3 F111 THUMBWAIT (merge G1): armed by their rasterizer / texture cache for the Pod thumbnail;
+// their pipeline cache made every draw wait for its pipeline until this frame. LBPPC's pipeline
+// cache (kept for A4) does not read it yet: the 8 ms wait (#76) applies as before.
+std::atomic<u64> g_f111_wait_until_frame{0};
 
 using Shader::HwStage;
 using Shader::Output;
@@ -287,6 +298,9 @@ struct PipelineCache::BuildWorkers {
     std::condition_variable_any cv;
     std::deque<GraphicsPipeline*> queue;
     std::vector<std::jthread> threads;
+    // lbppc (#76): told after each build, for the GPU thread's short wait (WaitForBuild).
+    std::mutex done_mutex;
+    std::condition_variable done_cv;
 
     explicit BuildWorkers(std::atomic<u32>& done) {
         // A few cores: the game's own threads and the GPU thread keep the rest.
@@ -307,16 +321,24 @@ struct PipelineCache::BuildWorkers {
                     }
                     pipeline->BuildDeferred();
                     done.fetch_add(1, std::memory_order_release);
+                    { std::scoped_lock done_lock{done_mutex}; }
+                    done_cv.notify_all();
                 }
             });
         }
         std::printf("Pipelines: built in the background on %u threads\n", count);
     }
 
-    void Submit(GraphicsPipeline* pipeline) {
+    // lbppc: a pipeline the game is drawing with goes before the shader list's (built ahead of
+    // use, up to thousands of them after a new area): its draws are skipped until it is built.
+    void Submit(GraphicsPipeline* pipeline, bool urgent = false) {
         {
             std::scoped_lock lock{mutex};
-            queue.push_back(pipeline);
+            if (urgent) {
+                queue.push_front(pipeline);
+            } else {
+                queue.push_back(pipeline);
+            }
         }
         cv.notify_one();
     }
@@ -416,6 +438,61 @@ const GraphicsPipeline* Usable(const GraphicsPipeline* pipeline) {
     return pipeline && pipeline->IsBuilt() && pipeline->IsValid() ? pipeline : nullptr;
 }
 } // namespace
+
+void PipelineCache::SubmitBackgroundBuild(GraphicsPipeline* pipeline) {
+    if (!build_workers) {
+        build_workers = std::make_unique<BuildWorkers>(async_done);
+    }
+    build_workers->Submit(pipeline);
+}
+
+bool PipelineCache::WaitForBuild(const GraphicsPipeline* pipeline) {
+    using Clock = std::chrono::steady_clock;
+    // lbppc (#76): up to this much waiting per 33 ms (one game frame); 0: no waiting (skipped
+    // until built, as before). The rest still builds in the background.
+    static const auto budget = [] {
+        const char* env = std::getenv("LBPPC_PIPELINE_WAIT_MS");
+        const long ms = env && *env ? std::strtol(env, nullptr, 10) : 8;
+        return std::chrono::milliseconds(std::clamp(ms, 0L, 30L));
+    }();
+    const auto now = Clock::now();
+    if (now - wait_report >= std::chrono::seconds(1)) {
+        if (skipped_building || wait_count) {
+            std::printf("Pipelines: last second %u draws skipped while building; %u waits, %u "
+                        "drawn in time, %.1f ms waited\n",
+                        skipped_building, wait_count, wait_made, double(wait_us) / 1000.0);
+        }
+        wait_report = now;
+        skipped_building = wait_count = wait_made = 0;
+        wait_us = 0;
+    }
+    if (!pipeline || pipeline->IsBuilt()) {
+        return pipeline != nullptr;
+    }
+    if (now - wait_window >= std::chrono::milliseconds(33)) {
+        wait_window = now;
+        wait_spent = {};
+    }
+    if (!build_workers || budget.count() == 0 || wait_spent >= budget) {
+        ++skipped_building;
+        return false;
+    }
+    ++wait_count;
+    {
+        std::unique_lock lock{build_workers->done_mutex};
+        build_workers->done_cv.wait_until(lock, now + (budget - wait_spent),
+                                          [pipeline] { return pipeline->IsBuilt(); });
+    }
+    const auto spent = Clock::now() - now;
+    wait_spent += spent;
+    wait_us += u64(std::chrono::duration_cast<std::chrono::microseconds>(spent).count());
+    if (!pipeline->IsBuilt()) {
+        ++skipped_building;
+        return false;
+    }
+    ++wait_made;
+    return true;
+}
 
 void PipelineCache::FinishAsyncBuilds() {
     async_seen = async_done.load(std::memory_order_acquire);
@@ -604,10 +681,14 @@ const GraphicsPipeline* PipelineCache::TryPreparedPipeline(const PreparedDraw& p
 }
 
 const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectParams params,
-                                                           const PreparedDraw* prepared) {
+                                                           const PreparedDraw* prepared,
+                                                           [[maybe_unused]] bool indirect) {
     used_prepared = nullptr;
     if (!async_builds.empty() && async_done.load(std::memory_order_acquire) != async_seen) {
         FinishAsyncBuilds();
+    }
+    if (list_build_pending) {
+        BuildListedPipelines(); // lbppc: the shader list's pipelines a new program completed
     }
     if (prepared) {
         if (const auto* pipeline = TryPreparedPipeline(*prepared)) {
@@ -618,6 +699,64 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
     sel.draw_indirect_params = params;
     if (!RefreshGraphicsKey(sel)) {
         return nullptr;
+    }
+    // lbppc (#68): a pipeline kept unusable (empty, or built without a driver pipeline) skips its
+    // pass for the whole session, and a skipped pass leaves another's picture on screen. It is
+    // made again once, from this draw's state (no longer in the background builds' list).
+    if (const auto found = graphics_pipelines.find(sel.graphics_key);
+        found != graphics_pipelines.end() &&
+        (!found->second || (found->second->IsBuilt() && !found->second->IsValid() &&
+                            // lbppc (#66/#53): a build the driver's compiler crashed in is not tried again
+                            found->second->build_result != BbCompileLog::kCompilerFault))) {
+        const u64 key_hash = std::hash<GraphicsPipelineKey>{}(sel.graphics_key);
+        const auto* stale = found->second.get();
+        const bool building =
+            std::ranges::any_of(async_builds, [&](const AsyncBuild& b) { return b.pipeline == stale; });
+        // lbppc (#68/#82/#46): a cached pipeline that cannot be used is not loaded again at the next
+        // start (its key file goes); if the one made again at use fails as well, the stages' cached
+        // code is suspect too: their metadata goes, so the next start compiles them from the game's
+        // code. (A skipped SMAANeighbourBlend left SMAA's edge texture on screen, red and green
+        // edges on black, on every start until the cache was deleted.) LBPPC_CACHE_HEAL=1: on
+        // (off by default: not yet seen working in the game, where no pipeline was refused).
+        static const bool heal = [] {
+            const char* env = std::getenv("LBPPC_CACHE_HEAL");
+            return env && env[0] == '1';
+        }();
+        if (heal && !building) {
+            if (stale && (stale->origin & 1) && cache_suspects.insert(key_hash).second) {
+                Storage::DataBase::Instance().Remove(Storage::BlobType::PipelineKey,
+                                                     fmt::format("g_{:#018x}", key_hash));
+            } else if (retried_pipelines.contains(key_hash) && cache_suspects.contains(key_hash) &&
+                       cache_healed.insert(key_hash).second) {
+                std::string stages;
+                for (const u64 perm_hash : sel.graphics_key.stage_hashes) {
+                    if (perm_hash) {
+                        Storage::DataBase::Instance().Remove(Storage::BlobType::ShaderMeta,
+                                                             fmt::format("{:#018x}", perm_hash));
+                        stages += fmt::format(" {:016x}", perm_hash);
+                    }
+                }
+                std::printf("GPU: pipeline %016llx from the cache still unusable when made again: its "
+                            "stages' cached code is dropped for the next start:%s\n",
+                            (unsigned long long)key_hash, stages.c_str());
+                std::fflush(stdout);
+            }
+        }
+        if (!building && retried_pipelines.insert(key_hash).second &&
+            retried_pipelines.size() <= 256) {
+            std::printf("GPU: pipeline %016llx unusable (%s), made again\n",
+                        (unsigned long long)key_hash,
+                        !stale ? "empty"
+                               : fmt::format("made {}{}, driver {}",
+                                             stale->origin & 1 ? "from the cache" : "at use",
+                                             stale->origin & 2 ? " in the background" : "",
+                                             stale->build_ran
+                                                 ? fmt::format("returned {}", stale->build_result)
+                                                 : std::string("not called"))
+                                     .c_str());
+            std::fflush(stdout);
+            graphics_pipelines.erase(found);
+        }
     }
     const auto [it, is_new] = graphics_pipelines.try_emplace(sel.graphics_key);
     if (is_new) {
@@ -635,8 +774,14 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
                 build_workers = std::make_unique<BuildWorkers>(async_done);
             }
             async_builds.push_back({sel.graphics_key, pipeline_hash, sdata, it.value().get()});
-            build_workers->Submit(it.value().get());
+            build_workers->Submit(it.value().get(), true);
             sel.fetch_shader.reset();
+            if (WaitForBuild(it.value().get())) {
+                if (const auto* usable = Usable(it->second.get())) {
+                    return usable;
+                }
+            }
+            NoteUnusable(sel.graphics_key, it.value().get());
             return nullptr;
         }
         // bbport: the driver could not create it. An empty entry keeps the key from being
@@ -661,7 +806,64 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
         }
         sel.fetch_shader.reset();
     }
-    return Usable(it->second.get());
+    const GraphicsPipeline* usable = Usable(it->second.get());
+    if (!usable && it->second && !it->second->IsBuilt() && WaitForBuild(it->second.get())) {
+        usable = Usable(it->second.get());
+    }
+    if (!usable) {
+        NoteUnusable(it->first, it->second.get());
+    }
+    return usable;
+}
+
+void PipelineCache::NoteUnusable(const GraphicsPipelineKey& key,
+                                 const GraphicsPipeline* pipeline) {
+    using Clock = std::chrono::steady_clock;
+    const u64 hash = std::hash<GraphicsPipelineKey>{}(key);
+    if (unusable_reported.contains(hash)) {
+        return;
+    }
+    const auto now = Clock::now();
+    if (unusable_since.size() > 4096) {
+        unusable_since.clear(); // a bound; a pipeline skipped that long is met again
+    }
+    auto [it, is_new] = unusable_since.try_emplace(hash, Unusable{now, now});
+    // Skipped draws in a row: one not met for a second starts over (it was usable in between,
+    // or its pass was not drawn).
+    if (is_new || now - it->second.last > std::chrono::seconds(1)) {
+        it->second = {now, now};
+        return;
+    }
+    it->second.last = now;
+    if (now - it->second.first < std::chrono::seconds(3)) {
+        return;
+    }
+    unusable_since.erase(it);
+    unusable_reported.insert(hash);
+    if (unusable_reported.size() > 20) {
+        return; // a cold start on a slow GPU: the first ones say enough
+    }
+    // (An empty entry: its build failed or it was dropped; a built one without a pipeline: the
+    // driver refused it.)
+    const char* why = !pipeline              ? "no pipeline kept for it"
+                      : !pipeline->IsBuilt() ? "still building in the background"
+                                             : "the driver did not build it";
+    std::string programs;
+    for (const auto* info : sel.infos) {
+        if (info) {
+            programs += fmt::format(" {:016x}", info->pgm_hash);
+        }
+    }
+    std::string made;
+    if (pipeline) {
+        made = fmt::format("; made {}{}, driver {}", pipeline->origin & 1 ? "from the cache" : "at use",
+                           pipeline->origin & 2 ? " in the background" : "",
+                           pipeline->build_ran ? fmt::format("returned {}", pipeline->build_result)
+                                               : std::string("not called"));
+    }
+    std::printf("GPU: a pipeline's draws skipped for 3 s (%s%s; %zu background builds open):%s\n",
+                why, made.c_str(), async_builds.size(), programs.c_str());
+    std::fflush(stdout);
 }
 
 const ComputePipeline* PipelineCache::GetComputePipeline() {
@@ -731,11 +933,15 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
         for (s32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS && !skip_cb_binding; ++cb) {
             bound += (regs.color_buffers[cb] && regs.color_target_mask.GetMask(cb)) ? 1 : 0;
         }
-        motion_possible = Shader::MotionVectors::positions_address != 0 && bound >= 5 &&
+        // lbppc (blur/smear fix; LittleBigPlanet 3 PC's rule, 0b07b21): LBP3 draws its scene into one colour target
+        // (scene_profile.h), the scene vertex shaders are selected by hash below, with any number of targets.
+        const bool lbp3 = SceneProfile::Lbp3ObjectMotion();
+        motion_possible = Shader::MotionVectors::positions_address != 0 && bound >= (lbp3 ? 0u : 5u) &&
                           !regs.color_buffers[Shader::MotionVectors::Output] &&
                           regs.depth_buffer.DepthValid() &&
                           regs.depth_buffer.NumSamples() == 1 && !regs.IsClipDisabled() &&
-                          regs.stage_enable.raw == AmdGpu::ShaderStageEnable::VgtStages::Vs;
+                          (regs.stage_enable.raw == AmdGpu::ShaderStageEnable::VgtStages::Vs ||
+                           (lbp3 && regs.stage_enable.raw == AmdGpu::ShaderStageEnable::VgtStages::EsGs));
     }
     sel.motion = false;
 
@@ -770,7 +976,10 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
     }
     if (motion_possible) {
         const auto* vs = sel.infos[static_cast<u32>(Shader::SwStage::Vertex)];
-        if (vs) {
+        if (vs && SceneProfile::Lbp3ObjectMotion()) {
+            // LittleBigPlanet 3: world-space vertices drawn with the camera's world-to-clip constants.
+            sel.motion = SceneProfile::ObjectMotionVs(vs->pgm_hash);
+        } else if (vs) {
             // Shaders with a bone palette (motion_history.h). Small skeletons (weapons,
             // props) also include static world pieces: the rasterizer gives those
             // history only while their constants change.
@@ -860,6 +1069,12 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
         color_buffer.swizzle = AmdGpu::IdentityMapping;
         key.write_masks[mv] = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
                               vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA;
+        // LBP3 (their rule): draws that do not write depth (glass, decals, the wall drawn behind Sackboy for his
+        // outline) must not replace the vector of the surface that holds the depth.
+        if (SceneProfile::Lbp3ObjectMotion() &&
+            !(regs.depth_control.depth_enable && regs.depth_control.depth_write_enable)) {
+            key.write_masks[mv] = {};
+        }
         key.color_samples[mv] = 1;
     }
 
@@ -903,7 +1118,12 @@ bool PipelineCache::RefreshGraphicsStages(PipelineSelection& sel) {
         std::tie(sel.infos[stage_out_idx], sel.modules[stage_out_idx], fetch_shader_,
                  key.stage_hashes[stage_out_idx]) =
             GetProgram(sel, stage_in, stage_out, params, binding);
-        if (fetch_shader_) {
+        // merge M-R2: their StageSpecialization::fetch_shader_data is no longer an optional
+        // (upstream #5112), so every stage returns fetch data, empty for stages without a fetch
+        // shader. Only the vertex stage's counts: a stage bound after it (tessellation /
+        // geometry pipelines) replaced it with empty data and the draw gave no vertex inputs
+        // (VUID-vkCmdDrawIndexed-Input-07939; device lost on the Radeon iGPU).
+        if (fetch_shader_ && stage_out == SwStage::Vertex) {
             sel.fetch_shader = fetch_shader_;
         }
         return true;
@@ -987,7 +1207,11 @@ bool PipelineCache::RefreshGraphicsStages(PipelineSelection& sel) {
     // cutscene after Rom and in normal play) has no vertex input to build: skipped.
     if (vs_info && sel.fetch_shader) {
         for (const auto& attrib : sel.fetch_shader->attributes) {
-            if (vs_info->UdPointerNull(attrib.sgpr_base)) {
+            // (merge G1: their Info has no UdPointerNull; the table pointer is read the way
+            // GetFetchShaderCode reads the fetch shader's.)
+            u64 table = 0;
+            std::memcpy(&table, &vs_info->UserData()[attrib.sgpr_base], sizeof(table));
+            if (table == 0) {
                 static std::atomic<u32> reported{0};
                 if (reported.fetch_add(1, std::memory_order_relaxed) < 5) {
                     std::printf("GPU: draw skipped: its vertex buffer table pointer is null\n");
@@ -1022,6 +1246,100 @@ bool PipelineCache::RefreshComputeKey() {
     return true;
 }
 
+std::span<const u32> ScaleScreenConstants(std::span<const u32> spv, u64 pgm_hash,
+                                          std::vector<u32>& scratch) {
+    // Found with LBPPC_CONST_SCAN at 2560x1440 (the pod): a quarter-size pass (fog and glow,
+    // drawn at full size, reading the quarter-size target by its 480x270 texel grid) left a
+    // pattern every 5.3 px that the downsample turned into 8 px stripes (#39); the final
+    // composite reads the same target with a 1/480 texel. LBPPC_SCREEN_CONSTANTS=0 leaves them;
+    // =all also scales the other passes found holding 1080p sizes (heat haze and blurs: untested).
+    static constexpr u64 fog[] = {0x33c89263dcb0a389ull, 0x5ed16706fc9e0eb1ull};
+    static constexpr u64 others[] = {0x3a0615bd0d8d3a5eull, 0xc9311bbdd52ae955ull,
+                                     0x8e1db4f9563309a5ull, 0x2949baf9d0b695fdull,
+                                     0xfdf2b5d50f5db65dull, 0x4d3d6de48b31b76aull,
+                                     0x0b2a33469cd0355aull, 0x3d19e6252d1eb891ull,
+                                     0x8079a39da0f7bae3ull};
+    struct Sizes {
+        bool on = false, all = false;
+        std::array<std::pair<u32, u32>, 12> map{}; ///< float bits: 1080p value -> session value
+    };
+    static const Sizes sizes = [] {
+        Sizes s;
+        const char* mode = std::getenv("LBPPC_SCREEN_CONSTANTS");
+        const char* res = std::getenv("LBPPC_RENDER_RES");
+        unsigned w = 0, h = 0;
+        if ((mode && mode[0] == '0') || !res || std::sscanf(res, "%ux%u", &w, &h) != 2 ||
+            (w == 1920 && h == 1080) || w < 640 || h < 360) {
+            return s;
+        }
+        s.on = true;
+        s.all = mode && std::strcmp(mode, "all") == 0;
+        // The quarter-size targets as src/probe.c makes them: scaled, never below 480x270.
+        const float qw = float(std::max(480u, unsigned((480ull * w + 960) / 1920)));
+        const float qh = float(std::max(270u, unsigned((270ull * h + 540) / 1080)));
+        const float fw = float(w), fh = float(h);
+        const std::array<std::pair<float, float>, 12> values{{
+            {1920.f, fw}, {1080.f, fh}, {1.f / 1920, 1.f / fw}, {1.f / 1080, 1.f / fh},
+            {960.f, fw / 2}, {540.f, fh / 2}, {1.f / 960, 2.f / fw}, {1.f / 540, 2.f / fh},
+            {480.f, qw}, {270.f, qh}, {1.f / 480, 1.f / qw}, {1.f / 270, 1.f / qh},
+        }};
+        for (size_t i = 0; i < values.size(); ++i) {
+            s.map[i] = {std::bit_cast<u32>(values[i].first), std::bit_cast<u32>(values[i].second)};
+        }
+        std::printf("Screen constants: listed passes use %ux%u (quarter %.0fx%.0f)%s\n", w, h, qw,
+                    qh, s.all ? ", all found passes" : "");
+        return s;
+    }();
+    if (!sizes.on || (std::ranges::find(fog, pgm_hash) == std::end(fog) &&
+                      (!sizes.all || std::ranges::find(others, pgm_hash) == std::end(others)))) {
+        return spv;
+    }
+    // merge step G4: one mechanism per program. With their decode-time rescale selected
+    // (LBPPC_SHADER_SCALE=theirs) the programs it covers are its own (their key is salted, so they
+    // never match the lists above either); ours keeps the rest (5ed16706 and the =all candidates
+    // only we list).
+    if (Shader::RenderScale::TheirsSelected() && Shader::RenderScale::Overridden(pgm_hash)) {
+        return spv;
+    }
+    // SPIR-V: a 5-word header, then instructions (word count << 16 | opcode). OpTypeFloat (22)
+    // with width 32 names the float type; OpConstant (43) of it with one value word is replaced.
+    scratch.assign(spv.begin(), spv.end());
+    std::unordered_set<u32> float32;
+    u32 scaled = 0, other_typed = 0;
+    for (size_t at = 5; at < scratch.size();) {
+        const u32 count = scratch[at] >> 16, opcode = scratch[at] & 0xffff;
+        if (count == 0 || at + count > scratch.size()) {
+            break;
+        }
+        if (opcode == 22 && count == 3 && scratch[at + 2] == 32) {
+            float32.insert(scratch[at + 1]);
+        } else if (opcode == 43 && count == 4) {
+            for (const auto& [from, to] : sizes.map) {
+                if (scratch[at + 3] == from) {
+                    if (float32.contains(scratch[at + 1])) {
+                        scratch[at + 3] = to;
+                        ++scaled;
+                    } else {
+                        ++other_typed;
+                    }
+                    break;
+                }
+            }
+        }
+        at += count;
+    }
+    static std::mutex said_mutex;
+    static std::unordered_set<u64> said;
+    {
+        std::scoped_lock lock{said_mutex};
+        if (said.insert(pgm_hash).second) {
+            std::printf("Screen constants: %016llx: %u scaled (%u not float)\n",
+                        (unsigned long long)pgm_hash, scaled, other_typed);
+        }
+    }
+    return scaled ? std::span<const u32>{scratch} : spv;
+}
+
 vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::RuntimeInfo& runtime_info,
                                               const std::span<const u32>& code, size_t perm_idx,
                                               Shader::Backend::Bindings& binding) {
@@ -1031,6 +1349,11 @@ vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::Runtim
     CompileTimer timer;
 
     const auto ir_program = Shader::TranslateProgram(code, pools, info, runtime_info, profile);
+    if (info.uses_shader_clock) {
+        // lbppc (#43 research): programs reading the GPU clock (s_memtime), by hash.
+        std::printf("Shader clock: %016llx stage %d reads the GPU clock\n",
+                    (unsigned long long)info.pgm_hash, int(info.sw_stage));
+    }
     auto spv = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime_info, ir_program, binding);
     DumpShader(spv, info.pgm_hash, info.hw_stage, perm_idx, "spv");
 
@@ -1042,7 +1365,8 @@ vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::Runtim
         LOG_INFO(Loader, "Loaded patch for {} shader {:#x}", info.hw_stage, info.pgm_hash);
         module = CompileSPV(*patch, instance.GetDevice());
     } else {
-        module = CompileSPV(spv, instance.GetDevice());
+        std::vector<u32> scaled;
+        module = CompileSPV(ScaleScreenConstants(spv, info.pgm_hash, scaled), instance.GetDevice());
     }
 
     RegisterShaderBinary(std::move(spv), info.pgm_hash, perm_idx);
@@ -1102,24 +1426,62 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
     }
 
     auto it_pgm = program_cache.find(params.hash); // this thread is the only writer
+    // lbppc diagnostics: LBPPC_CONST_SCAN=1: each new program holding words equal to a 1080p screen
+    // size constant (480, 1/480, 1920, 1/1920, ...) is named with the counts (numbers only).
+    static const bool const_scan = std::getenv("LBPPC_CONST_SCAN") != nullptr;
+    if (const_scan && it_pgm == program_cache.end()) {
+        static std::unordered_set<u64> scanned;
+        if (scanned.insert(params.hash).second) {
+            static constexpr float values[] = {1920.f, 1080.f, 960.f, 540.f, 480.f, 270.f, 640.f, 360.f,
+                                               1.f / 1920, 1.f / 1080, 1.f / 960, 1.f / 540, 1.f / 480,
+                                               1.f / 270, 1.f / 640, 1.f / 360};
+            std::string found;
+            for (const float value : values) {
+                u32 bits;
+                std::memcpy(&bits, &value, 4);
+                const auto n = std::ranges::count(params.code, bits);
+                if (n) {
+                    found += fmt::format(" {}={}", value, n);
+                }
+            }
+            if (!found.empty()) {
+                std::printf("Const scan: %016llx stage %d:%s\n", (unsigned long long)params.hash,
+                            int(sw_stage), found.c_str());
+            }
+        }
+    }
+    if (it_pgm == program_cache.end() && !list_metas.empty() && list_metas.contains(params.hash)) {
+        // lbppc: a program of the shader list, first used: its recorded permutations first, at
+        // their recorded indices, so the list's pipelines can use them.
+        InstallListedProgram(params);
+        it_pgm = program_cache.find(params.hash);
+    }
     if (it_pgm == program_cache.end()) {
         auto new_program = std::make_unique<Program>(hw_stage, sw_stage, params);
         auto start = binding;
         const auto module =
             CompileModule(new_program->info, runtime_info, params.code, 0, binding);
         auto spec = Shader::StageSpecialization(new_program->info, runtime_info, profile, start);
-        const auto perm_hash = HashCombine(params.hash, 0);
+        // lbppc (A10): not 0 when index 0 on disk holds another specialization (ChoosePermIndex).
+        bool cacheable = true;
+        const size_t perm_idx = ChoosePermIndex(params.hash, nullptr, spec, cacheable);
+        const auto perm_hash = HashCombine(params.hash, perm_idx);
 
-        RegisterShaderMeta(new_program->info, spec.fetch_shader_data, spec, perm_hash, 0);
-        new_program->AddPermut(module, std::move(spec));
+        if (cacheable) {
+            RegisterShaderMeta(new_program->info, spec.fetch_shader_data, spec, perm_hash, perm_idx);
+            RegisterAttribSharps(new_program->info, spec.fetch_shader_data, perm_hash);
+        } else {
+            DiscardShaderBinary();
+        }
+        new_program->InsertPermut(module, std::move(spec), perm_idx);
         new_program->info_template = std::make_unique<Shader::Info>(new_program->info);
         Program* program = new_program.get();
         {
             std::unique_lock lk{programs_mutex};
             program_cache.emplace(params.hash, std::move(new_program));
         }
-        return std::make_tuple(&program->info, module, program->modules[0].spec.fetch_shader_data,
-                               perm_hash);
+        return std::make_tuple(&program->info, module,
+                               program->modules[perm_idx].spec.fetch_shader_data, perm_hash);
     }
 
     auto& program = it_pgm.value();
@@ -1148,12 +1510,22 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
         program->last_used = std::distance(program->modules.begin(), it);
     }
     if (it == program->modules.end()) {
+        // lbppc (A10): the lowest index free in this session and on disk (ChoosePermIndex), not
+        // the count of this session's permutations.
+        bool cacheable = true;
+        perm_idx = ChoosePermIndex(params.hash, program.get(), spec, cacheable);
+        perm_hash = HashCombine(params.hash, perm_idx);
         auto new_info = Shader::Info(hw_stage, sw_stage, params);
         module = CompileModule(new_info, runtime_info, params.code, perm_idx, binding);
 
-        RegisterShaderMeta(info, spec.fetch_shader_data, spec, perm_hash, perm_idx);
+        if (cacheable) {
+            RegisterShaderMeta(info, spec.fetch_shader_data, spec, perm_hash, perm_idx);
+            RegisterAttribSharps(info, spec.fetch_shader_data, perm_hash);
+        } else {
+            DiscardShaderBinary();
+        }
         std::unique_lock lk{programs_mutex};
-        program->AddPermut(module, std::move(spec));
+        program->InsertPermut(module, std::move(spec), perm_idx);
     } else {
         info.AddBindings(binding);
         module = it->module;

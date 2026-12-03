@@ -72,6 +72,11 @@ A single long frame when a level starts is normal: the level's textures are uplo
 | Message | Meaning |
 |---|---|
 | `Game exited with 0xC0000005` | The game crashed (access violation). Please send a report. |
+| `Game files: N missing, N the wrong size ...` | Files LBPPC needs are missing or cut short; the lines below it name each one with the size expected and found. Extract the game and the 1.28 update again. Extra files (DLC put into the game folder) are never counted. |
+| `eboot.bin is still encrypted` | The game or update came straight from the PlayStation Store and can't run on a PC: dump it from your own PS4. |
+| `eboot.bin isn't the one of LittleBigPlanet 3 1.28` | The update in use isn't 1.28 (or its eboot.bin was mixed up with the base game's): choose the 1.28 update folder. |
+| `eboot.bin is 1.28's, but changed in places` | A patched or rebuilt eboot.bin (the line below says how many 64 KiB blocks differ). Use an unmodified 1.28 update. An eboot.bin that is only in another wrapper (a plain ELF from a PS4 dump, or a package rebuilt by another tool) is the same code and passes. |
+| `... voice files are missing or different` | Voices in a language other than English. Only a note: the game plays, and speaks English where a recording is missing. |
 | `Watchdog: N s passed; threads:` | A test run reached its time limit (`--timeout`), or the game hung. |
 | `(STUBBED) called` | The game used a PS4 function the port does not implement yet. One-off lines are harmless; send a report if one repeats constantly. |
 | `DLSS: ... missing` / `frame generation uses FSR 3.1` | The DLSS files are not installed; FSR 3.1 frame generation is used instead. |
@@ -128,5 +133,8 @@ larger.
 - **Quitting:** the pause menu has **Quit Game**; press it twice. It waits for a save in progress to finish.
 - **Display: Borderless.** In windowed mode at your screen's own size, Windows shrinks the window
   slightly and the picture is scaled down.
+- **Tilting Sackboy's head with a DualShock 4 or DualSense:** tilt the controller, as on the PS4; the Controls page's
+  Tilt rows are for keys and pads without motion sensors. If tilting does nothing, Steam Input is hiding the
+  controller's sensors: turn Steam Input off for it (or close Steam) and start the game again.
 - **The first time you see something new** the game may hitch briefly while its shaders are built;
   the next time they come from the cache.

@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <functional>
+#include <vector>
 #include <fmt/format.h>
 #include "common/elf_info.h"
 #include "common/logging/log.h"
@@ -12,6 +14,7 @@
 #include "core/libraries/net/net_p2p.h"
 #include "core/libraries/net/net_upnp.h"
 #include "core/libraries/np/np_error.h"
+#include "core/libraries/np/np_guest.h"
 #include "core/libraries/np/np_handler/np_handler.h"
 #include "core/libraries/np/np_manager.h"
 #include "core/libraries/np/np_matching2/np_matching2_internal.h"
@@ -27,6 +30,12 @@ namespace Libraries::Np {
 // first reconnect comes 2 s after the drop; a router or the provider reconnecting is back in a
 // few seconds.
 static constexpr auto kSignedOutGrace = std::chrono::seconds(20);
+// bbport: shadNet's LoginAlreadyLoggedIn (error 6): the server still holds this account's earlier
+// session (the game closed or crashed a moment ago, or the launcher's friends list was signed in;
+// the server drops a stale session within about 75 s). Tried again quietly every kAlreadyInRetry
+// for kAlreadyInQuiet before it counts as a failed sign-in.
+static constexpr auto kAlreadyInRetry = std::chrono::seconds(5);
+static constexpr auto kAlreadyInQuiet = std::chrono::seconds(90);
 
 NpHandler::NpHandler()
     : m_matching2_contexts(
@@ -210,6 +219,7 @@ void NpHandler::Initialize() {
                                 host, port));
                 break;
             }
+            TellGameOffline(); // lbppc (#91): no server, no sign-in this run
             return;
         }
     }
@@ -226,6 +236,9 @@ void NpHandler::Initialize() {
 
     if (connected_count == 0) {
         LOG_WARNING(NpHandler, "no users connected to shadNet");
+        // lbppc (#91): the game goes on offline (an "already signed in" retry may still bring it
+        // online: TryReconnect).
+        TellGameOffline();
         return;
     }
 
@@ -346,6 +359,10 @@ bool NpHandler::ConnectUser(s32 user_id, const std::string& host, u16 port, cons
     }
 
     const ShadNet::ShadNetState auth_state = client->WaitForAuthenticated();
+    if (auth_state == ShadNet::ShadNetState::FailureAlreadyIn && ScheduleAlreadyInRetry(user_id)) {
+        client->Stop();
+        return false;
+    }
     if (auth_state != ShadNet::ShadNetState::Ok) {
         LOG_ERROR(NpHandler, "user_id={} authentication failed (state={})", user_id,
                   static_cast<int>(auth_state));
@@ -538,6 +555,59 @@ bool NpHandler::MarkForReconnect(s32 user_id) {
     return true;
 }
 
+// lbppc (#91): the start's sign-in failed (refused, server offline). With the network up and nobody
+// signed in, LBP3 opened the "signed out" error dialog and sat on "Connecting to the LittleBigPlanet 3
+// server" for ever. Offline play's runtime tells it the cable is unplugged and the player signed out,
+// and it goes on offline: the same here. The game hears SignedOut (now, or at its callback's
+// registration, sceNpRegisterStateCallback) and the network library reports the cable unplugged
+// (netctl.cpp) until a later sign-in succeeds (TryReconnect). LBPPC_SIGNIN_FAIL_OFFLINE=0: neither.
+void NpHandler::TellGameOffline() {
+    EmulatorSettings.SetGameNetDown(true);
+    if (!EmulatorSettings.IsGameNetDown())
+        return;
+    LOG_WARNING(NpHandler, "shadNet sign-in failed: the game goes on offline");
+    FireStateCallback(1, NpManager::OrbisNpState::SignedOut);
+}
+
+bool NpHandler::ScheduleAlreadyInRetry(s32 user_id) {
+    if (!m_initialized || !EmulatorSettings.IsShadNetEnabled())
+        return false;
+    const auto now = std::chrono::steady_clock::now();
+    bool first = false;
+    {
+        std::lock_guard lock(m_mutex_clients);
+        auto [it, added] = m_reconnect.try_emplace(user_id);
+        auto& st = it->second;
+        if (added) {
+            // A sign-in, not a drop: the game never heard SignedIn, so it hears it on success
+            // (game_told), and no SignedOut is due.
+            st.game_told = true;
+            st.tell_game_at = now;
+            st.already_in_only = true;
+        }
+        if (st.already_in_until == std::chrono::steady_clock::time_point{}) {
+            st.already_in_until = now + kAlreadyInQuiet;
+            first = true;
+        }
+        if (now >= st.already_in_until) {
+            // Quiet time over: a sign-in's retries end here (the failure is logged as before); a
+            // drop's reconnect goes on with its own backoff.
+            if (st.already_in_only)
+                m_reconnect.erase(it);
+            return false;
+        }
+        st.backoff = kAlreadyInRetry;
+        st.next_attempt = now + kAlreadyInRetry;
+    }
+    if (first)
+        LOG_WARNING(NpHandler,
+                    "user_id={} is still signed in on the server (an earlier session); trying "
+                    "again every {} s for {} s",
+                    user_id, kAlreadyInRetry.count(), kAlreadyInQuiet.count());
+    StartWorker();
+    return true;
+}
+
 void NpHandler::TryReconnect() {
     constexpr auto kMaxBackoff = std::chrono::milliseconds(30000);
     const auto now = std::chrono::steady_clock::now();
@@ -576,7 +646,12 @@ void NpHandler::TryReconnect() {
             m_reconnect.erase(uid);
             LOG_WARNING(NpHandler, "user_id={} reconnected to shadNet{}", uid,
                         told ? "" : " before the game noticed");
-        } else if (auto it = m_reconnect.find(uid); it != m_reconnect.end()) {
+            // lbppc (#91): told offline at the start: the cable is plugged in again (netctl.cpp).
+            EmulatorSettings.SetGameNetDown(false);
+        } else if (auto it = m_reconnect.find(uid);
+                   it != m_reconnect.end() &&
+                   std::chrono::steady_clock::now() >= it->second.already_in_until) {
+            // (bbport: within an "already signed in" quiet time, ScheduleAlreadyInRetry set the pace.)
             it->second.backoff = std::min(it->second.backoff * 2, kMaxBackoff);
             it->second.next_attempt = std::chrono::steady_clock::now() + it->second.backoff;
             LOG_DEBUG(NpHandler, "user_id={} reconnect failed; next attempt in {}ms", uid,
@@ -612,7 +687,15 @@ void NpHandler::TellOverdueSignedOut() {
     }
 }
 
+// lbppc (0.2.0-beta1): a local player 2-4 plays as a guest of player 1 (np_guest.h): its host's user id, else 0.
+static s32 GuestHost(s32 user_id) {
+    const User* u = UserManagement.GetUserByID(user_id);
+    return u ? u->guest_of : 0;
+}
+
 bool NpHandler::IsPsnSignedIn(s32 user_id) const {
+    if (const s32 host = GuestHost(user_id))
+        return IsPsnSignedIn(host); // signed in while player 1 is
     if (LocalMode())
         return user_id > 0;
     std::lock_guard lock(m_mutex_clients);
@@ -631,6 +714,10 @@ bool NpHandler::IsAnySignedIn() const {
 }
 
 OrbisNpId NpHandler::GetNpId(s32 user_id) const {
+    if (const s32 host = GuestHost(user_id)) {
+        const OrbisNpId host_id = GetNpId(host);
+        return host_id.handle.data[0] ? Guest::NpId(host_id, user_id) : OrbisNpId{};
+    }
     if (LocalMode())
         return LocalNpId();
     std::lock_guard lock(m_mutex_clients);
@@ -643,12 +730,16 @@ OrbisNpOnlineId NpHandler::GetOnlineId(s32 user_id) const {
 }
 
 std::string NpHandler::GetAvatarUrl(s32 user_id) const {
+    if (const s32 host = GuestHost(user_id))
+        user_id = host;
     std::lock_guard lock(m_mutex_clients);
     auto it = m_clients.find(user_id);
     return it != m_clients.end() ? it->second->GetAvatarUrl() : std::string{};
 }
 
 OrbisNpAccountId NpHandler::GetAccountId(s32 user_id) const {
+    if (const s32 host = GuestHost(user_id))
+        return Guest::AccountId(GetAccountId(host), user_id);
     if (LocalMode())
         return LocalAccountId();
     std::lock_guard lock(m_mutex_clients);
@@ -657,37 +748,68 @@ OrbisNpAccountId NpHandler::GetAccountId(s32 user_id) const {
 }
 
 std::string NpHandler::GetBearerToken(s32 user_id) const {
+    if (const s32 host = GuestHost(user_id))
+        user_id = host; // a guest's web requests go as player 1's
     std::lock_guard lock(m_mutex_clients);
     auto it = m_clients.find(user_id);
     return it != m_clients.end() ? it->second->GetBearerToken() : std::string{};
 }
 
 u32 NpHandler::GetLocalIpAddr(s32 user_id) const {
+    if (const s32 host = GuestHost(user_id))
+        user_id = host;
     std::lock_guard lock(m_mutex_clients);
     auto it = m_clients.find(user_id);
     return it != m_clients.end() ? it->second->GetAddrLocal() : 0;
 }
 
-s32 NpHandler::GetUserIdByAccountId(u64 account_id) const {
-    if (LocalMode())
-        return account_id == static_cast<u64>(LocalAccountId()) ? 1 : -1;
-    std::lock_guard lock(m_mutex_clients);
-    for (auto& [uid, client] : m_clients) {
-        if (static_cast<u64>(client->GetUserId()) == account_id)
+// lbppc (0.2.0-beta1): the local guest (2-4) whose made-up account / online id this is, else -1.
+static s32 GuestUserId(const std::function<bool(s32 user_id, s32 host)>& matches) {
+    for (s32 uid = UserManager::RuntimeUserId + 1; uid <= UserManager::MaxUsers; ++uid) {
+        if (const s32 host = GuestHost(uid); host && matches(uid, host))
             return uid;
     }
     return -1;
 }
 
-s32 NpHandler::GetUserIdByOnlineId(const OrbisNpOnlineId& online_id) const {
-    if (LocalMode())
-        return strncmp(LocalNpId().handle.data, online_id.data, ORBIS_NP_ONLINEID_MAX_LENGTH) == 0 ? 1 : -1;
-    std::lock_guard lock(m_mutex_clients);
-    for (auto& [uid, np_id] : m_np_ids) {
-        if (strncmp(np_id.handle.data, online_id.data, ORBIS_NP_ONLINEID_MAX_LENGTH) == 0)
-            return uid;
+s32 NpHandler::GetUserIdByAccountId(u64 account_id) const {
+    s32 found = -1;
+    if (LocalMode()) {
+        found = account_id == static_cast<u64>(LocalAccountId()) ? 1 : -1;
+    } else {
+        std::lock_guard lock(m_mutex_clients);
+        for (auto& [uid, client] : m_clients) {
+            if (static_cast<u64>(client->GetUserId()) == account_id) {
+                found = uid;
+                break;
+            }
+        }
     }
-    return -1;
+    if (found != -1 || account_id == 0)
+        return found;
+    return GuestUserId(
+        [&](s32 uid, s32) { return static_cast<u64>(GetAccountId(uid)) == account_id; });
+}
+
+s32 NpHandler::GetUserIdByOnlineId(const OrbisNpOnlineId& online_id) const {
+    s32 found = -1;
+    if (LocalMode()) {
+        found = strncmp(LocalNpId().handle.data, online_id.data, ORBIS_NP_ONLINEID_MAX_LENGTH) == 0 ? 1 : -1;
+    } else {
+        std::lock_guard lock(m_mutex_clients);
+        for (auto& [uid, np_id] : m_np_ids) {
+            if (strncmp(np_id.handle.data, online_id.data, ORBIS_NP_ONLINEID_MAX_LENGTH) == 0) {
+                found = uid;
+                break;
+            }
+        }
+    }
+    if (found != -1)
+        return found;
+    return GuestUserId([&](s32 uid, s32 host) {
+        const OrbisNpId host_id = GetNpId(host);
+        return host_id.handle.data[0] && Guest::IsNpId(host_id, uid, online_id);
+    });
 }
 
 std::vector<s32> NpHandler::GetConnectedUsers() const {
@@ -716,10 +838,18 @@ void NpHandler::UnregisterStateCallback(s32 handle) {
 }
 
 void NpHandler::FireStateCallback(s32 user_id, NpManager::OrbisNpState state) {
+    // lbppc (0.2.0-beta1): player 1's guests (local players 2-4, np_guest.h) sign in and out with player 1.
+    std::vector<s32> users{user_id};
+    for (s32 uid = UserManager::RuntimeUserId + 1; uid <= UserManager::MaxUsers; ++uid) {
+        if (GuestHost(uid) == user_id)
+            users.push_back(uid);
+    }
     std::lock_guard lock(m_mutex_cbs);
-    for (const auto& e : m_state_cbs) {
-        if (e.cb)
-            e.cb(user_id, state);
+    for (const s32 uid : users) {
+        for (const auto& e : m_state_cbs) {
+            if (e.cb)
+                e.cb(uid, state);
+        }
     }
 }
 

@@ -58,10 +58,15 @@ this order:
 3. `refresh/lbppc-refresh-security.patch`: a game login only while its account is signed in to shadNet from the
    same address; website sign-up only for names that have an LBPPC (shadNet) account and that the blocked-names
    list allows. Needs the shadNet security patch (section 4) and the settings in [Security](#security).
+4. `refresh/lbppc-refresh-search.patch` (2026-11-17, built with 5 in `/opt/refresh-build-next`; swapped in by `restart-day.sh`): level search as
+   one database query, sorted and paged by the database. Before, every match was loaded first: "shark" matches 125,003
+   archived levels and took about 5 seconds; the first page alone takes 10 ms.
+5. `refresh/lbppc-refresh-activity.patch` (2026-11-17, not yet live): activity pages leave out events about something
+   since deleted, instead of failing (a player's whole activity page was an error).
 
 ```bash
 git clone https://github.com/LittleBigRefresh/Refresh /opt/refresh-src && cd /opt/refresh-src && git checkout 4060ec4
-for p in lbppc-refresh lbppc-refresh-asset-types lbppc-refresh-security; do git apply $KIT/refresh/$p.patch; done
+for p in lbppc-refresh lbppc-refresh-asset-types lbppc-refresh-security lbppc-refresh-search lbppc-refresh-activity; do git apply $KIT/refresh/$p.patch; done
 dotnet publish Refresh.GameServer -c Release -o /opt/refresh-build
 sudo -u lbppc mkdir -p /opt/lbppc/refresh
 sudo cp -r /opt/refresh-build/. /opt/lbppc/refresh/
@@ -96,7 +101,7 @@ sudo chown -R lbppc:lbppc /opt/lbppc/shadnet /opt/lbppc/qt
 `shadnet.cfg` listens on every interface (`Host=0.0.0.0`); its admin API stays on 127.0.0.1.
 
 The release build above lacks LBPPC's changes, so **a server other people can reach builds shadNet from source**
-at commit 75edbf0 with both patches applied (`git apply`, in this order), and uses that `shadnet` binary instead:
+at commit 75edbf0 with its five patches applied (`git apply`, in this order), and uses that `shadnet` binary instead:
 
 1. `shadnet/patches/lbppc-shadnet.patch`: a relay for players who can't reach each other directly (two players
    behind one router, or a router without UPnP), and LBP3 players counting as being in the same game, which the
@@ -105,6 +110,17 @@ at commit 75edbf0 with both patches applied (`git apply`, in this order), and us
    `/admin/v1/names/check`, only from this machine with the AdminApiKey), the player's real address through nginx
    (PROXY protocol), the blocked-names list, limits on password guessing and sign-ups, and 8-character passwords.
    See [Security](#security).
+3. `shadnet/patches/lbppc-shadnet-random.patch`: account tokens and password salts from the system's secure random
+   generator (`QRandomGenerator::system()`), as the sign-in codes already are.
+4. `shadnet/patches/lbppc-shadnet-tokens.patch`: sign-in with an LBPPC account token (the launcher's browser sign-in,
+   docs/accounts/DESIGN.md Phase 2): a "password" of `lbppc-token:<token>` is checked with Hydra on 127.0.0.1 and must
+   be an active access token from the LBPPC launcher, with the `game` scope, for this very account. Passwords are
+   compared in constant time. Built and tested against a copy of the server on 2026-11-17; not yet live.
+5. `shadnet/patches/lbppc-shadnet-accounts.patch`: two endpoints for lbppc.com's account hooks (this machine and the
+   AdminApiKey only): `POST /admin/v1/lbppc/accounts` makes the shadNet account for a name signed up on the site
+   (random password nobody sees; 409 taken, 403 blocked), and `POST /admin/v1/lbppc/accounts/<id>/password-off`
+   turns an account's old password off after a change or recovery on the site. Tested on a copy; not yet live.
+   Release day: deploy shadNet with patches 4 and 5, release the launcher, then `accounts/enable-phase2.sh`.
 
 ## 5. Services
 
@@ -221,7 +237,14 @@ needs a code. Refresh's log shows which kind each refused login was.
 
 ## Backups
 
-The data is the PostgreSQL database and the folders under `/opt/lbppc` (uploaded levels and assets in
+**Account data, nightly and encrypted** (`backup/`, installed 2026-11-17): Kratos, Hydra and lbppc_web (accounts,
+two-factor, tokens, claims, staff, audit log) and shadNet's account database, every night at 03:30 UTC, to
+`/var/backups/lbppc/<date>/`, kept 14 days (`lbppc-backup.timer`, `/opt/lbppc-backup/backup.sh`). Each file is
+encrypted with age to `/etc/lbppc/backup/recipient.txt`; the private key is only on Ethan's PC
+(keep a second copy somewhere safe, such as a password manager; without it the backups can't be read). `backup/restore-test.sh` (Git Bash) proves the latest set restores. Copying them off the VPS
+is still to do.
+
+Everything else, by hand: the data is the PostgreSQL database and the folders under `/opt/lbppc` (uploaded levels and assets in
 `refresh/`, shadNet's accounts in `shadnet/db/`):
 
 ```bash

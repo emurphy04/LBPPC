@@ -66,6 +66,8 @@ int compat_random(void *buffer, size_t size);
 /* Sleeps with sub-millisecond precision (high-resolution waitable timer; winpthreads'
  * nanosleep rounds up to the 15.6 ms scheduler tick). */
 void compat_sleep_ns(uint64_t ns);
+/* The Wine or Proton version when the game runs under Wine (ntdll's wine_get_version), else NULL. */
+const char *compat_wine_version(void);
 /* rm -rf: 0 when the tree is gone (or never existed). */
 int compat_remove_tree(const char *path);
 /* errno for a Win32 error code. */
@@ -78,6 +80,9 @@ int compat_cpu_times(int who, int64_t *user_us, int64_t *kernel_us);
 typedef unsigned long long bb_jmp_buf[32];
 __attribute__((returns_twice)) int bb_setjmp(bb_jmp_buf buffer);
 __attribute__((noreturn)) void bb_longjmp(bb_jmp_buf buffer, int value);
+/* From an exception handler: the faulting thread resumes in bb_longjmp(buffer, 1), on a stack below the fault
+ * (context is the handler's CONTEXT *; return EXCEPTION_CONTINUE_EXECUTION after it). */
+void compat_resume_at(void *context, bb_jmp_buf buffer);
 /* pthread_cond_timedwait to a CLOCK_REALTIME deadline, to about a millisecond: winpthreads' timed waits end on the
  * 15.6 ms tick, so a poll (a deadline of now) took 15.4 ms and a 1 ms wait 15 ms. May return 0 early, as a spurious
  * wakeup: callers check their condition again. */
@@ -86,5 +91,10 @@ int compat_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const st
 #define runtime_cond_timedwait compat_cond_timedwait
 #else
 #define runtime_cond_timedwait pthread_cond_timedwait
+/* The two Win32 thread calls the runtime's log lines and spin waits use (with _GNU_SOURCE, for gettid). */
+#include <sched.h>
+#include <unistd.h>
+#define GetCurrentThreadId() ((unsigned long)gettid())
+#define SwitchToThread() sched_yield()
 #endif
 #endif

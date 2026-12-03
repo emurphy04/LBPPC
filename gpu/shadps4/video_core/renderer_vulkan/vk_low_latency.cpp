@@ -269,6 +269,10 @@ void Init(const Instance& instance) {
     }
 }
 
+std::mutex& SwapchainMutex() {
+    return state.mutex;
+}
+
 const void* SwapchainCreateNext() {
     return state.mode == Mode::Reflex ? &state.swapchain_info : nullptr;
 }

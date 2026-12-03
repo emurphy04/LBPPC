@@ -5,6 +5,7 @@
 
 #include "common/assert.h"
 #include "common/types.h"
+#include "shader_recompiler/frontend/render_scale.h"
 #include "shader_recompiler/params.h"
 
 namespace AmdGpu {
@@ -63,7 +64,10 @@ struct ShaderProgram {
         FpRoundMode fp_round_mode64 : 2;
         FpDenormMode fp_denorm_mode32 : 2;
         FpDenormMode fp_denorm_mode64 : 2;
-        u32 : 4;
+        u32 : 1;
+        u32 dx10_clamp : 1;
+        u32 debug_mode : 1;
+        u32 ieee_mode : 1;
         u32 vgpr_comp_cnt : 2;
         u32 : 6;
         u32 scratch_en : 1;
@@ -189,7 +193,11 @@ struct ComputeProgram {
         FpRoundMode fp_round_mode64 : 2;
         FpDenormMode fp_denorm_mode32 : 2;
         FpDenormMode fp_denorm_mode64 : 2;
-        u32 : 12;
+        u32 : 1;
+        u32 dx10_clamp : 1;
+        u32 debug_mode : 1;
+        u32 ieee_mode : 1;
+        u32 : 8;
         u32 scratch_en : 1;
         u32 num_user_regs : 5;
         u32 : 1;
@@ -240,13 +248,14 @@ static constexpr const BinaryInfo& SearchBinaryInfo(const u32* code) {
     UNREACHABLE_MSG("Shader binary info not found.");
 }
 
-static constexpr Shader::ShaderParams GetParams(const auto& sh) {
+static inline Shader::ShaderParams GetParams(const auto& sh) {
     const auto* code = sh.template Address<u32*>();
     const auto& bininfo = SearchBinaryInfo(code);
     return {
         .user_data = sh.user_data,
         .code = std::span{code, bininfo.length / sizeof(u32)},
-        .hash = bininfo.shader_hash,
+        // lbp3: programs with rescaled pixel-size literals are cached per render size.
+        .hash = Shader::RenderScale::ProgramKey(bininfo.shader_hash),
     };
 }
 

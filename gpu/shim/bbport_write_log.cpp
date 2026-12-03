@@ -15,6 +15,10 @@
 #include <unistd.h>
 #endif
 #include <x86intrin.h>
+#include "bbport_toggles.h"
+#ifdef _WIN32
+extern "C" __thread sigjmp_buf* runtime_driver_fault_recover; // src/runtime_memory.c, probe.c's handler
+#endif
 
 namespace BbWriteLog {
 namespace {
@@ -184,4 +188,93 @@ extern "C" void bbgpu_dump_guest_writes(void* ucontext) {
         }
     }
     std::fprintf(stderr, "Write log: %llu writes logged\n", (unsigned long long)n);
+}
+
+namespace BbCompileLog {
+namespace {
+struct Slot {
+    std::atomic<bool> taken{false};
+    std::atomic<bool> filled{false};
+    std::uint32_t tid;
+    std::uint64_t tsc;
+    char text[192];
+};
+std::array<Slot, 16> slots;
+std::atomic<std::uint64_t> started{0};
+} // namespace
+
+int Begin(const char* kind, const char* what) {
+    started.fetch_add(1, std::memory_order_relaxed);
+    for (int i = 0; i < int(slots.size()); ++i) {
+        bool expected = false;
+        if (slots[i].taken.compare_exchange_strong(expected, true, std::memory_order_acquire)) {
+            Slot& s = slots[i];
+#ifdef _WIN32
+            s.tid = static_cast<std::uint32_t>(GetCurrentThreadId());
+#else
+            s.tid = static_cast<std::uint32_t>(gettid());
+#endif
+            s.tsc = __rdtsc();
+            std::snprintf(s.text, sizeof(s.text), "%s %s", kind, what ? what : "?");
+            s.filled.store(true, std::memory_order_release);
+            return i;
+        }
+    }
+    return -1;
+}
+
+void End(int slot) {
+    if (slot < 0 || slot >= int(slots.size())) {
+        return;
+    }
+    slots[slot].filled.store(false, std::memory_order_relaxed);
+    slots[slot].taken.store(false, std::memory_order_release);
+}
+
+namespace {
+std::atomic<unsigned> compiler_faults{0};
+}
+
+bool GuardedCompile(void (*fn)(void*), void* ctx) {
+#ifdef _WIN32
+    static const bool on = [] {
+        const char* guard = std::getenv("LBPPC_DRIVER_FAULT_GUARD");
+        return !(guard && guard[0] == '0');
+    }();
+    if (on) {
+        // No unwinding: the driver's frames are dropped where they are (bb_longjmp).
+        sigjmp_buf recover;
+        if (bb_setjmp(recover)) {
+            runtime_driver_fault_recover = nullptr;
+            compiler_faults.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        runtime_driver_fault_recover = &recover;
+        fn(ctx);
+        runtime_driver_fault_recover = nullptr;
+        return false;
+    }
+#endif
+    fn(ctx);
+    return false;
+}
+
+unsigned CompilerFaults() {
+    return compiler_faults.load(std::memory_order_relaxed);
+}
+} // namespace BbCompileLog
+
+extern "C" void bbgpu_report_compiles(void) {
+    using namespace BbCompileLog;
+    const std::uint64_t now = __rdtsc();
+    int shown = 0;
+    for (const Slot& s : slots) {
+        if (s.filled.load(std::memory_order_acquire)) {
+            std::fprintf(stderr, "Compiling at the fault: %s (thread %u, for %.2f s)\n", s.text, s.tid,
+                         double(now - s.tsc) / 3.0e9);
+            ++shown;
+        }
+    }
+    std::fprintf(stderr, "Compiling at the fault: %d pipeline(s) in the driver (%llu started this run)\n",
+                 shown, (unsigned long long)started.load(std::memory_order_relaxed));
 }

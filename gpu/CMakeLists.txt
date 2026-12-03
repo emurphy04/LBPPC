@@ -10,6 +10,11 @@ if (NOT CMAKE_BUILD_TYPE)
 endif()
 # Frame pointers keep the loader's thread dumps (watchdog, SIGUSR2 sampling) walkable.
 add_compile_options(-fno-omit-frame-pointer)
+# __FILE__ (log lines, asserts) relative to the repository (gpu/shadps4/...), so no path of the build PC ends up in
+# the release (packaging/scan_local_paths.py checks it). Debug information keeps full paths; the release strips it.
+# From LittleBigPlanet 3 PC.
+get_filename_component(BB_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-fmacro-prefix-map=${BB_REPO_ROOT}/=>")
 if (MINGW)
     # Headers newer libc++ no longer includes transitively (see the file).
     add_compile_options(
@@ -120,6 +125,9 @@ add_host_shader(fsr.comp fsr_rcas_comp SAMPLE_RCAS=1)
 add_host_shader(post_process.frag post_process_frag)
 add_host_shader(camera_motion.comp camera_motion_comp)
 add_host_shader(upscale_merge.comp upscale_merge_comp)
+# lbppc (M-R13): LBP3's RGBA8 scene colour (native AA) and the F108 super-resolution compose.
+add_host_shader(upscale_merge.comp upscale_merge_ldr_comp LDR_SCENE=1)
+add_host_shader(sr_compose.comp sr_compose_comp)
 add_host_shader(upscale_reactive.comp upscale_reactive_comp)
 add_host_shader(fsr4vk_prepare.comp fsr4vk_prepare_comp)
 add_host_shader(test_fsr411_consume.comp test_fsr411_consume_comp)
@@ -131,11 +139,24 @@ add_host_shader(buffer_multi_copy.comp buffer_multi_copy_comp)
 add_host_shader(depth_resample.frag depth_resample_frag)
 add_host_shader(depth_resample.frag depth_stencil_resample_frag HAS_STENCIL=1)
 add_host_shader(depth_resample.frag depth_stencil_bits_frag STENCIL_BITS=1)
+add_host_shader(gas_depth_merge.frag gas_depth_merge_frag) # lbppc gas (T3): vk_gas_depth.cpp
 add_host_shader(camera_motion.comp camera_motion_debug_comp DEBUG_OVERLAY=1)
 # Frame generation (vk_frame_generation.cpp): its depth input and the UI over generated frames.
 add_host_shader(frame_gen_inputs.comp frame_gen_inputs_comp)
 add_host_shader(frame_gen_ui.comp frame_gen_ui_comp)
 add_host_shader(frame_gen_fused_ui.comp frame_gen_fused_ui_comp)
+# lbp3 (merge G1): LittleBigPlanet 3 PC's renderer core (indirect guard, stencil alias copies,
+# scene profile camera, surface fill, stable depth / overlay AA used by their rasterizer).
+add_host_shader(indirect_guard.comp indirect_guard_comp)
+add_host_shader(stencil_to_color.frag stencil_to_color_frag)
+add_host_shader(stencil_to_color.frag stencil_to_color_pack2_frag PACK=2)
+add_host_shader(stencil_to_color.frag stencil_to_color_pack4_frag PACK=4)
+add_host_shader(camera_motion_vp.comp camera_motion_vp_comp)
+add_host_shader(camera_motion_vp.comp camera_motion_vp_tex_comp OBJ_TEX=1)
+add_host_shader(mask_fill.comp mask_fill_comp)
+add_host_shader(stable_depth.comp stable_depth_comp)
+add_host_shader(overlay_aa.comp overlay_aa_comp)
+add_host_shader(record_nv12.comp record_nv12_comp) # lbp3 (merge M-R7): video recording
 foreach(BPP IN ITEMS 8 16 32 64 96 128)
     add_host_shader(tiling.comp tiling_micro_${BPP}_comp BITS_PER_PIXEL=${BPP} IS_MACRO_TILED=0)
     add_host_shader(tiling.comp tiling_macro_${BPP}_comp BITS_PER_PIXEL=${BPP} IS_MACRO_TILED=1)
@@ -145,6 +166,8 @@ add_custom_target(host_shaders DEPENDS ${SHADER_HEADERS})
 file(GLOB_RECURSE VIDEO_CORE CONFIGURE_DEPENDS shadps4/video_core/*.cpp)
 file(GLOB_RECURSE RECOMPILER CONFIGURE_DEPENDS shadps4/shader_recompiler/*.cpp)
 list(FILTER VIDEO_CORE EXCLUDE REGEX "renderdoc\\.cpp$")
+# lbp3 (merge M-R7): their video recording (vk_record.cpp, shim/lbp3_record*.cpp) is in; off unless lbppc.ini
+# recording=1 (the menu's Recording page).
 
 # bbport: the shader build, a fingerprint of the sources that decide what the pipeline cache
 # holds (the recompiler, the registers it reads, the pipeline keys and their serialization).
@@ -158,6 +181,8 @@ file(GLOB_RECURSE BB_SHADER_BUILD_SOURCES CONFIGURE_DEPENDS
     shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.*
     shadps4/video_core/renderer_vulkan/vk_compute_pipeline.*
     shadps4/video_core/renderer_vulkan/vk_shader_util.*
+    shadps4/video_core/cache_pairing.h shadps4/video_core/cache_integrity.h
+    shadps4/video_core/cache_storage.cpp
     shadps4/common/serdes.h)
 list(SORT BB_SHADER_BUILD_SOURCES)
 set(BB_SHADER_BUILD_HASHES "")
@@ -180,6 +205,7 @@ set(COMMON
     shadps4/common/io_file.cpp shadps4/common/native_clock.cpp shadps4/common/number_utils.cpp
     shadps4/common/path_util.cpp shadps4/common/rdtsc.cpp shadps4/common/spin_lock.cpp shadps4/common/recursive_lock.cpp
     shadps4/common/string_util.cpp shadps4/common/thread.cpp shadps4/common/signal_context.cpp
+    shadps4/common/slot_vector.cpp
     shim/common/logging/log.cpp)
 file(GLOB AVPLAYER CONFIGURE_DEPENDS shadps4/core/libraries/avplayer/*.cpp)
 pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil libswscale libswresample)
@@ -201,7 +227,11 @@ add_dependencies(bbgpu host_shaders)
 # 529ceb3, with bbnet/vendor-changes.diff), as Awaken (Awakenchan/BloodBorneButPc) put them
 # together.
 # See bbnet/SHADNET-PORT.md.
-find_package(Protobuf CONFIG REQUIRED)
+find_package(Protobuf CONFIG QUIET)
+if(NOT Protobuf_FOUND)
+    # Ubuntu's protobuf (3.21) has no CMake package files: CMake's FindProtobuf gives the same targets.
+    find_package(Protobuf REQUIRED)
+endif()
 set(BBNET_VENDOR "${CMAKE_CURRENT_SOURCE_DIR}/bbnet/vendor/shadps4")
 set(SHADNET_PROTO_OUT "${CMAKE_CURRENT_BINARY_DIR}/shadnet_proto_gen")
 file(MAKE_DIRECTORY "${SHADNET_PROTO_OUT}")
@@ -236,12 +266,18 @@ target_link_libraries(bbnet PRIVATE OpenSSL::SSL OpenSSL::Crypto ZLIB::ZLIB)
 if (WIN32)
     target_sources(bbnet PRIVATE third_party/wepoll/wepoll.c)
     target_include_directories(bbnet PRIVATE third_party/wepoll)
-    find_path(MINIUPNPC_INCLUDE miniupnpc.h PATH_SUFFIXES miniupnpc REQUIRED)
-    find_library(MINIUPNPC_LIBRARY NAMES libminiupnpc.a miniupnpc REQUIRED)
-    target_include_directories(bbnet PRIVATE "${MINIUPNPC_INCLUDE}")
-    target_compile_definitions(bbnet PRIVATE MINIUPNP_STATICLIB)
-    target_link_libraries(bbnet PRIVATE "${MINIUPNPC_LIBRARY}")
 endif()
+# UPnP (net_upnp.h): static on Windows; the shared library elsewhere (libbbgpu.so is position-independent, and
+# the AppImage brings libminiupnpc along).
+find_path(MINIUPNPC_INCLUDE miniupnpc.h PATH_SUFFIXES miniupnpc REQUIRED)
+target_include_directories(bbnet PRIVATE "${MINIUPNPC_INCLUDE}")
+if (WIN32)
+    find_library(MINIUPNPC_LIBRARY NAMES libminiupnpc.a miniupnpc REQUIRED)
+    target_compile_definitions(bbnet PRIVATE MINIUPNP_STATICLIB)
+else()
+    find_library(MINIUPNPC_LIBRARY NAMES miniupnpc REQUIRED)
+endif()
+target_link_libraries(bbnet PRIVATE "${MINIUPNPC_LIBRARY}")
 target_compile_definitions(bbnet PRIVATE BOOST_ASIO_STANDALONE NDEBUG)
 target_compile_options(bbnet PRIVATE -Wno-deprecated-declarations -Wno-missing-field-initializers)
 target_link_libraries(bbnet PUBLIC Vulkan::Headers fmt::fmt Boost::headers magic_enum::magic_enum
@@ -263,6 +299,11 @@ target_compile_definitions(bbgpu PRIVATE IMGUI_IMPL_VULKAN_NO_PROTOTYPES
     BB_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf")
 set_source_files_properties(shim/bbport_overlay.cpp PROPERTIES
     OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf)
+# lbp3 (merge M-R8): LittleBigPlanet 3 PC's menu look (lbp3_ui_style.cpp: Inter, Tabler Icons, Fredoka, Patrick Hand,
+# SIL OFL 1.1 / MIT, third_party/fonts), the menu's "Look" choice; LBPPC's look stays the default.
+target_compile_definitions(bbgpu PRIVATE LBP3_FONT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts")
+set_source_files_properties(shim/lbp3_ui_style.cpp PROPERTIES OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/Inter-Regular.ttf;${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/tabler-icons.ttf")
 target_include_directories(bbgpu PRIVATE shim shadps4 ${SHADER_INCLUDE} third_party/gcn/include third_party/half/include)
 target_compile_definitions(bbgpu PRIVATE BOOST_ASIO_STANDALONE NDEBUG)
 target_compile_options(bbgpu PRIVATE -Wno-deprecated-declarations -Wno-missing-field-initializers)
@@ -274,6 +315,7 @@ target_link_libraries(bbgpu PRIVATE ffx-vulkan::portable ffx-vulkan::fsr4-v07-vu
     ffx-vulkan::fsr3-vk-framegeneration-3.1.6)
 target_link_libraries(bbgpu PUBLIC Vulkan::Headers fmt::fmt Boost::headers magic_enum::magic_enum
     tsl::robin_map GPUOpen::VulkanMemoryAllocator PkgConfig::XXHASH PkgConfig::SDL3 PkgConfig::FFMPEG miniz::miniz Zydis::Zydis sirit)
+target_include_directories(bbgpu PRIVATE third_party/xbyak)
 if (WIN32)
     # Guest code is entered with the System V ABI; NOMINMAX/WIN32_LEAN_AND_MEAN keep
     # <windows.h> out of the way of std::min/max and the Vulkan/SDL headers.
@@ -284,8 +326,7 @@ if (WIN32)
     set_source_files_properties(fsr411_dx12/fsr411_support.cpp PROPERTIES COMPILE_DEFINITIONS _WINDOWS)
     target_include_directories(bbgpu PRIVATE fsr411_dx12 fsr411_dx12/sdk/api/include fsr411_dx12/sdk/upscalers/include)
     target_compile_options(bbgpu PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/shim/bb_win_compat.h)
-    target_include_directories(bbgpu PRIVATE third_party/xbyak)
-    target_link_libraries(bbgpu PUBLIC Vulkan::Vulkan ws2_32 bcrypt ntdll synchronization winmm d3d12 dxgi dxguid)
+    target_link_libraries(bbgpu PUBLIC Vulkan::Vulkan ws2_32 bcrypt ntdll synchronization winmm d3d12 d3d11 dxgi dxguid gdi32 user32)
 else()
     target_link_libraries(bbgpu PUBLIC PkgConfig::X11)
 endif()
@@ -301,6 +342,9 @@ if (WIN32)
     set_target_properties(atrac9 PROPERTIES C_STANDARD 99 INTERPROCEDURAL_OPTIMIZATION OFF)
     add_executable(LBPPC-Game ../src/probe.c ${BB_RUNTIME} ../src/compat_win.c ../src/vulkan_smoke.c
         ../packaging/windows/LBPPC-Game.rc)
+    # The .rc names the icon file; without this a new lbppc.ico left the old icon in the exe (M-R17 package check).
+    set_source_files_properties(../packaging/windows/LBPPC-Game.rc PROPERTIES
+        OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/../launcher/assets/lbppc.ico)
     # The overlay's GPU usage comes from Windows' GPU Engine counters (pdh), the CPU name from the
     # registry (advapi32).
     target_link_libraries(bbgpu INTERFACE pdh advapi32)
@@ -322,9 +366,16 @@ if (WIN32)
     target_include_directories(fsr411-compare PRIVATE ${SHADER_INCLUDE})
     add_dependencies(fsr411-compare host_shaders)
     add_executable(object-motion-cache-test EXCLUDE_FROM_ALL ../tests/test_object_motion_cache.cpp
-        ${BB_RUNTIME} ../src/compat_win.c)
+        ${BB_RUNTIME} ../src/compat_win.c ../tests/test_probe_stubs.c)
     target_include_directories(object-motion-cache-test PRIVATE .. ../src shim shadps4 third_party/gcn/include)
     target_link_libraries(object-motion-cache-test PRIVATE bbgpu atrac9 onecore bcrypt ws2_32 -pthread)
+    # lbppc (#66/#53): the driver compiler fault guard (GuardedCompile) and Windows sleeps (#63).
+    add_executable(driver-fault-guard-test EXCLUDE_FROM_ALL ../tests/test_driver_fault_guard.cpp
+        shim/bbport_write_log.cpp ../src/compat_win.c)
+    target_include_directories(driver-fault-guard-test PRIVATE ../src shim)
+    target_compile_options(driver-fault-guard-test PRIVATE -UNDEBUG
+        $<$<COMPILE_LANGUAGE:CXX>:-include ${CMAKE_CURRENT_SOURCE_DIR}/shim/bb_win_compat.h>)
+    target_link_libraries(driver-fault-guard-test PRIVATE bcrypt -pthread)
     # The PS4 range (64 GiB - 1 TiB) must stay free: no high-entropy ASLR for heaps and stacks.
     # The guest main thread runs on the process stack: 16 MiB, committed (no stack probes).
     target_link_options(LBPPC-Game PRIVATE -Wl,--disable-high-entropy-va "SHELL:-Xlinker --stack -Xlinker 16777216,16777216")
@@ -341,6 +392,22 @@ add_executable(fsr411-requirements-test EXCLUDE_FROM_ALL ../tests/test_fsr411_re
 target_include_directories(fsr411-requirements-test PRIVATE shim)
 target_link_libraries(fsr411-requirements-test PRIVATE Vulkan::Headers)
 target_compile_options(fsr411-requirements-test PRIVATE -UNDEBUG -Wall -Wextra -Werror -Wno-missing-field-initializers)
+
+# lbppc: the photo JPEG codec (encode, decode, header, size limits): ninja -C out/gpu jpeg-test, then run it.
+add_executable(jpeg-test EXCLUDE_FROM_ALL ../tests/test_jpeg.c ../src/runtime_jpeg_codec.c)
+target_include_directories(jpeg-test PRIVATE ../src)
+target_compile_options(jpeg-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+
+# lbppc: online (#57, #72): the NpManager request table and lookup cache; the FARC resource index.
+add_executable(np-requests-test EXCLUDE_FROM_ALL ../tests/test_np_requests.cpp)
+target_include_directories(np-requests-test PRIVATE bbnet/vendor/shadps4 shadps4)
+target_compile_options(np-requests-test PRIVATE -UNDEBUG -Wall -Wextra)
+add_executable(np-guest-test EXCLUDE_FROM_ALL ../tests/test_np_guest.cpp)
+target_include_directories(np-guest-test PRIVATE bbnet/include bbnet/vendor/shadps4 shadps4)
+target_compile_options(np-guest-test PRIVATE -UNDEBUG -Wall -Wextra)
+add_executable(farc-index-test EXCLUDE_FROM_ALL ../tests/test_farc_index.cpp)
+target_include_directories(farc-index-test PRIVATE bbnet/vendor/shadps4)
+target_compile_options(farc-index-test PRIVATE -UNDEBUG -Wall -Wextra)
 
 add_executable(command-buffer-test EXCLUDE_FROM_ALL ../tests/test_command_buffers.cpp)
 target_compile_options(command-buffer-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
@@ -367,13 +434,23 @@ target_link_libraries(motion-shader-test PRIVATE bbgpu)
 add_executable(ui-composition-test EXCLUDE_FROM_ALL ../tests/test_ui_composition.cpp)
 target_compile_options(ui-composition-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 target_include_directories(ui-composition-test PRIVATE ..)
+# lbppc (#68): the pipeline cache's meta/code pairing check, synthetic data: ninja -C out/gpu
+# cache-integrity-test, then run it. No GPU.
+add_executable(cache-integrity-test EXCLUDE_FROM_ALL ../tests/test_cache_integrity.cpp)
+target_compile_options(cache-integrity-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+target_include_directories(cache-integrity-test PRIVATE shadps4)
+# lbppc (A10): how a cache got metadata and code from different writes, old rules against new
+# (video_core/cache_pairing.h), synthetic data: ninja -C out/gpu cache-pairing-test. No GPU.
+add_executable(cache-pairing-test EXCLUDE_FROM_ALL ../tests/test_cache_pairing.cpp)
+target_compile_options(cache-pairing-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+target_include_directories(cache-pairing-test PRIVATE shadps4)
 add_executable(ui-composition-sharp-test EXCLUDE_FROM_ALL ../tests/test_ui_composition_sharp.cpp)
 target_compile_options(ui-composition-sharp-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 target_include_directories(ui-composition-sharp-test PRIVATE ..)
 
 if (WIN32)
     add_executable(scene-resolution-test EXCLUDE_FROM_ALL ../tests/test_scene_resolution.cpp
-        ${BB_RUNTIME} ../src/compat_win.c)
+        ${BB_RUNTIME} ../src/compat_win.c ../tests/test_probe_stubs.c)
     target_include_directories(scene-resolution-test PRIVATE .. ../src)
     target_link_libraries(scene-resolution-test PRIVATE atrac9 onecore bcrypt ws2_32 -pthread)
 else()
@@ -391,17 +468,33 @@ set_source_files_properties(../tests/test_scene_resolution.cpp PROPERTIES
 target_link_libraries(scene-resolution-test PRIVATE bbgpu)
 add_executable(taa-shader-test EXCLUDE_FROM_ALL ../tests/test_taa_shader.cpp ../tests/test_gpu_runtime_stubs.cpp)
 target_include_directories(taa-shader-test PRIVATE shim shadps4 ${SHADER_INCLUDE} third_party/gcn/include)
-target_compile_options(taa-shader-test PRIVATE -UNDEBUG -fPIC)
+target_compile_options(taa-shader-test PRIVATE -fPIC)
 set_source_files_properties(../tests/test_taa_shader.cpp PROPERTIES
     COMPILE_OPTIONS "-fvisibility=hidden;-fvisibility-inlines-hidden")
 target_link_libraries(taa-shader-test PRIVATE bbgpu)
 add_dependencies(taa-shader-test host_shaders)
+if (WIN32)
+    target_link_libraries(taa-shader-test PRIVATE onecore)
+endif()
 
 add_executable(camera-motion-test EXCLUDE_FROM_ALL ../tests/test_camera_motion.cpp ../tests/test_gpu_runtime_stubs.cpp)
 target_include_directories(camera-motion-test PRIVATE shim shadps4 ${SHADER_INCLUDE} third_party/gcn/include)
-target_compile_options(camera-motion-test PRIVATE -UNDEBUG -fPIC)
+target_compile_options(camera-motion-test PRIVATE -fPIC)
 target_link_libraries(camera-motion-test PRIVATE bbgpu)
 add_dependencies(camera-motion-test host_shaders)
+if (WIN32)
+    target_link_libraries(camera-motion-test PRIVATE onecore)
+endif()
+
+# lbppc: Platform::IrqController signalled and registered from two threads (boot crash at +0x4c2b2):
+# ninja -C out/gpu irq-controller-test, then run it. No GPU.
+add_executable(irq-controller-test EXCLUDE_FROM_ALL ../tests/test_irq_controller.cpp ../tests/test_gpu_runtime_stubs.cpp)
+target_include_directories(irq-controller-test PRIVATE shim shadps4 ${SHADER_INCLUDE} third_party/gcn/include)
+target_compile_options(irq-controller-test PRIVATE -UNDEBUG -fPIC)
+target_link_libraries(irq-controller-test PRIVATE bbgpu)
+if (WIN32)
+    target_link_libraries(irq-controller-test PRIVATE onecore)
+endif()
 
 # bbport: the generated SRT walker with tables that change between draws (null and bad pointers):
 # ninja -C out/gpu srt-walker-test, then run it. No GPU.
@@ -421,6 +514,11 @@ add_executable(pad-use-test EXCLUDE_FROM_ALL ../tests/test_pad_use.cpp)
 target_include_directories(pad-use-test PRIVATE shim)
 target_compile_options(pad-use-test PRIVATE -UNDEBUG)
 
+# lbppc (0.2.0-beta2): the image sync fill skip rule: ninja -C out/gpu image-sync-skip-test, then run it. No GPU.
+add_executable(image-sync-skip-test EXCLUDE_FROM_ALL ../tests/test_image_sync_skip.cpp)
+target_include_directories(image-sync-skip-test PRIVATE shim shadps4)
+target_compile_options(image-sync-skip-test PRIVATE -UNDEBUG)
+
 # bbport: when the video memory banner comes up: ninja -C out/gpu vram-warning-test, then run it.
 # No GPU.
 add_executable(vram-warning-test EXCLUDE_FROM_ALL ../tests/test_vram_warning.cpp)
@@ -433,10 +531,66 @@ add_executable(upscaler-support-test EXCLUDE_FROM_ALL ../tests/test_upscaler_sup
 target_include_directories(upscaler-support-test PRIVATE shim)
 target_compile_options(upscaler-support-test PRIVATE -UNDEBUG)
 
+# lbppc (0.2.0, M-R13): the Upscaler choice (lbppc_upscaling.h) and its lbppc.ini keys: ninja lbp-upscaling-test.
+add_executable(lbp-upscaling-test EXCLUDE_FROM_ALL ../tests/test_lbp_upscaling.cpp shim/bbport_settings.cpp)
+target_include_directories(lbp-upscaling-test PRIVATE shim)
+target_compile_options(lbp-upscaling-test PRIVATE -UNDEBUG)
+
 add_executable(shared-graphics-test EXCLUDE_FROM_ALL ../tests/test_shared_graphics.cpp
     shim/bbport_settings.cpp)
 target_include_directories(shared-graphics-test PRIVATE shim)
 target_compile_options(shared-graphics-test PRIVATE -UNDEBUG)
+
+# lbppc (merge M-R6): lbppc.ini after the settings union with LittleBigPlanet 3 PC: ninja -C out/gpu settings-union-test.
+add_executable(settings-union-test EXCLUDE_FROM_ALL ../tests/test_settings_union.cpp
+    shim/bbport_settings.cpp shim/lbp3_menu_options.cpp shim/lbp3_window_fit.cpp)
+target_include_directories(settings-union-test PRIVATE shim)
+target_compile_options(settings-union-test PRIVATE -UNDEBUG)
+# lbppc (M-R13): the PC settings button of LBP3's own Settings screen and the menu's open request:
+# ninja -C out/gpu game-menu-test.
+add_executable(game-menu-test EXCLUDE_FROM_ALL ../tests/test_game_menu.cpp shim/bbport_game_menu.cpp
+    shim/bbport_menu_request.cpp)
+target_include_directories(game-menu-test PRIVATE shim)
+target_compile_options(game-menu-test PRIVATE -UNDEBUG)
+# lbppc (M-R13): the in-game menu's row table, seven pages, controller rules and the one-time move to the LBPPC look:
+# ninja -C out/gpu menu-rows-test.
+add_executable(menu-rows-test EXCLUDE_FROM_ALL ../tests/test_menu_rows.cpp shim/bbport_menu_rows.cpp
+    shim/bbport_settings.cpp shim/lbp3_menu_options.cpp shim/lbp3_window_fit.cpp)
+target_include_directories(menu-rows-test PRIVATE shim)
+target_compile_options(menu-rows-test PRIVATE -UNDEBUG -Wall -Wextra)
+# lbppc (M-R13): the LBPPC look drawn off screen without the game or a GPU (PNGs of our own menu only) and its layout
+# numbers checked: ninja -C out/gpu menu-preview, then menu-preview <folder> (no folder: the checks only).
+# M-R17: it runs the overlay's own sheet layout (bbport_menu_sheet.cpp) at 17 window sizes and fails on anything
+# outside its panel, and walks every page with the controller (each row reached and changed).
+add_executable(menu-preview EXCLUDE_FROM_ALL tools/menu_preview.cpp shim/bbport_menu_skin.cpp shim/bbport_menu_sheet.cpp
+    shim/bbport_menu_rows.cpp shim/lbp3_ui_style.cpp third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp
+    third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp)
+target_include_directories(menu-preview PRIVATE shim third_party/imgui)
+target_compile_definitions(menu-preview PRIVATE LBP3_FONT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts")
+target_compile_options(menu-preview PRIVATE -UNDEBUG)
+target_link_libraries(menu-preview PRIVATE miniz::miniz)
+
+# lbp3 (merge M-R8): their tests/test_perf_overlay.cpp and test_graphics_settings.cpp adapted to the merged settings,
+# and the in-game bug report's zip: ninja perf-overlay-test graphics-settings-test bug-report-test.
+add_executable(perf-overlay-test EXCLUDE_FROM_ALL ../tests/test_perf_overlay.cpp
+    shim/bbport_settings.cpp shim/lbp3_menu_options.cpp)
+target_include_directories(perf-overlay-test PRIVATE shim)
+target_compile_options(perf-overlay-test PRIVATE -UNDEBUG)
+add_executable(graphics-settings-test EXCLUDE_FROM_ALL ../tests/test_graphics_settings.cpp
+    shim/bbport_settings.cpp shim/lbp3_menu_options.cpp shim/lbp3_display.cpp)
+target_include_directories(graphics-settings-test PRIVATE shim)
+target_compile_options(graphics-settings-test PRIVATE -UNDEBUG)
+add_executable(bug-report-test EXCLUDE_FROM_ALL ../tests/test_bug_report.cpp shim/bbport_bug_report.cpp
+    shim/bbport_settings.cpp shim/lbp3_menu_options.cpp)
+target_include_directories(bug-report-test PRIVATE shim ..)
+target_compile_options(bug-report-test PRIVATE -UNDEBUG)
+target_link_libraries(bug-report-test PRIVATE miniz::miniz PkgConfig::SDL3)
+
+# lbp3 (merge M-R7): the menu's Button mapping on input.ini, checked with the runtime's parser: ninja input-map-test.
+add_executable(input-map-test EXCLUDE_FROM_ALL ../tests/test_input_map.cpp shim/bbport_input_map.cpp
+    ../src/runtime_input_config.c)
+target_include_directories(input-map-test PRIVATE shim ../src)
+target_link_libraries(input-map-test PRIVATE PkgConfig::SDL3)
 
 if (WIN32)
     add_library(fsr-driver-fixture SHARED EXCLUDE_FROM_ALL ../tests/test_fsr_driver_fixture.cpp)
@@ -449,7 +603,7 @@ if (WIN32)
     target_link_libraries(fsr-driver-test PRIVATE bcrypt)
     add_dependencies(fsr-driver-test fsr-driver-fixture fsr-driver-invalid-fixture)
     add_executable(shared-graphics-overlay-test EXCLUDE_FROM_ALL ../tests/test_shared_graphics_overlay.cpp
-        ${BB_RUNTIME} ../src/compat_win.c)
+        ${BB_RUNTIME} ../src/compat_win.c ../tests/test_probe_stubs.c)
     target_include_directories(shared-graphics-overlay-test PRIVATE .. ../src shim shadps4
         third_party/gcn/include third_party/imgui third_party/imgui/backends)
     target_compile_definitions(shared-graphics-overlay-test PRIVATE IMGUI_IMPL_VULKAN_NO_PROTOTYPES
@@ -476,6 +630,39 @@ set_source_files_properties(../tests/test_fsr411_sharpen.cpp PROPERTIES
     COMPILE_OPTIONS "-fvisibility=hidden;-fvisibility-inlines-hidden")
 target_link_libraries(fsr411-sharpen-test PRIVATE Vulkan::Vulkan)
 add_dependencies(fsr411-sharpen-test host_shaders)
+
+# lbp3 (merge G1): LittleBigPlanet 3 PC's tests of the renderer core that came with their gpu/shadps4.
+add_executable(aliasing-test EXCLUDE_FROM_ALL ../tests/test_aliasing.cpp
+    shadps4/video_core/texture_cache/aliasing.cpp shadps4/video_core/texture_cache/host_compatibility.cpp)
+target_compile_options(aliasing-test PRIVATE -UNDEBUG)
+target_include_directories(aliasing-test PRIVATE shim shadps4 third_party/gcn/include)
+target_link_libraries(aliasing-test PRIVATE Vulkan::Headers fmt::fmt Boost::headers magic_enum::magic_enum)
+add_executable(blend-rewrite-test EXCLUDE_FROM_ALL ../tests/test_blend_rewrite.cpp)
+target_compile_options(blend-rewrite-test PRIVATE -UNDEBUG)
+target_include_directories(blend-rewrite-test PRIVATE shim shadps4 third_party/gcn/include)
+target_link_libraries(blend-rewrite-test PRIVATE Vulkan::Headers fmt::fmt Boost::headers magic_enum::magic_enum)
+add_executable(depth-stencil-state-test EXCLUDE_FROM_ALL ../tests/test_depth_stencil_state.cpp)
+target_compile_options(depth-stencil-state-test PRIVATE -UNDEBUG)
+target_include_directories(depth-stencil-state-test PRIVATE shim shadps4 third_party/gcn/include)
+target_link_libraries(depth-stencil-state-test PRIVATE Vulkan::Headers fmt::fmt Boost::headers magic_enum::magic_enum)
+add_executable(async-compiler-test EXCLUDE_FROM_ALL ../tests/test_async_compiler.cpp)
+target_compile_options(async-compiler-test PRIVATE -UNDEBUG)
+target_include_directories(async-compiler-test PRIVATE shadps4)
+foreach(test warmup-inbox readback-queue readback-sources)
+    string(REPLACE "-" "_" file ${test})
+    add_executable(${test}-test EXCLUDE_FROM_ALL ../tests/test_${file}.cpp)
+    target_include_directories(${test}-test PRIVATE shadps4)
+    target_compile_options(${test}-test PRIVATE -UNDEBUG -Wall -Wextra -Werror -Wno-unknown-warning-option
+        -Wno-unused-but-set-global)
+endforeach()
+add_executable(wait-diagnostics-test EXCLUDE_FROM_ALL ../tests/test_wait_diagnostics.cpp)
+target_include_directories(wait-diagnostics-test PRIVATE shadps4)
+target_compile_options(wait-diagnostics-test PRIVATE -UNDEBUG)
+add_executable(page-state-test EXCLUDE_FROM_ALL ../tests/test_page_state.cpp)
+target_include_directories(page-state-test PRIVATE ../tests/stubs shim shadps4)
+target_link_libraries(page-state-test PRIVATE Boost::headers)
+target_compile_options(page-state-test PRIVATE -UNDEBUG -Wall -Wextra -Werror -Wno-unknown-warning-option
+    -Wno-unused-but-set-global)
 
 # Normalize dependency include paths for the Windows driver integration.
 foreach(dependency PkgConfig::FFMPEG PkgConfig::SDL3 PkgConfig::XXHASH)

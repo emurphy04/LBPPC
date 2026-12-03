@@ -225,6 +225,7 @@ public:
     Id u16_zero_value{};
     Id u32_one_value{};
     Id u32_zero_value{};
+    Id f32_one_value{};
     Id f32_zero_value{};
     Id u64_one_value{};
     Id u64_zero_value{};
@@ -252,7 +253,7 @@ public:
     Id vertex_index{};
     Id instance_id{};
     Id push_data_block{};
-    // bbport: object motion vectors (runtime_info.h, MotionVectors).
+    // lbp3: object motion vectors (runtime_info.h, MotionVectors).
     Id motion_out_cur{};
     Id motion_out_prev{};
     Id motion_in_cur{};
@@ -261,6 +262,17 @@ public:
     [[nodiscard]] bool VertexMotion() const {
         return sw_stage == SwStage::Vertex && hw_stage == HwStage::Vertex &&
                runtime_info.hw.vs.motion_vectors && MotionVectors::positions_address != 0;
+    }
+    /// lbp3: geometry shaders store each emitted vertex (slot = primitive * max vertices +
+    /// emit index); single-invocation geometry shaders only.
+    [[nodiscard]] bool GeometryMotion() const {
+        return sw_stage == SwStage::Geometry && runtime_info.hw.gs.motion_vectors &&
+               runtime_info.hw.gs.num_invocations <= 1 && MotionVectors::positions_address != 0;
+    }
+    Id motion_emit_count{};
+    [[nodiscard]] u32 GeometryMotionStride() const {
+        return info.gs_output_vertices != 0 ? info.gs_output_vertices
+                                            : runtime_info.hw.gs.output_vertices;
     }
     [[nodiscard]] bool FragmentMotion() const {
         return sw_stage == SwStage::Fragment && runtime_info.hw.fs.motion_vectors;

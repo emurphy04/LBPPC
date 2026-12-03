@@ -843,6 +843,7 @@ uint64_t runtime_disabled_optimizations;
 /* Speculative readers of guest memory (GPU draw-preparation workers) register a recovery
  * point: a fault on that thread jumps back to it instead of terminating (probe.c). */
 __thread sigjmp_buf *runtime_fault_recover;
+__thread sigjmp_buf *runtime_driver_fault_recover;
 static void *toggle_watcher(void *path) {
     for (unsigned long long last=ULLONG_MAX;;) {
         FILE *f=fopen(path,"r");
@@ -978,6 +979,19 @@ int runtime_memory_is_mapped(uintptr_t address, uint64_t size) {
     int result=covered(address,address+size,0);
     read_unlock();
     return result;
+}
+/* From LittleBigPlanet 3 PC (merge step S1, its 60 fps code reads game memory with it): 1 when [address, +size) is
+ * mapped readable guest memory. */
+int runtime_memory_is_readable(uintptr_t address, uint64_t size) {
+    if (!size || address<USER_MIN || address+size>USER_MAX || address+size<address) return 0;
+    read_lock();
+    size_t i=vma_index(address); uintptr_t at=address; int ok=1;
+    for (; at<address+size; ++i) {
+        if (i==vma_count || vmas[i].start>at || vmas[i].kind==KIND_RESERVED || !(host_prot(vmas[i].prot) & PROT_READ)) { ok=0; break; }
+        at=vmas[i].end;
+    }
+    read_unlock();
+    return ok;
 }
 void runtime_memory_report(void) {
     printf("Runtime: direct memory allocations=%zu, maps=%zu, live=%" PRIu64 ", budget=%" PRIu64 "\n",

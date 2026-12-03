@@ -1,14 +1,15 @@
 """The launcher at the screen's size.
 
-The launcher is drawn at fixed sizes for a 1440p screen (1180 x 956). Here every Tk canvas works in those sizes while
+The launcher is drawn at fixed sizes for a 1440p screen (1180 x 1046). Here every Tk canvas works in those sizes while
 showing them scaled by one factor: positions and sizes going in are multiplied by it, positions read back (coords,
 bbox, the canvas's size, pointer events) are divided by it, images placed through the launcher's Scene are resized, and
 fonts follow Tk's scaling. So the launcher's own code keeps its numbers.
 
 The factor follows the screen's height (1440 is 1), at least MIN_FACTOR (0.9) so text stays readable on smaller
-screens (1080p), and never more than fits the screen's work area (the Steam Deck's 1280 x 800 gets what fits). The launcher isn't DPI-aware, so on a 4K
-screen with Windows' usual 150% Windows already enlarges it and the screen reads as 1440 high here. LBPPC_UI_SCALE
-overrides the factor (tests).
+screens (1080p), and never more than fits the screen's work area: a smaller screen (1280 x 720, the Steam Deck's
+1280 x 800, or 125 % / 150 % Windows scaling, which makes the screen read smaller here) gets what fits, below
+MIN_FACTOR. The launcher isn't DPI-aware, so on a 4K screen with Windows' usual 150% Windows already enlarges it and
+the screen reads as 1440 high here. LBPPC_UI_SCALE overrides the factor (tests).
 """
 import os
 import tkinter as tk
@@ -194,17 +195,23 @@ def image(pil):
         return pil
     from PIL import Image, ImageFilter
     size = (max(1, round(pil.width * U)), max(1, round(pil.height * U)))
+    owner, owner_size, make = pil.info.get('exact') or (None, None, None)
+    if owner == id(pil) and owner_size == pil.size and make is not None:
+        made = make(size[0])  # an icon made at the shown pixel size (lbppc_theme.exact_logo), not resized
+        if made is not None and made.size == size:
+            return made
     owner, owner_size, redraw = pil.info.get('redraw') or (None, None, None)
     if owner == id(pil) and owner_size == pil.size and redraw is not None:
         # Text drawn again at twice its real pixel size and halved once (drawn at 1x, FreeType's whole-pixel
-        # advances space letters unevenly; shrunk twice from the design size, it reads soft), on a canvas of
-        # exactly the scaled size.
+        # advances space letters unevenly; shrunk twice from the design size, it reads soft), on a canvas of at least
+        # the scaled size: text redrawn this way can come out a few pixels larger than the design size times the
+        # factor, and cropping it cut the last letters off (merge M-R11 review) or, at 0.75, the letters' feet.
         big = redraw(U * 2)
         drawn = big.resize((max(1, round(big.width / 2)), max(1, round(big.height / 2))), Image.LANCZOS)
         if drawn.size == size:
             return drawn
-        out = Image.new('RGBA', size, (0, 0, 0, 0))
-        out.alpha_composite(drawn.crop((0, 0, min(drawn.width, size[0]), min(drawn.height, size[1]))))
+        out = Image.new('RGBA', (max(size[0], drawn.width), max(size[1], drawn.height)), (0, 0, 0, 0))
+        out.alpha_composite(drawn)
         return out
     owner, owner_size, hires = pil.info.get('hires') or (None, None, None)
     if owner == id(pil) and owner_size == pil.size and hires is not None and hires.width >= size[0]:

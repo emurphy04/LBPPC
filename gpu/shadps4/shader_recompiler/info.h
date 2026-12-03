@@ -44,23 +44,6 @@ struct InfoPersistent {
     SamplerResourceList samplers;
     FMaskResourceList fmasks;
 
-    struct UserDataMask {
-        void Set(IR::ScalarReg reg) noexcept {
-            mask |= 1 << static_cast<u32>(reg);
-        }
-
-        u32 Index(IR::ScalarReg reg) const noexcept {
-            const u32 reg_mask = (1 << static_cast<u32>(reg)) - 1;
-            return std::popcount(mask & reg_mask);
-        }
-
-        u32 NumRegs() const noexcept {
-            return std::popcount(mask);
-        }
-
-        u32 mask;
-    };
-    UserDataMask ud_mask{};
     u32 fetch_shader_sgpr_base{};
     u32 shared_memory_scratch_size{};
 
@@ -126,6 +109,8 @@ struct Info : InfoPersistent {
 
     ReadConstType readconst_types{};
     CopyShaderData gs_copy_data;
+    // Output vertex count to declare, capped at the count the copy shader reads (sgdc3 c90754b).
+    u32 gs_output_vertices{};
     u32 uses_patches{};
 
     VAddr pgm_base;
@@ -133,7 +118,7 @@ struct Info : InfoPersistent {
     bool has_discard{};
     bool has_image_gather{};
     bool has_image_query{};
-    bool has_readconst{};
+    bool has_flatbuf{};
     bool uses_buffer_atomic_float_min_max{};
     bool uses_image_atomic_float_min_max{};
     bool uses_lane_id{};
@@ -159,7 +144,7 @@ struct Info : InfoPersistent {
         : InfoPersistent(stage_, l_stage_, params.hash), pgm_base{params.Base()},
           user_data{params.user_data} {}
 
-    /// bbport: user data of this stage as a draw saw it. The GPU command thread refreshes
+    /// lbp3: user data of this stage as a draw saw it. The GPU command thread refreshes
     /// user_data/flattened_ud_buf for every draw it decodes, while the draw recording thread
     /// (vk_draw_pipe.h) may still work on an earlier draw: that thread installs snapshots here.
     struct UdSnapshot {
@@ -207,16 +192,6 @@ struct Info : InfoPersistent {
         return *reinterpret_cast<const T*>(&FlatUserData()[sharp_idx]);
     }
 
-    /// bbport: the table pointer in user data register ptr_index is null (see ReadUdReg).
-    bool UdPointerNull(u32 ptr_index) const noexcept {
-        if (ptr_index == IR::NumScalarRegs) {
-            return false;
-        }
-        u64 pointer;
-        std::memcpy(&pointer, &UserData()[ptr_index], sizeof(pointer));
-        return (pointer & 0xFFFFFFFFFFFFULL) < 0x10000;
-    }
-
     template <typename T>
     T ReadUdReg(u32 ptr_index, u32 dword_offset) const noexcept {
         T data;
@@ -225,35 +200,29 @@ struct Info : InfoPersistent {
         if (ptr_index != IR::NumScalarRegs) {
             std::memcpy(&base, &ud[ptr_index], sizeof(base));
             base = reinterpret_cast<const u32*>(VAddr(base) & 0xFFFFFFFFFFFFULL);
-            // bbport: some draws leave the table pointer null (the SRT walker meets the same
-            // loads at 0x0..0xc first). The GPU reads nothing there; here it crashed the game.
-            // A zero descriptor is a null buffer, which the callers skip.
-            if (VAddr(base) < 0x10000) {
-                return T{};
-            }
         }
         std::memcpy(&data, base + dword_offset, sizeof(T));
         return data;
     }
 
-    void PushUd(Backend::Bindings& bnd, PushData& push) const {
-        const auto ud = UserData();
-        u32 mask = ud_mask.mask;
-        while (mask) {
-            const u32 index = std::countr_zero(mask);
-            ASSERT(bnd.user_data < NUM_USER_DATA_REGS && index < NUM_USER_DATA_REGS);
-            mask &= ~(1U << index);
-            push.ud_regs[bnd.user_data++] = ud[index];
-        }
-    }
-
     void AddBindings(Backend::Bindings& bnd) const {
         bnd.buffer += buffers.size();
         bnd.unified += buffers.size() + images.size() + samplers.size();
-        bnd.user_data += ud_mask.NumRegs();
     }
 
+    /// lbppc: set while the first-start shader build translates a recorded shader: no game memory
+    /// to walk, so the flattened buffer is the recorded one (the resource descriptors as they
+    /// were when the shader was recorded; the translation reads buffer formats from them).
+    static inline thread_local const std::vector<u32>* offline_flat_buf = nullptr;
+
     void RefreshFlatBuf() {
+        if (offline_flat_buf) {
+            flattened_ud_buf.assign(srt_info.flattened_bufsize_dw, 0);
+            std::copy_n(offline_flat_buf->begin(),
+                        std::min(offline_flat_buf->size(), flattened_ud_buf.size()),
+                        flattened_ud_buf.begin());
+            return;
+        }
         flattened_ud_buf.resize(srt_info.flattened_bufsize_dw);
         ASSERT(user_data.size() <= NUM_USER_DATA_REGS);
         std::memcpy(flattened_ud_buf.data(), user_data.data(), user_data.size_bytes());

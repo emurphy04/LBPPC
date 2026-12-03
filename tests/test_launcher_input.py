@@ -49,7 +49,10 @@ check(I.DEFAULT_TEXT == default_text(), 'DEFAULT_TEXT is runtime_input_config.c\
 
 # What the page writes: every line a known output or setting, with known inputs.
 model = I.InputSettings(I.DEFAULT_TEXT)
-model.mouse_mode, model.invert_y, model.vertical = 'touchpad', True, 1.5
+# While the mouse isn't offered (I.MOUSE_SUPPORTED False) the page cannot choose a mouse mode and a file is read with
+# the mouse off, by design; its speed, invert and vertical lines are still kept.
+mode = 'touchpad' if I.MOUSE_SUPPORTED else 'off'
+model.mouse_mode, model.invert_y, model.vertical = mode, True, 1.5
 model.speed = 2.25
 written = model.text()
 for line in written.splitlines():
@@ -65,7 +68,7 @@ check(True, 'every written line is a known output or setting with known inputs')
 # Read back, nothing is lost.
 again = I.InputSettings(written)
 check(again.keys == model.keys and again.pad == model.pad, 'bindings survive writing and reading')
-check((again.mouse_mode, again.speed, again.invert_y, again.vertical) == ('touchpad', 2.25, True, 1.5),
+check((again.mouse_mode, again.speed, again.invert_y, again.vertical) == (mode, 2.25, True, 1.5),
       'mouse settings survive writing and reading')
 check('hotkey_toggle_mouse_to_joystick = f7' in again.other and 'axis_left_x = axis_left_x' in again.other,
       'lines the page does not edit are kept')
@@ -74,7 +77,9 @@ check(I.InputSettings(written).text() == written, 'writing is stable')
 # The defaults as the page sees them.
 defaults = I.InputSettings()
 check(defaults.keys['cross'] == ['space'] and defaults.pad['cross'] == ['cross'], 'Cross: Space and Cross')
-check(defaults.keys['r3'] == ['q', 'c'] and defaults.keys['r1'] == ['3', 'leftbutton'], 'two keys per action')
+check(defaults.keys['r3'] == ['q', 'c'] and
+      defaults.keys['r1'] == (['3', 'leftbutton'] if I.MOUSE_SUPPORTED else ['3']),  # no mouse buttons while off
+      'two keys per action')
 check(defaults.pad['axis_left_x_minus'] == [], 'stick directions take no controller binding')
 
 # A key bound again moves from the action that had it.

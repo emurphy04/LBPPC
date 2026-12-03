@@ -8,7 +8,8 @@ Replaced, each with one label for the whole log so the log still tells things ap
 - the player's online name (<me>) and every other player's (<player-1>, ...): the names the launcher knows (friends,
   requests, blocked players) and any the log shows in a form that is always a player name (peer='x', onlineId='x',
   "npId":"x", /users/x/, ?u=x, the Friends menu's list, "Online: x is online"), from then on wherever they appear;
-- the account password, should it ever be printed, and shadNet account numbers ("accountId").
+- the account password, should it ever be printed, and shadNet account numbers ("accountId");
+- the player's PS4 trophy key (<trophy key>): its value wherever it is printed, and any line's TROPHY_KEY= value.
 
 usage: python scripts/log_privacy.py <log> [...]   (rewrites the files in place)
 """
@@ -38,12 +39,39 @@ PROFILE = re.compile(r'(?i)(\b[A-Z]:(?:\\\\|\\|/)+Users(?:\\\\|\\|/)+)(?!<)([^\\
 UNIX_HOME = re.compile(r'(/home/|/Users/)(?!<)([^/\s\'"<>]+)')
 VERSION_BEFORE = re.compile(r'(?i)(?:version|ver|driver|build|sdk|api|v)[\s:=]*$')
 ACCOUNT_ID = re.compile(r'(?i)("accountId"\s*:\s*"?|accountID=)(\d+)')
+# The player's PS4 trophy key wherever a line names it (beta.env's LBPPC_TROPHY_KEY=, keys.json's "ReleaseTrophyKey",
+# shadPS4's old TrophyKey, lbppc.ini trophy_key=): the value, up to the end of the line or its closing quote.
+TROPHY_KEY_LINE = re.compile(r'(?i)\b((?:LBPPC_|LBP3_)?TROPHY_?KEY|ReleaseTrophyKey)("?\s*[=:]\s*"?)([^"\r\n]*)')
+
+
+def hide_trophy_key_lines(line):
+    return TROPHY_KEY_LINE.sub(lambda m: m.group(1) + m.group(2) + ('<trophy key>' if m.group(3).strip() else ''),
+                               line)
+
+
+def trophy_keys(env=None, keys_file=None):
+    """The trophy key texts that must never reach a log or report: LBPPC_TROPHY_KEY / LBP3_TROPHY_KEY and keys.json's
+    (as written, and as bare hex digits)."""
+    env = os.environ if env is None else env
+    texts = [env.get('LBPPC_TROPHY_KEY', ''), env.get('LBP3_TROPHY_KEY', '')]
+    if keys_file:
+        try:
+            import json
+            keys = json.loads(Path(keys_file).read_text(encoding='utf-8-sig'))
+            texts.append(str(keys.get('TrophyKeySet', {}).get('ReleaseTrophyKey', '')))
+        except (OSError, ValueError, AttributeError, TypeError):
+            pass
+    found = []
+    for text in texts:
+        digits = re.sub(r'[^0-9A-Fa-f]', '', re.sub(r'0[xX]', '', text or ''))
+        found += [v for v in (text.strip(), digits) if len(v) >= 8 and v not in found]
+    return found
 
 
 class Scrubber:
     """One log's worth of replacements: call it on each line, in order (names it learns apply from then on)."""
 
-    def __init__(self, me=(), names=(), secrets=(), home=None, user=None, computer=None):
+    def __init__(self, me=(), names=(), secrets=(), home=None, user=None, computer=None, keys=()):
         home = str(home if home is not None else Path.home())
         user = user if user is not None else os.environ.get('USERNAME') or os.environ.get('USER') or ''
         computer = computer if computer is not None else os.environ.get('COMPUTERNAME', '')
@@ -51,6 +79,9 @@ class Scrubber:
         for secret in secrets:
             if secret and len(secret) >= 4:
                 self.fixed.append((re.compile(re.escape(secret)), '<password>'))
+        # The trophy key (trophy_keys): in either case, longest form first.
+        for key in sorted({k for k in keys if k and len(k) >= 8}, key=len, reverse=True):
+            self.fixed.append((re.compile(re.escape(key), re.IGNORECASE), '<trophy key>'))
         if len(home) > 3:
             variants = {home, home.replace('\\', '/'), home.replace('\\', '\\\\')}
             for variant in sorted(variants, key=len, reverse=True):
@@ -99,6 +130,7 @@ class Scrubber:
     def __call__(self, line):
         for pattern, label in self.fixed:
             line = pattern.sub(label, line)
+        line = hide_trophy_key_lines(line)
         line = PROFILE.sub(lambda m: m.group(1) + '<user>', line)
         line = UNIX_HOME.sub(lambda m: m.group(1) + '<user>', line)
         self.learn(line)
@@ -125,16 +157,25 @@ def raw_logs(env=None):
     return (os.environ if env is None else env).get('LBPPC_RAW_LOGS') == '1'
 
 
-def from_environment(env=None):
-    """The Scrubber for a game run: the player's name and password and the names the launcher passed
-    (LBPPC_LOG_NAMES, comma-separated)."""
+def from_environment(env=None, keys_file=None):
+    """The Scrubber for a game run: the player's name and password, the names the launcher passed (LBPPC_LOG_NAMES,
+    comma-separated) and the trophy key (the environment's, keys.json's). LBPPC_RAW_LOGS=1 keeps names and addresses,
+    never the password or the trophy key."""
     env = os.environ if env is None else env
+    keys = trophy_keys(env, keys_file)
     if raw_logs(env):
-        return lambda line: line
+        secrets = Scrubber(secrets=[env.get('BB_SHADNET_PASSWORD', '')], keys=keys, home='', user='', computer='')
+        return lambda line: hide_trophy_key_lines(_apply_fixed(secrets, line))
     me = [env.get('BB_SHADNET_NPID', ''), env.get('BB_USER_NAME', ''), env.get('LBPPC_NP_USER', '')]
     names = [n.strip() for n in env.get('LBPPC_LOG_NAMES', '').split(',')]
     return Scrubber(me=[m for m in me if m], names=[n for n in names if n],
-                    secrets=[env.get('BB_SHADNET_PASSWORD', '')])
+                    secrets=[env.get('BB_SHADNET_PASSWORD', '')], keys=keys)
+
+
+def _apply_fixed(scrubber, line):
+    for pattern, label in scrubber.fixed:
+        line = pattern.sub(label, line)
+    return line
 
 
 def scrub_file(path, scrubber=None):

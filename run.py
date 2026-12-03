@@ -14,19 +14,90 @@ import sys
 import time
 
 HERE = Path(__file__).resolve().parent
-OUT = HERE / 'out'
+# The player's files (out/: the prepared game and logs; user/: saves; lbppc.ini and input.ini) live next to the
+# program, unless LBPPC_DATA_DIR says otherwise: the Linux AppImage's program files are read-only, so its AppRun
+# points it at ~/.local/share/LBPPC.
+DATA = Path(os.environ['LBPPC_DATA_DIR']).expanduser() if os.environ.get('LBPPC_DATA_DIR') else HERE
+OUT = DATA / 'out'
+LINUX = sys.platform.startswith('linux')
 sys.path.insert(0, str(HERE / 'scripts'))
 import prepare as dump  # noqa: E402  (param.sfo)
 import log_privacy  # noqa: E402
 import game_files  # noqa: E402
 import game_setup  # noqa: E402
 import game_view  # noqa: E402
+import lbp3_compat  # noqa: E402  (LittleBigPlanet 3 PC's LBP3_* names)
 
 # title ID: the version LBPPC's patches are made for. The EU 1.28 (CUSA00063) has the US 1.28's very eboot.bin.
 SUPPORTED = {'CUSA00473': '01.28', 'CUSA00063': '01.28'}
 MSYS2_BIN = Path(r'C:\msys64\clang64\bin')  # development builds: SDL3 and the other CLANG64 DLLs
 RESTART_EXIT_CODE = 75  # the in-game menu's Apply and restart (probe.c runtime_restart)
 CONTAINER_EXIT_CODE = 22  # game isolation could not start (runtime_container.c): passed on to the launcher
+# Test switches for beta testers, who have no terminal: beta.env beside lbppc.ini, one NAME=value a line (# starts a
+# comment, an empty value means the default). Only LBPPC_ and BB_ names are taken; they win over the launcher's.
+# The log's header names every one of these that is set, from beta.env or elsewhere.
+TEST_SWITCHES = ('LBPPC_GPU_CLOCK_MHZ', 'LBPPC_MOTION_SENSORS', 'LBPPC_PIPELINE_WAIT_MS', 'LBPPC_SCREEN_CONSTANTS',
+                 'LBPPC_VOICE_HASH_FIX', 'LBPPC_VOICE_FALLBACK', 'LBPPC_SORT_KEYS_FIX', 'LBPPC_FLUID_A',
+                 'LBPPC_PRESENT_PACE', 'LBPPC_FLIP_NOW', 'LBPPC_SIGNIN_FAIL_OFFLINE', 'LBPPC_60FPS_ONLINE',
+                 'LBPPC_MOUSE_FREECAM_OFFLINE_ONLY', 'LBPPC_MOUSE_ONLINE', 'LBPPC_TELEPORT_ONLINE', 'LBPPC_GAME_SETTINGS',
+                 'LBPPC_SHADER_LIST')
+
+
+def secret_switch(name):
+    """A beta.env name whose value the log never shows (LBPPC_TROPHY_KEY, a password or token)."""
+    upper = name.upper()
+    return upper.endswith('_KEY') or any(word in upper for word in ('PASSWORD', 'TOKEN', 'SECRET'))
+
+
+def load_test_switches():
+    """beta.env's switches into this process's environment (the setup scripts and the game inherit it); the log line."""
+    import re
+    taken, ignored = [], []
+    try:
+        lines = (DATA / 'beta.env').read_text(encoding='utf-8-sig').splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith(('#', ';', '[')):
+            continue
+        name, equals, value = line.partition('=')
+        name, value = name.strip(), value.strip().strip('"\'')
+        if name.lower().startswith(('set ', 'export ')):
+            name = name.split(None, 1)[1].strip()
+        if not equals or not re.fullmatch(r'(LBPPC|BB)_[A-Z0-9_]+', name):
+            if equals and secret_switch(name):
+                ignored.append(f'{name}=(hidden)')
+            elif re.search(r'[0-9A-Fa-f]{16}', re.sub(r'[\s,:]|0[xX]', '', line)):
+                ignored.append('(a line like a key, hidden)')
+            else:
+                ignored.append(line[:40])
+            continue
+        if value:
+            os.environ[name] = value
+        else:
+            os.environ.pop(name, None)
+        taken.append(name)
+    shown = [f'{name}={"(hidden)" if secret_switch(name) else os.environ[name]}'
+             for name in dict.fromkeys(TEST_SWITCHES + tuple(taken)) if name in os.environ]
+    text = 'Test switches: ' + (', '.join(shown) if shown else 'none (defaults)')
+    if taken:
+        text += f' (beta.env: {len(taken)} line{"s" if len(taken) != 1 else ""})'
+    if ignored:
+        text += '\nTest switches: beta.env lines not used (names must start LBPPC_ or BB_): ' + ' | '.join(ignored[:5])
+    return text
+
+
+def use_shader_list(env, here=HERE, out=OUT):
+    """The shader list (tools/shader_list.py): pipelines recorded in play, built from the player's own game files at
+    the first start (and after an update clears the cache). Off unless LBPPC_SHADER_LIST=1 (Ethan, 0.2.0-beta3: fewer
+    builds, but a longer hitch on first reaching the Pod). A BB_SHADER_LIST someone set wins."""
+    if env.get('LBPPC_SHADER_LIST') != '1':
+        return
+    for path in (here / 'bin' / 'lbp3-shaders.bin', out / 'lbp3-shaders.bin'):
+        if path.is_file():
+            env.setdefault('BB_SHADER_LIST', str(path))
+            return
 
 
 def script(name, *args):
@@ -74,9 +145,89 @@ def system_summary():
         status = MemoryStatus(length=ctypes.sizeof(MemoryStatus))
         if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
             ram = f'{status.total / 2**30:.0f} GB'
+    elif LINUX:
+        cpu = cpu_info().get('model name', cpu)
+        try:
+            ram = f"{os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES') / 2**30:.0f} GB"
+        except (OSError, ValueError, AttributeError):
+            pass
+        try:  # the distribution ("SteamOS 3.7.13") says more than the kernel's version
+            with open('/etc/os-release', encoding='utf-8', errors='replace') as release:
+                fields = dict(line.rstrip().split('=', 1) for line in release if '=' in line)
+            distro = fields.get('PRETTY_NAME', '').strip('"')
+        except (OSError, ValueError):
+            distro = ''
+        session = os.environ.get('XDG_SESSION_TYPE') or '?'
+        if os.environ.get('GAMESCOPE_WAYLAND_DISPLAY') or os.environ.get('SteamDeck') == '1':
+            session += ', gamescope'
+        version = os.environ.get('LBPPC_VERSION', 'development build')
+        return (f'System: LBPPC {version} (Linux); {distro or "Linux"}, kernel {platform.release()}, {session}; '
+                f'{cpu}, {os.cpu_count()} threads; {ram} RAM\n')
     version = os.environ.get('LBPPC_VERSION', 'development build')
     return (f'System: LBPPC {version}; {platform.system()} {platform.release()} ({platform.version()}); {cpu}, '
             f'{os.cpu_count()} threads; {ram} RAM\n')
+
+
+def cpu_info():
+    """Linux: the first processor's fields in /proc/cpuinfo (vendor_id, model name); empty elsewhere."""
+    fields = {}
+    try:
+        with open('/proc/cpuinfo', encoding='utf-8', errors='replace') as info:
+            for line in info:
+                if not line.strip():
+                    break
+                name, sep, value = line.partition(':')
+                if sep:
+                    fields[name.strip()] = value.strip()
+    except OSError:
+        pass
+    return fields
+
+
+def host_environment(env):
+    """Linux: the game's environment without what the launcher's bundled Python changed for itself. PyInstaller
+    keeps a variable's earlier value in <NAME>_ORIG, and the AppRun keeps the system's in LBPPC_HOST_<NAME>. The
+    game gets the system's libraries and those packaged with it (lib/). LD_PRELOAD (Steam's overlay library,
+    which Steam preloads into everything it starts) is never passed on: its Vulkan layer still reaches the game."""
+    env = dict(env)
+    for name in ('LD_LIBRARY_PATH', 'LD_PRELOAD', 'PYTHONHOME', 'PYTHONPATH', 'TCL_LIBRARY', 'TK_LIBRARY',
+                 'SSL_CERT_FILE', 'SSL_CERT_DIR'):
+        original = env.pop(f'{name}_ORIG', None)
+        host = env.pop(f'LBPPC_HOST_{name}', None)
+        original = original if original is not None else host
+        if original and name != 'LD_PRELOAD':
+            env[name] = original
+        else:
+            env.pop(name, None)
+    folders = [HERE / 'lib'] if (HERE / 'lib').is_dir() else []
+    # lib/compat: the C++ library the game was built with, used only when the system's is older (a newer one on the
+    # system is kept: the graphics driver may need it).
+    if (HERE / 'lib' / 'compat' / 'NEEDS').is_file() and not system_has(
+            (HERE / 'lib' / 'compat' / 'NEEDS').read_text(encoding='ascii').strip()):
+        folders.insert(0, HERE / 'lib' / 'compat')
+    if folders:
+        env['LD_LIBRARY_PATH'] = os.pathsep.join([*map(str, folders), *filter(None, [env.get('LD_LIBRARY_PATH')])])
+    return env
+
+
+def system_has(version):
+    """Whether the system's libstdc++ provides `version` ("GLIBCXX_3.4.33"); True when that can't be told."""
+    if not version:
+        return True
+    try:
+        listing = subprocess.run(['/sbin/ldconfig', '-p'], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        listing = ''
+    paths = [line.split('=>', 1)[1].strip() for line in listing.splitlines()
+             if 'libstdc++.so.6 ' in line and 'x86-64' in line and '=>' in line]
+    paths += ['/usr/lib/libstdc++.so.6', '/usr/lib64/libstdc++.so.6', '/usr/lib/x86_64-linux-gnu/libstdc++.so.6']
+    for path in paths:
+        try:
+            with open(path, 'rb') as library:
+                return version.encode() + b'\0' in library.read()  # the names end in a NUL
+        except OSError:
+            continue
+    return True
 
 
 KEY_NAMES = {'space': 'SPACE', 'lshift': 'SHIFT', 'rshift': 'SHIFT', 'lctrl': 'CTRL', 'rctrl': 'CTRL',
@@ -141,6 +292,8 @@ def main(argv):
         sys.exit(__doc__)
     game = Path(argv[0]).resolve()
     argv = argv[:1] + list(argv[1:])
+    lbp3_compat.report_lbp3_environment()  # LBP3_X -> BB_X / LBPPC_X before anything reads them
+    switches_line = load_test_switches()  # before the setup scripts: LBPPC_VOICE_* change what they write
     # The update in a folder of its own, as shadPS4 keeps it: --update <folder>, or the CUSA…-UPDATE / -patch folder
     # beside the game. Its files are read over the game's (scripts/game_view.py, the runtime's --update); the game
     # folder itself is never changed.
@@ -187,18 +340,25 @@ def main(argv):
     # Every file of the game at the right size (scripts/game_files.py): a broken or incomplete copy is said in the log.
     try:
         files = game_files.check(game, update=update)
-        files_line = 'Game files: ' + ('all present' if files.ok else files.summary(False) + ' ' +
-                                       ', '.join((files.missing + files.wrong_size)[:10]))
+        # The problems, each with what was expected and found, for support (game_files.Result.details).
+        files_line = 'Game files: ' + ('all present' if files.ok and not files.voices else files.summary(False))
+        files_line = '\n'.join([files_line] + files.details(10))
     except (OSError, ValueError):
         files_line = 'Game files: not checked (no file list)'
     # Packaged releases keep the runtime in bin/; development builds in out/.
     # A release ships the game as bin/LBPPC-Game.exe; a checkout builds out/LBPPC-Game.exe (out/LBPPC-Game elsewhere).
-    probe = HERE / 'bin' / 'LBPPC-Game.exe' if (HERE / 'bin' / 'LBPPC-Game.exe').is_file() else OUT / ('LBPPC-Game.exe' if os.name == 'nt' else 'LBPPC-Game')
+    name = 'LBPPC-Game.exe' if os.name == 'nt' else 'LBPPC-Game'
+    probe = HERE / 'bin' / name if (HERE / 'bin' / name).is_file() else HERE / 'out' / name
+    # LBPPC_GAME_EXE (development only): run another build of the game, e.g. a worker's own build dir.
+    if os.environ.get('LBPPC_GAME_EXE') and not (HERE / 'bin' / name).is_file():
+        probe = Path(os.environ['LBPPC_GAME_EXE'])
     if not probe.is_file():
-        sys.exit(f'{probe.relative_to(HERE).as_posix()} not found: build it with build.sh (MSYS2 CLANG64 on Windows)')
+        shown = probe.relative_to(HERE).as_posix() if probe.is_relative_to(HERE) else str(probe)
+        sys.exit(f'{shown} not found: build it with build.sh (MSYS2 CLANG64 on Windows)')
     # LBPPC_USER_DIR (tests): saves and settings somewhere other than user/.
-    user = Path(os.environ['LBPPC_USER_DIR']) if os.environ.get('LBPPC_USER_DIR') else HERE / 'user'
-    user.mkdir(exist_ok=True)
+    user = Path(os.environ['LBPPC_USER_DIR']) if os.environ.get('LBPPC_USER_DIR') else DATA / 'user'
+    user.mkdir(parents=True, exist_ok=True)
+    OUT.mkdir(parents=True, exist_ok=True)
     clear_download_cache(user)
     with_update = ('--update', update) if update else ()
     script('prepare.py', game, '--out', OUT, *with_update)
@@ -209,16 +369,55 @@ def main(argv):
     script('content_profile.py', game, '--out', OUT, *with_update)
     # Quit Game in the pause menu: the game files it changes are shown changed by the runtime (out/file_edits.bin).
     script('quit_menu.py', game, '--out', OUT, *with_update)
+    # Trophy pictures and list (scripts/trophies.py, from LittleBigPlanet 3 PC): names and grades need the player's own
+    # trophy key (LBPPC_TROPHY_KEY, or a shadPS4 keys.json beside lbppc.ini); without it trophies still unlock and are
+    # logged for the launcher's Trophies page, without names. LBPPC_TROPHIES=0: none unlock (src/runtime_trophies.c).
+    if (game / 'sce_sys' / 'trophy' / 'trophy00.trp').is_file():
+        script('trophies.py', game, '--out', OUT, '--keys', DATA / 'keys.json', '--console-dir', DATA / 'trophy',
+               '--quiet')
+        os.environ.setdefault('LBPPC_TROPHY_DIR', str(OUT / 'trophy'))
+    # A LittleBigPlanet 3 PC lbp3.ini beside lbppc.ini (their install's settings, copied here): its keys lbppc.ini lacks
+    # are added once (scripts/lbp3_ini_import.py; never overwriting ours).
+    if (DATA / 'lbp3.ini').is_file():
+        import lbp3_ini_import
+        try:
+            if added := lbp3_ini_import.import_ini(DATA / 'lbp3.ini', DATA / 'lbppc.ini'):
+                print(f'Settings: {len(added)} imported from lbp3.ini', flush=True)
+        except OSError as error:
+            print(f'Settings: lbp3.ini not imported: {error}', flush=True)
     env = dict(os.environ)
     # rcpps/rsqrtps/dpps computed exactly offline too (LBPPC_EXACT_MATH, probe.c), as online, on CPUs other than
     # AMD's: their approximations differ between CPU makers, and the game was made on the PS4's AMD one. On an Intel
     # CPU the story's intro cutscene (c01_intro) stopped for good after Newton's line cs01_100: a scripted step that
     # never came. LBPPC_EXACT_MATH=0 turns it off, =1 on whatever the CPU.
-    cpu = f"{os.environ.get('PROCESSOR_IDENTIFIER', '')} {platform.processor()}"
+    cpu = f"{os.environ.get('PROCESSOR_IDENTIFIER', '')} {platform.processor()} {cpu_info().get('vendor_id', '')}"
     if 'AuthenticAMD' not in cpu and 'AMD' not in cpu.split():
         env.setdefault('LBPPC_EXACT_MATH', '1')
+    # Where link_modules.py put spu.prx (out/link.json): the 60 fps code from LittleBigPlanet 3 PC names spu.prx addresses
+    # of its own link order, made module-relative with this (runtime_lbp3_60fps.c SPUADDR, docs/merge/CLASH.md).
+    try:
+        for module in json.loads((OUT / 'link.json').read_text(encoding='utf-8')).get('modules', []):
+            if str(module.get('file', '')).endswith('/spu.prx'):
+                env.setdefault('LBPPC_SPU_PRX_BASE', str(module['base']))
+    except (OSError, ValueError, KeyError):
+        pass
     if (OUT / 'file_edits.bin').is_file():
         env.setdefault('LBPPC_FILE_EDITS', str(OUT / 'file_edits.bin'))
+    # #35: the languages this copy has no voice recordings for (quit_menu.py) speak with the English voices, their
+    # text staying in the language (probe.c, voice_fallback_install). LBPPC_VOICE_FALLBACK=0 keeps their own lists.
+    if (OUT / 'voice_fallback.txt').is_file() and env.get('LBPPC_VOICE_FALLBACK', '1') != '0':
+        env.setdefault('LBPPC_VOICE_FALLBACK_GUIDS', (OUT / 'voice_fallback.txt').read_text().strip())
+    # Other programs' Vulkan overlays, which Windows loads into every Vulkan game and which do nothing for this one:
+    # Overwolf's (overlay and its OBS hook, made for Vulkan 1.2), Epic Online Services' and Rockstar's. A Radeon PC
+    # with them had every swapchain refused (the game then presents through DXGI, slower). Steam's overlay, OBS's
+    # game capture and the GPU makers' own layers stay. A VK_LOADER_LAYERS_DISABLE of the player's own is kept.
+    if sys.platform == 'win32':
+        env.setdefault('VK_LOADER_LAYERS_DISABLE', 'VK_LAYER_OW_*,VK_LAYER_EOS_Overlay,VK_LAYER_ROCKSTAR_GAMES_*')
+    # Started from Steam (a Steam shortcut, the Steam Deck), the game gets Steam's Vulkan layers. Its shader
+    # pre-caching (Fossilize) cannot record the port's pipelines ("Cannot copy unknown pNext sType") and was followed
+    # by a crash in AMD's driver; the game keeps its own pipeline cache. Steam's overlay stays. (The Bloodborne
+    # launcher did this; it went with that launcher.)
+    env.setdefault('DISABLE_VK_LAYER_VALVE_steam_fossilize_1', '1')
     # The logo on the game window (launcher/assets in a checkout, assets/ in a release).
     for icon in (HERE / 'launcher' / 'assets' / 'logo-128.rgba', HERE / 'assets' / 'logo-128.rgba'):
         if icon.is_file():
@@ -242,14 +441,35 @@ def main(argv):
     # LBP3 steps its world once per frame (30 per second), so 60 FPS comes from frame generation; its
     # camera, which frame generation needs, is recovered from the draws' matrices (lbp_camera.h).
     env.setdefault('LBPPC_LBP_CAMERA', '1')
-    # Lower input latency: NVIDIA Reflex (AMD Anti-Lag 2 on AMD) with the 30 FPS limit kept before each game frame
-    # instead of the game waiting on 60 Hz vblanks: from 84 to 29 ms between a frame's start and its present.
-    env.setdefault('BB_LOW_LATENCY', 'on')
-    env.setdefault('BB_VBLANK_HZ', '0')
-    env.setdefault('BB_FPS_LIMIT', '30')
+    # The frame rate limit (lbppc.ini frame_rate_limit, 60 by default): above 30, LittleBigPlanet 3 PC's extra frames
+    # (60 fps and more; online too unless LBPPC_60FPS_ONLINE=0) with the game paced on 60 Hz vblanks
+    # (scripts/frame_rate_env.py).
+    # Lower input latency otherwise: NVIDIA Reflex (AMD Anti-Lag 2 on AMD) with the 30 FPS limit kept before each game
+    # frame instead of the game waiting on 60 Hz vblanks: from 84 to 29 ms between a frame's start and its present.
+    # The launcher always sends its own latency choice (BB_LOW_LATENCY, BB_VBLANK_HZ, BB_FPS_LIMIT); above 30 the
+    # 60 Hz pacing is assigned over it. A restart from the menu sets these again from lbppc.ini (frame_rate_env.session).
+    import frame_rate_env
+    frame_rate_base = dict(env)
+    frame_rate_line = frame_rate_env.session(env, DATA / 'lbppc.ini')  # in the log's header (below)
+    # Local co-op: no count to choose, a further controller joins in the game with Options / Start (src/runtime_pad.c);
+    # lbppc.ini's old local_players line is ignored, a tester's LBPPC_LOCAL_PLAYERS fixes the count. Again at a restart.
+    import local_players_env
+    players_line = local_players_env.session(env, DATA / 'lbppc.ini', base=frame_rate_base)
+    if players_line:
+        frame_rate_line = f'{frame_rate_line}\n{players_line}' if frame_rate_line else players_line
+    # The Upscaler (lbppc.ini upscaling / upscaling_quality, the launcher's Game page and the in-game menu): FSR 1 as
+    # before, or DLSS / FSR 3.1 / FSR 4 with the scene below the Resolution (scripts/upscaling_env.py). Read again at a
+    # restart from the menu.
+    import upscaling_env
+    # No upscaling line: the default for this PC (DLSS on an RTX GPU with the DLSS files beside the game, FSR 4 where
+    # the game found it on a Radeon, else Off; 0.2.0-beta2).
+    upscaling_line = upscaling_env.session(env, DATA / 'lbppc.ini', base=frame_rate_base, game_dir=probe.parent)
+    if upscaling_line:
+        frame_rate_line = f'{frame_rate_line}\n{upscaling_line}' if frame_rate_line else upscaling_line
     # Beta: frame rate, pacing and where each frame's time went, every 5 s in the log (a few KB a minute), so a
     # player's slow level can be told apart (the game's own work, the GPU, shader compiles, stalls).
     env.setdefault('BB_FRAME_STATS', '1')
+    use_shader_list(env)
     # LBPPC_PROFILE=1 (Debug page: "Slow-frame profiler", off by default): where the game's main thread was during
     # each slow frame, and CPU per thread ("Profile:" and "Threads:" lines). Measured to cost nothing visible.
     # Guest writes into GPU-written memory skip the copy back (buffer_cache.cpp): faster in busy levels, nothing
@@ -263,7 +483,7 @@ def main(argv):
     # LBPPC_KEY_PROMPTS=1 (unfinished, off; key_prompts.h): the face button icons show the keys bound to them in
     # input.ini.
     if env.get('LBPPC_KEY_PROMPTS') == '1':
-        env.setdefault('LBPPC_KEY_LABELS', key_labels(HERE / 'input.ini'))
+        env.setdefault('LBPPC_KEY_LABELS', key_labels(DATA / 'input.ini'))
     # Online: LBPPC_NP_USER=<name> signs in locally as that player (no PSN or shadNet account) and
     # LBPPC_SERVER=<url> sends the game's server requests (Sony's, now closed) to a custom server, such as a
     # Refresh instance.
@@ -297,36 +517,77 @@ def main(argv):
         env['SHADPS4_HTTP_HOST_OVERRIDES_JSON'] = str(overrides)
     if MSYS2_BIN.is_dir():
         env['PATH'] = f'{MSYS2_BIN}{os.pathsep}{env.get("PATH", "")}'
+    if LINUX:
+        env = host_environment(env)
+        # The GPU layer's caches (shaders, pipelines) beside the saves.
+        env.setdefault('BB_GPU_USER_DIR', str(user))
     command = [str(probe), str(OUT / 'boot-linked.bin'), '--content-profile', str(OUT / 'content.bin'),
                '--app0', str(game), *(('--update', str(update)) if update else ()), *system_args,
                '--user', str(user), '--timeout', '0', *argv[1:]]
     keep_previous_log()
+    # The saves in use (the launcher's save file, LBPPC_SAVE_DIR, else Main) are copied beside them before every start
+    # (scripts/save_backup.py, from LittleBigPlanet 3 PC; the launcher's Saves page restores one). A failed copy is
+    # logged and the game starts anyway.
+    try:
+        import save_backup
+        if made := save_backup.backup(Path(env.get('LBPPC_SAVE_DIR') or user / 'savedata')):
+            print(f'Saves backed up to {made}', flush=True)
+    except OSError as error:
+        print(f'Save backup failed, starting anyway: {error}', flush=True)
     # Players post their logs: every line loses the player's own details (IP addresses, names, the Windows user)
-    # before it is written or shown (scripts/log_privacy.py).
-    scrub = log_privacy.from_environment(env)
+    # before it is written or shown (scripts/log_privacy.py); the trophy key too.
+    scrub = log_privacy.from_environment(env, keys_file=DATA / 'keys.json')
     with (OUT / 'last_run.log').open('wb') as log:
-        summary = scrub(system_summary() + files_line + '\n')
+        summary = scrub(system_summary() + files_line + '\n' + switches_line + '\n' +
+                        (frame_rate_line + '\n' if frame_rate_line else ''))
         log.write(summary.encode())
         sys.stdout.write(summary)
         while True:
             process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                       stderr=subprocess.STDOUT, env=env, cwd=HERE)
+                                       stderr=subprocess.STDOUT, env=env, cwd=DATA)  # lbppc.ini, input.ini
             for raw in process.stdout:
                 line = scrub(raw.decode('utf-8', 'replace')).encode('utf-8')
                 log.write(line)
+                # On disk at once: the file's buffer (128 KiB in newer Pythons) held the last minutes of play, lost
+                # when the game or the PC ended hard, and kept the log behind for whatever reads it live.
+                log.flush()
                 sys.stdout.buffer.write(line)
                 sys.stdout.flush()
             code = process.wait()
             if code != RESTART_EXIT_CODE:
                 break
-            print('Restarting the game (settings menu)', flush=True)
-    if code == CONTAINER_EXIT_CODE:
-        return CONTAINER_EXIT_CODE  # the game said why (STOP: Game isolation ...); the launcher explains it
+            # merge M-R11: the frame rate the menu saved (lbppc.ini), with its pacing; not the first start's.
+            frame_rate_line = frame_rate_env.session(env, DATA / 'lbppc.ini', base=frame_rate_base)
+            local_players_env.session(env, DATA / 'lbppc.ini', base=frame_rate_base)
+            if upscaling_line := upscaling_env.session(env, DATA / 'lbppc.ini', base=frame_rate_base,
+                                                       game_dir=probe.parent):
+                frame_rate_line = f'{frame_rate_line}\n{upscaling_line}' if frame_rate_line else upscaling_line
+            restart = 'Restarting the game (settings menu)\n' + (frame_rate_line + '\n' if frame_rate_line else '')
+            log.write(scrub(restart).encode())
+            sys.stdout.write(restart)
+            sys.stdout.flush()
     if code:
         # Windows status codes say how it ended: 0xC00000FD stack overflow, 0xC0000374 heap corruption,
         # 0xC0000409 fast fail (abort, a security check), 0xC0000005 access violation.
-        print(f'Game exited with 0x{code & 0xffffffff:08X}', file=sys.stderr)
-    return 0 if code == 0 else 1
+        if os.name != 'nt' and code < 0:  # ended by a signal: SIGSEGV is Windows' access violation
+            import signal
+            try:
+                name = signal.Signals(-code).name
+            except ValueError:
+                name = f'signal {-code}'
+            ended = f'Game exited with {name}'
+        else:
+            ended = f'Game exited with 0x{code & 0xffffffff:08X}'
+        print(ended, file=sys.stderr)
+        # In the log too: a report's last_run.log otherwise ends with no word of how the game ended, and a start
+        # that dies before its first line (Windows refusing the program, a missing DLL) leaves only the header.
+        try:
+            with (OUT / 'last_run.log').open('a', encoding='utf-8') as log:
+                log.write(ended + '\n')
+        except OSError:
+            pass
+    # Game isolation could not start (runtime_container.c): the launcher says why and how to play without it.
+    return 0 if code == 0 else CONTAINER_EXIT_CODE if code == CONTAINER_EXIT_CODE else 1
 
 
 if __name__ == '__main__':

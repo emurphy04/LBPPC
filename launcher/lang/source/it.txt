@@ -399,8 +399,87 @@
 397|L'aggiornamento viene letto dalla sua cartella: le cartelle del gioco e dell'aggiornamento restano come sono
 398|{folder} è un DLC per la versione {region} di LittleBigPlanet 3 ({id}). LBPPC ha bisogno della versione statunitense o europea ({ids}) e dei suoi DLC.
 399|Quell'aggiornamento è per {update}, ma il gioco è {game}. Scegli l'aggiornamento della stessa edizione.
-400|Isolamento del gioco
-401|Il gioco gira in un AppContainer di Windows e può leggere solo i propri file. Disattivalo se qualcosa smette di funzionare, e scrivilo nella segnalazione.
-402|Impossibile avviare l'isolamento del gioco
-403|vedi il log
-404|Il gioco non è partito: Windows non è riuscito ad avviarlo nel suo AppContainer, che lo tiene lontano dai tuoi file.\n\nMotivo: {reason}\n\nPer giocare comunque, disattiva Isolamento del gioco nella pagina Debug. Il gioco continua a non poter avviare programmi né modificare file fuori dalle sue cartelle, ma potrà leggere i tuoi file.
+400|Nuovo salvataggio...
+401|Rinomina o elimina {name}
+402|Nuovo salvataggio
+403|I suoi progressi restano in una cartella a parte. Eliminandolo, una copia resta in user\save_backups, così si può recuperare.
+404|Un nuovo salvataggio fa ricominciare LittleBigPlanet 3 dall'inizio. Gli altri salvataggi restano come sono. Impostazioni, DLC e account online sono condivisi.
+405|Nome
+406|Salvataggio
+407|Rinomina / elimina
+408|Salvataggio: {name}
+409|Da 1 a 24 lettere, cifre, spazi, - o _.
+410|Rinomina
+411|Crea
+412|Elimina
+413|Premi di nuovo Elimina per eliminare {name}. Una copia resta in user\save_backups.
+414|Progressi separati. Impostazioni, DLC e account online sono condivisi.
+415|Principale
+416|Chiudi il gioco prima di cambiare salvataggio
+417|Non è stato possibile cambiare salvataggio: {error}
+418|Questa cartella contiene solo i file di sistema di un pacchetto ({size} MB: param.sfo, npbind.dat e simili) e nessuno dei suoi file di gioco. Una cartella completa dell'aggiornamento 1.28 pesa circa 1,3 GB, con dentro eboot.bin e patch_001.farc.
+419|I suoi file deltainfo lo indicano come aggiornamento delta: contiene solo le modifiche rispetto alla versione precedente, che la PS4 applica durante l'installazione, quindi non si può usare da solo. LBPPC ha bisogno dell'aggiornamento 1.28 completo.
+420|I file dell'aggiornamento 1.28 non sono nel tuo gioco (mancanti: {count}, tra cui patch_001.farc, 1,2 GB). Scegli la cartella completa dell'aggiornamento 1.28: circa 1,3 GB, con dentro eboot.bin e patch_001.farc.
+421|La tua copia ha {have} GB dei {want} GB di LittleBigPlanet 3 1.28 (mancanti: {count}, per esempio {file}). L'estrazione si è fermata a metà o ha saltato dei file: estrai di nuovo il gioco e controlla che ci sia abbastanza spazio libero.
+422|Il nome di un salvataggio ha da 1 a 24 lettere, cifre, spazi, - o _, e inizia con una lettera o una cifra.
+423|Windows non consente quel nome. Scegline un altro.
+424|Esiste già un salvataggio chiamato {name}.
+425|Il salvataggio Principale non si può rinominare.
+426|Il salvataggio Principale non si può eliminare.
+427|Non esiste un salvataggio chiamato {name}.
+428|Collegamento creato sul desktop: avvia il gioco senza il launcher
+429|Collegamento
+430|Non è stato possibile creare il collegamento: {error}
+431|Il download non è un'AppImage di LBPPC: non installato.
+432|LBPPC non è riuscito a sostituire {name} ({error}). Scarica invece la nuova versione dalla pagina della release.
+433|Accedi con lbppc.com
+434|Completa l'accesso nel browser...
+435|Disconnesso.
+436|Accesso tramite lbppc.com come {name}.
+437|Esci
+438|8 o più caratteri. Gli altri dispositivi collegati a questo account dovranno accedere di nuovo.
+439|Scrivi prima la tua password attuale nella casella Password, oppure reimpostala via email.
+440|Cambia password
+441|Dimenticata? Reimposta via email
+442|Una nuova password per {name}. È quella che userai ovunque: qui, nel gioco e su lbppc.com.
+443|Nuova password
+444|Ripeti la nuova password
+445|Account online
+446|Cambio della password...
+447|Mostra
+448|Svuota cache degli shader
+449|Le due nuove password non coincidono.
+450|Scrivi prima il tuo nome online.
+451|Password cambiata. Usa quella nuova nel launcher, nel gioco e su lbppc.com.
+452|Eliminare la cache degli shader?\n\nIl gioco la ricrea al prossimo avvio: aspettati qualche scatto nei primi minuti. I tuoi salvataggi non vengono toccati.
+453|Cache degli shader svuotata. Verrà ricreata la prossima volta che premi Gioca.
+454|Non è stato possibile cambiare la password: {error}
+455|Non è stato possibile cambiare la password.
+456|Nascondi
+457|Chiudi il gioco prima di svuotare la cache degli shader.
+458|La cache degli shader è già vuota.
+459|Non è stato possibile svuotare la cache degli shader: {error}
+460|{count} file vocali ({languages}) mancano o sono diversi: servono solo per giocare in quella lingua (dove ne manca uno si usa la voce inglese).
+461|{file} è diverso da quello della 1.28 (danneggiato o modificato)
+462|File del gioco: {problems}. Per esempio, {example}. {what}
+463|{count} lingue
+464|{file} manca
+465|{file} si chiama {found} nella tua copia (Linux distingue maiuscole e minuscole: rinominalo)
+466|{file} è di {found} byte, quello della 1.28 è di {expected}
+467|{file} non è leggibile (un errore del disco, dell'unità di rete o dell'antivirus)
+468|Estrailo di nuovo dalla stessa fonte, oppure controlla l'unità.
+469|Inoltre altri {count} file: per esempio, {file}.
+470|eboot.bin è ancora criptato, come in un pacchetto appena uscito dal PlayStation Store: così non può funzionare su un PC. LBPPC ha bisogno del tuo gioco e del suo aggiornamento 1.28 estratti (dump) dalla tua PS4, dove vengono decriptati.
+471|eboot.bin non è quello di LittleBigPlanet 3 1.28 (è un'altra versione). Scegli la cartella dell'aggiornamento 1.28 e controlla che il suo eboot.bin provenga da lì.
+472|eboot.bin è quello della 1.28, ma modificato in alcuni punti (da una patch, una mod o uno strumento che ha ricostruito il pacchetto). Le correzioni di LBPPC sono fatte per il file non modificato, e quelli modificati sono andati in crash all'avvio: usa l'eboot.bin di un aggiornamento 1.28 non modificato.
+473|eboot.bin non può essere letto come programma PS4: è danneggiato o incompleto. Estrai di nuovo l'aggiornamento 1.28.
+474|{count} illeggibili
+475|{count} con maiuscole diverse
+476|Rinominali come li chiama il gioco, oppure estrai con uno strumento che mantiene i nomi.
+477|Estrai di nuovo il gioco e l'aggiornamento 1.28.
+478|Nessun eboot.bin in questa cartella. «{name}» è una parte di un download che Google Drive ha diviso in più file zip: estrai tutte le parti nella stessa cartella, poi scegli la cartella che contiene eboot.bin.
+655|Isolamento del gioco
+656|Il gioco legge solo i propri file (un AppContainer di Windows). Disattivalo se qualcosa smette di funzionare.
+657|Impossibile avviare l'isolamento del gioco
+658|vedi il log
+659|Il gioco non è partito: Windows non è riuscito ad avviarlo nel suo AppContainer, che lo tiene lontano dai tuoi file.\n\nMotivo: {reason}\n\nPer giocare comunque, disattiva Isolamento del gioco nella pagina Debug. Il gioco continua a non poter avviare programmi né modificare file fuori dalle sue cartelle, ma potrà leggere i tuoi file.

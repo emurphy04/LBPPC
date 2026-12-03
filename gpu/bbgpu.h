@@ -29,6 +29,8 @@ uintptr_t bbgpu_resolve(const char *scoped_nid);
 int bbgpu_handle_fault(void *ucontext, void *address);
 /* BB_WRITE_LOG=1: prints the logged GPU-side writes to guest memory near the fault. */
 void bbgpu_dump_guest_writes(void *ucontext);
+/* lbppc: on a fault, the pipelines the Vulkan driver was compiling at that moment (their shaders). */
+void bbgpu_report_compiles(void);
 /* lbppc: the main video port's flip rate (0: every vblank, 1: every other). */
 void bbgpu_set_flip_rate(int rate);
 /* lbppc: the frame limit (BB_FPS_LIMIT) while the game runs, in frames per second; 0 lifts it. */
@@ -37,6 +39,8 @@ void bbgpu_set_frame_limit(unsigned fps);
  * no window exists; poll returns 0 typing, 1 confirmed, 2 cancelled (UTF-8 text). */
 int bbgpu_text_input_begin(const char *initial_utf8, const char *prompt_utf8);
 int bbgpu_text_input_poll(char *out_utf8, uint64_t size);
+/* lbppc: ends the text entry: accept (Cross) or cancel (Circle), from the pad reader. */
+void bbgpu_text_input_finish(int accept);
 /* 1 while the in-game settings menu is open: the game's pad input is held neutral. */
 int bbgpu_overlay_captures_input(void);
 /* lbppc: joins the newest invitation waiting (bbport_invite.h), from LBP3's own prompt; 0 when none. Any
@@ -80,6 +84,10 @@ float bbgpu_gpu_load_for_process(uint32_t pid);
 void bbgpu_set_gpu_load_source(float (*source)(void));
 /* Closes the game as the window's close button does (Quit Game in the pause menu). Any thread. */
 void bbgpu_request_quit(void);
+/* The PC settings button in LBP3's own Settings screen (scripts/settings_menu.py, bbport_game_menu.cpp): the
+ * text for one of its LAMS.Translate keys (title, the button's label or description, or a press, which asks the
+ * in-game menu to open and returns empty text), or NULL for any other key. The game's thread. */
+const uint16_t *bbgpu_settings_menu_text(int32_t key);
 /* Applies a just-(re)loaded input.ini to the window thread: whether mouse-to-joystick mode
  * exists at all (mouse_mode_available; MOU-001), and the current toggle/reload hotkey
  * scancodes (SDL_SCANCODE_UNKNOWN = none bound; HOT-002). Safe from any thread; takes effect

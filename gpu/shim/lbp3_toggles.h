@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// lbp3 (merge step G1): LittleBigPlanet 3 PC's gpu/shadps4 includes this name; LBPPC's header is
+// bbport_toggles.h, which also defines the Lbp3Toggle / Lbp3Stats aliases. Step G2 decides the names.
+#pragma once
+#include "bbport_toggles.h"

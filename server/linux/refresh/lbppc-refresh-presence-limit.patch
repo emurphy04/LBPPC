@@ -1,0 +1,20 @@
+LBPPC: a higher limit for the matching endpoints (/match, enterLevel).
+
+Refresh allows 80 of these per 5 minutes and then refuses them all (429) for 4 minutes. A game in co-op sends
+UpdateMyPlayerData, UpdatePlayersInRoom and CreateRoom as players come and go; players' logs show up to 48 per
+5 minutes from one game, and the server log shows clients at 117-139 per 5 minutes (two games on one connection, or
+a busy pod) getting 30-82 refusals each in that window (540 refused since 2026-11-17). While refused, the host's room
+isn't updated on the server and friends can't join it. The rooms are kept in memory, so the higher limit costs little.
+
+--- a/Refresh.Core/RateLimits/Presence/GamePresenceEndpointLimits.cs
++++ b/Refresh.Core/RateLimits/Presence/GamePresenceEndpointLimits.cs
+@@ -6,7 +6,7 @@
+ public static class GamePresenceEndpointLimits
+ {
+     public const int TimeoutDuration = 300;
+-    public const int RequestAmount = 80;
++    public const int RequestAmount = 200;
+     public const int BlockDuration = 240;
+     public const string RequestBucket = "game-presence";
+ }
+\ No newline at end of file

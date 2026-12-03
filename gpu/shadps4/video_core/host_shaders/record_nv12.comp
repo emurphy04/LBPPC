@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// lbp3 video recording (shim/lbp3_record.h): the presented game image, sampled at the recording
+// size, to NV12 (BT.709 limited range, 4:2:0) in a host-visible buffer. One invocation per 4x2
+// pixels: two words of luma (one per row) and one word of interleaved chroma (U0 V0 U1 V1).
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform sampler2D source;
+layout(std430, binding = 1) writeonly buffer Output { uint words[]; };
+
+layout(push_constant) uniform Push {
+    uvec2 size;      // recording size (width multiple of 8, height even)
+    uint encode_srgb; // the view decodes sRGB: encode again before the conversion
+    uint pad;
+} pc;
+
+vec3 Encode(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
+}
+
+vec3 Fetch(uvec2 p) {
+    const vec2 uv = (vec2(p) + 0.5) / vec2(pc.size);
+    vec3 c = textureLod(source, uv, 0.0).rgb;
+    return pc.encode_srgb != 0 ? Encode(c) : clamp(c, 0.0, 1.0);
+}
+
+float Luma(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+uint Byte(float v) {
+    return uint(clamp(round(v), 0.0, 255.0));
+}
+
+void main() {
+    const uvec2 block = gl_GlobalInvocationID.xy;
+    const uvec2 origin = block * uvec2(4, 2);
+    if (origin.x >= pc.size.x || origin.y >= pc.size.y) {
+        return;
+    }
+    vec3 c[2][4];
+    for (uint y = 0; y < 2; ++y) {
+        for (uint x = 0; x < 4; ++x) {
+            c[y][x] = Fetch(origin + uvec2(x, y));
+        }
+    }
+    const uint row_words = pc.size.x / 4;
+    for (uint y = 0; y < 2; ++y) {
+        uint packed = 0;
+        for (uint x = 0; x < 4; ++x) {
+            packed |= Byte(16.0 + 219.0 * Luma(c[y][x])) << (8 * x);
+        }
+        words[(origin.y + y) * row_words + block.x] = packed;
+    }
+    uint chroma = 0;
+    for (uint h = 0; h < 2; ++h) {
+        const vec3 avg = (c[0][2 * h] + c[0][2 * h + 1] + c[1][2 * h] + c[1][2 * h + 1]) * 0.25;
+        const float yl = Luma(avg);
+        const float cb = 128.0 + 224.0 * (avg.b - yl) / 1.8556;
+        const float cr = 128.0 + 224.0 * (avg.r - yl) / 1.5748;
+        chroma |= (Byte(cb) | (Byte(cr) << 8)) << (16 * h);
+    }
+    const uint luma_words = pc.size.x * pc.size.y / 4;
+    words[luma_words + block.y * row_words + block.x] = chroma;
+}

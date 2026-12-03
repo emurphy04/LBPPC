@@ -16,17 +16,19 @@ import os
 from pathlib import Path
 import queue
 import re
+import shutil
 import struct
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 import webbrowser
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 
 from PIL import Image, ImageTk
 
-VERSION = '0.1.3'
+VERSION = '0.2.0'
 DISCORD = 'https://discord.gg/YqfBQCU4vc'  # the permanent invite: help, bug reports, finding co-op partners
 # Discord Rich Presence (scripts/discord_presence.py): LBPPC's application on the Discord Developer Portal, whose name
 # Discord shows ("Playing LBPPC") and whose art asset "lbppc" is the picture. Empty: no presence.
@@ -35,15 +37,21 @@ BLURPLE = (88, 101, 242)  # Discord's own colour, for its button
 # Packaged (frozen with PyInstaller): LBPPC.exe sits in the package folder and runs run.py itself (--script).
 FROZEN = getattr(sys, 'frozen', False)
 ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent.parent
-BIN = ROOT / 'bin' if (ROOT / 'bin' / 'LBPPC-Game.exe').is_file() else ROOT / 'out'
+BIN = ROOT / 'bin' if (ROOT / 'bin' / ('LBPPC-Game.exe' if os.name == 'nt' else 'LBPPC-Game')).is_file() else ROOT / 'out'
 if not FROZEN:
     sys.path.insert(0, str(ROOT / 'scripts'))  # frozen, PyInstaller bundles the module
 import online_accounts  # noqa: E402
+import lbppc_signin  # noqa: E402
 import game_setup  # noqa: E402
 import game_files  # noqa: E402
 import save_import  # noqa: E402
+import save_files  # noqa: E402
+import save_backup  # noqa: E402
+import lbp3_import  # noqa: E402
 import log_privacy  # noqa: E402
+import trophies  # noqa: E402
 import discord_presence  # noqa: E402
+import upscaling_choice as UC  # noqa: E402  (0.2.0: the Upscaler cell; scripts/upscaling_env.py)
 import updater  # noqa: E402
 import ui_scale  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -51,16 +59,26 @@ import lbppc_theme as theme  # noqa: E402
 from i18n import N_, t  # noqa: E402
 import i18n  # noqa: E402
 import input_settings  # noqa: E402
-USER = ROOT / 'user'
+import launcher_options as LO  # noqa: E402
+# The player's files (user/, out/, lbppc.ini, input.ini): next to the program, or in LBPPC_DATA_DIR, which the Linux
+# AppImage's AppRun sets to ~/.local/share/LBPPC (its program files are read-only). run.py reads the same variable.
+DATA = Path(os.environ['LBPPC_DATA_DIR']).expanduser() if os.environ.get('LBPPC_DATA_DIR') else ROOT
+LINUX = sys.platform.startswith('linux')
+# Running from the AppImage (Linux): the AppImage file itself, which is what starts the launcher again (its program
+# files are a mount that goes away when this launcher closes).
+APPIMAGE = Path(os.environ['APPIMAGE']) if LINUX and os.environ.get('APPIMAGE') else None
+USER = DATA / 'user'
 SETTINGS = USER / 'launcher.json'
-INI = ROOT / 'lbppc.ini'
+INI = DATA / 'lbppc.ini'
 if not INI.exists() and (ROOT / 'bbport.ini').is_file():  # its name before 0.1.1 (the Bloodborne port's): kept
     try:
         (ROOT / 'bbport.ini').rename(INI)
     except OSError:
         pass
-INPUT_INI = ROOT / 'input.ini'  # the game's controls (runtime_input_config.c), the Controls page's
-LOG = ROOT / 'out' / 'last_run.log'
+INPUT_INI = DATA / 'input.ini'  # the game's controls (runtime_input_config.c), the Controls page's
+# The player's own PS4 trophy key, in shadPS4's keys.json (run.py passes it to scripts/trophies.py). Never in a report.
+KEYS_FILE = DATA / 'keys.json'
+LOG = DATA / 'out' / 'last_run.log'
 
 # The game renders at these sizes natively (LBPPC_RENDER_RES: its render targets are made that large).
 # Other aspects widen the view (ultrawide: more of the level at the sides, the menus laid out for it). Wider than
@@ -72,23 +90,38 @@ RESOLUTIONS = [(N_('1280 x 720 (lighter on the GPU)'), '1280x720'), (N_('1920 x 
 # BB_WINDOW_MODE: borderless covers the desktop; exclusive takes the display mode.
 DISPLAY_MODES = [(N_('Windowed'), 'windowed'), (N_('Borderless fullscreen'), 'borderless'),
                  (N_('Exclusive fullscreen'), 'fullscreen')]
-# lbppc.ini frame_gen: the game steps 30 times a second; frame generation shows 60.
-FRAME_GENS = [(N_('Off (30 FPS)'), 'off'), (N_('FSR 3.1 (any GPU)'), 'fsr3'), ('DLSS (GeForce RTX 40/50)', 'dlss')]
-# BB_FSR1: the finished picture scaled to the window with AMD FSR 1 instead of a plain stretch. It only does something
-# when the resolution is below the window's (full screen at a lower resolution): that is upscaling.
-UPSCALERS = [(N_('Off (plain scaling)'), 'off'), (N_('FSR 1 (any GPU)'), 'fsr1')]
-# BB_RCAS / BB_RCAS_ATTENUATION: FSR 1's sharpening (RCAS), in thousandths of a stop: 0 is the sharpest.
-SHARPENING = [(N_('Off'), 'off'), (N_('Low'), 'low'), (N_('Medium'), 'medium'), (N_('High'), 'high'),
-              (N_('Maximum'), 'max')]
+# lbppc.ini frame_gen: frames generated between the game's (the in-game menu's Frame rate page, its names).
+FRAME_GENS = [(N_('Off'), 'off'), (N_('FSR 3.1 (any GPU)'), 'fsr3'), (N_('DLSS (NVIDIA RTX 40/50)'), 'dlss')]
+# BB_FSR1: the finished picture scaled to the window with AMD FSR 1 instead of a plain stretch (the Upscaler's FSR 1;
+# only does something when the resolution is below the window's). BB_RCAS / BB_RCAS_ATTENUATION: FSR 1's sharpening
+# (RCAS), in thousandths of a stop: 0 is the sharpest; the list beside the Upscaler when FSR 1 is chosen (0.2.0).
+SHARPENING = [(N_('No sharpening'), 'off'), (N_('Low sharpening'), 'low'), (N_('Medium sharpening'), 'medium'),
+              (N_('High sharpening'), 'high'), (N_('Maximum sharpening'), 'max')]
 SHARPENING_ATTENUATION = {'low': 800, 'medium': 250, 'high': 100, 'max': 0}
 # BB_LOW_LATENCY: NVIDIA Reflex (AMD Anti-Lag 2 on AMD), with the 30 FPS limit kept before each game frame.
 LATENCY = [(N_('On (NVIDIA Reflex / AMD Anti-Lag 2)'), 'on'), (N_('On + Boost (NVIDIA)'), 'boost'), (N_('Off'), 'off')]
-OPTIONS = [('resolution', N_('Resolution'), RESOLUTIONS, N_('Wider than 16:9 shows more of the level.')),
-           ('display', N_('Display'), DISPLAY_MODES, N_('Borderless suits most screens; a full-size window is shrunk.')),
-           ('frame_gen', N_('Frame generation'), FRAME_GENS, N_('The game runs 30 steps a second; this shows 60.')),
+# lbppc.ini frame_rate_limit (LittleBigPlanet 3 PC's 60 fps, merge step S3): the game draws the in-between frames
+# itself (the menu's names). 60 by default since 0.2.0, online too (LBPPC_60FPS_ONLINE=0: online at 30;
+# scripts/frame_rate_env.py). merge M-R11 (Ethan): a list of its own; frame generation adds its frames between the
+# drawn ones (LBPPC_60FPS_WITH_FG=0: their never-both rule).
+FRAME_RATE_LIST = [(N_('30 (original)'), '30'), (N_('60'), '60'), (N_('120'), '120'),
+                   (N_('Match display'), '0')]
+FRAME_RATES = {'rate60': '60', 'rate120': '120', 'rate0': '0'}  # launcher.json frame_gen values before M-R11
+# A limit the in-game menu set that is not in the list (unlimited, a custom number): shown as itself, kept on save.
+FRAME_RATE_CUSTOM = 'custom'
+# frame_rate_limit when lbppc.ini has no line (scripts/frame_rate_env.py DEFAULT_LIMIT, BbSettings::FrameRateDefault).
+FRAME_RATE_DEFAULT = '60'
+OPTIONS = [('resolution', N_('Resolution'), RESOLUTIONS,
+            N_('Lower runs faster; wider than 16:9 shows more.')),
+           ('display', N_('Display mode'), DISPLAY_MODES,
+            N_('Borderless suits most screens; a full-size window is shrunk.')),
+           # merge M-R11: both hints follow the choices (Launcher.frame_rate_hint).
+           ('frame_rate', N_('Frame rate'), FRAME_RATE_LIST, N_('Above 30 the game draws extra frames itself.')),
+           ('frame_gen', N_('Frame generation'), FRAME_GENS, N_('Adds generated frames between the game\'s.')),
            ('latency', N_('Low latency'), LATENCY, N_('Less delay between your input and the screen.')),
-           ('upscaling', N_('Upscaling'), UPSCALERS, N_('Sharper when the resolution is below your screen\'s.')),
-           ('sharpening', N_('Sharpening'), SHARPENING, N_('How much FSR 1 sharpens the scaled picture.')),
+           # 0.2.0 (M-R13): Off, FSR 1, FSR 3.1, FSR 4, DLSS, with Quality (or FSR 1's Sharpening) beside it when it
+           # means something (launcher/upscaling_choice.py; lbppc.ini upscaling / upscaling_quality).
+           ('upscaling', N_('Upscaler'), UC.CHOICES, N_('Sharper when the resolution is below your screen\'s.')),
            ('language', N_('Language'), None, N_('The game and this launcher. Automatic follows Windows.'))]
 # The game's language: the PS4 system language LittleBigPlanet 3 reads (BB_LANGUAGE, runtime_services.c), numbered as
 # the game's own E_LANG list and the PS4's. The US edition allows only English and French by itself; LBPPC lifts that
@@ -100,8 +133,26 @@ LANGUAGES = [(N_('Automatic'), 'auto'), ('English (US)', '1'), ('English (UK)', 
 OPTIONS[-1] = OPTIONS[-1][:2] + (LANGUAGES,) + OPTIONS[-1][3:]
 
 
+def linux_language():
+    """The game language for the desktop's language (LC_ALL, LC_MESSAGES, LANG: "fr_FR.UTF-8"), English (US) when
+    the game doesn't have it."""
+    name = next((os.environ[v] for v in ('LC_ALL', 'LC_MESSAGES', 'LANG') if os.environ.get(v)), '')
+    language, _, country = name.split('.')[0].split('@')[0].partition('_')
+    language, country = language.lower(), country.upper()
+    if language == 'en':
+        return '1' if country in ('', 'US', 'CA') else '18'
+    if language == 'es':
+        return '3' if country in ('', 'ES') else '20'
+    if language == 'pt':
+        return '17' if country == 'BR' else '7'
+    return {'fr': '2', 'de': '4', 'it': '5', 'nl': '6', 'ru': '8', 'fi': '12', 'sv': '13', 'da': '14', 'nb': '15',
+            'no': '15', 'nn': '15', 'pl': '16'}.get(language, '1')
+
+
 def windows_language():
     """The game language for Windows' display language (Automatic), English (US) when the game doesn't have it."""
+    if LINUX:
+        return linux_language()
     try:
         import ctypes
         lang = ctypes.windll.kernel32.GetUserDefaultUILanguage()
@@ -129,27 +180,43 @@ DIAGNOSTICS = [('frame_stats', 'BB_FRAME_STATS', N_('Frame log'), N_('Frame rate
                 N_('What the game waited for in each slow frame, and the CPU each thread used.'), False),
                ('positions', 'LBPPC_POS_LOG', N_('Player positions'),
                 N_('Each player\'s position and buttons at every step. Large logs: for chasing a bug.'), False),
-               ('no_readback', 'LBPPC_WRITE_FAULT_NO_READBACK', N_('Skip GPU readbacks'),
+               ('no_readback', 'LBPPC_WRITE_FAULT_NO_READBACK', N_('Skip slow GPU reads'),
                 N_('Faster in busy levels. Turn it off if something flickers or looks wrong.'), True),
                ('toggles', 'LBPPC_TOGGLES', N_('Optimization switches'),
                 N_('Turns optimizations off while the game runs, from user/toggles.txt. For chasing a bug.'), False),
                ('friends_log', 'LBPPC_FRIENDS_LOG', N_('Friends menu log'),
                 N_('What the game\'s Friends menu holds, every 5 seconds while online.'), False),
                ('async_shaders', 'BB_ASYNC_PIPELINES', N_('Background shader builds'),
-                N_('A shader the game hasn\'t used before is built without pausing the game. Off: no pop-in, but '
-                   'the game can freeze for a moment the first time.'), True),
+                N_('Builds new shaders without pausing. Off: no pop-in, but short freezes.'), True),
                ('isolation', 'LBPPC_APPCONTAINER', N_('Game isolation'),
-                N_('The game runs in a Windows AppContainer and can read only its own files. Turn it off if something '
-                   'stops working, and say so in your report.'), True)]
-# The Debug page's Performance overlay: lbppc.ini switches, which the in-game menu (Insert) also changes.
-OVERLAY = [('show_fps', N_('Frame rate'), False), ('show_frame_times', N_('Frame times'), False),
-           ('show_latency', N_('Render latency'), False), ('show_vram', N_('Video memory'), False),
-           ('show_gpu', N_('GPU usage'), False), ('show_cpu', N_('CPU usage'), False), ('show_ram', N_('RAM usage'), False),
-           ('show_fps_graph', N_('Frame time graph'), False), ('graph_game_frames', N_('Graph the game\'s own frames'), True),
-           ('counter_colors', N_('Colour-coded values'), True)]
-DEFAULTS = {'game': '', 'update': '', 'language': 'auto', 'logs_scrubbed': False, 'resolution': '1920x1080', 'display': 'borderless', 'frame_gen': 'dlss', 'latency': 'on',
-            'upscaling': 'off', 'sharpening': 'medium', 'beta_notice_seen': False,
-            'online': False, 'online_name': '', 'password': '', 'discord_presence': True, 'discord_app_id': '',
+                N_('The game reads only its own files (a Windows AppContainer). Off if something stops working.'),
+                True)]
+# 0.2.0 (Ethan): the two 60 fps test rules (LBPPC_60FPS_SLOW_START, LBPPC_60FPS_SLOW_PC) are no longer on the Debug
+# page; they stay hidden developer switches, off unless set in the environment.
+# merge M-R11 (design review): the Debug page's panels, in this order; the lbppc.ini switches (LO.DEBUG) go with the
+# logs.
+DEBUG_PANELS = [(N_('Logs'), ('frame_stats', 'profile', 'positions', 'friends_log')),
+                (N_('Fixes'), ('async_shaders', 'no_readback', 'toggles', 'isolation'))]
+# The counter, recording, reports, the Create mouse and the other lbppc.ini switches the in-game menu also changes:
+# launcher_options.py (Extras, Controls and Debug pages; merge M-R11).
+# frame_gen when nothing chose it: Off since 0.2.0-beta2 (Ethan: the game's own extra frames already give 60, and
+# DLSS frame generation softened Sackboy's idle; G1-NOTES "Smear in motion"). DLSS from 0.0.1 to 0.2.0-beta1.
+FRAME_GEN_DEFAULT = 'off'
+# The Create mode mouse (lbppc.ini mouse_create; no line = on since 0.2.0-beta2): turned on once for existing players
+# (forget_written_mouse_off; marker mouse_create_default).
+MOUSE_CREATE_DEFAULT = 'on'
+DEFAULTS = {'game': '', 'update': '', 'language': 'auto', 'logs_scrubbed': False, 'resolution': '1920x1080', 'display': 'borderless', 'frame_gen': FRAME_GEN_DEFAULT, 'latency': 'on',
+            'upscaling': 'off', 'upscaling_quality': UC.DEFAULT_QUALITY, 'sharpening': 'medium', 'beta_notice_seen': False, 'frame_rate': FRAME_RATE_DEFAULT,
+            # The default frame rate this launcher.json has seen (forget_written_frame_rate): '' before 0.2.0.
+            'frame_rate_default': '',
+            # The default frame generation this launcher.json has seen (forget_written_frame_gen): '' before
+            # 0.2.0-beta2.
+            'frame_gen_default': '',
+            # The Create mouse default this launcher.json has seen (forget_written_mouse_off): '' before 0.2.0-beta2.
+            'mouse_create_default': '',
+            # The setup's Trophies step was shown (TrophyStep): once per launcher.json, after a setup.
+            'trophy_step_seen': False,
+            'online': False, 'online_name': '', 'password': '', 'lbppc_signin': None, 'discord_presence': True, 'save_file': save_files.MAIN, 'discord_app_id': '',
             'diagnostics': {key: on for key, _env, _title, _hint, on in DIAGNOSTICS},
             # Not shown: the LBPPC server unless launcher.json names another (a test server on this PC).
             'server': online_accounts.OFFICIAL_SERVER}
@@ -160,7 +227,7 @@ BG = theme.hex_colour(theme.NIGHT)
 # Windows: the launcher draws its own title bar (CUSTOM_FRAME); elsewhere the window manager's stays.
 CUSTOM_FRAME = os.name == 'nt'
 # The window: the settings in a column on the left, the friends list on the right.
-WIDTH, MAIN_WIDTH, TITLE_HEIGHT, BANNER_HEIGHT = 1180, 860, 38 if os.name == 'nt' else 0, 176
+WIDTH, MAIN_WIDTH, TITLE_HEIGHT, BANNER_HEIGHT = 1180, 860, 52 if os.name == 'nt' else 0, 176
 UI_FONT = ('Segoe UI', 10)
 HINT_FONT = ('Segoe UI', 9)
 
@@ -224,6 +291,17 @@ def ini_frame_gen():
     return value if value in {v for _name, v in FRAME_GENS} else None
 
 
+def custom_limit(limit):
+    """lbppc.ini frame_rate_limit the launcher's list lacks (the in-game menu's unlimited or own number), else ''."""
+    listed = {value for _name, value in FRAME_RATE_LIST}
+    return limit if limit and limit not in listed and re.fullmatch(r'-?\d+', limit) else ''
+
+
+def frame_rate_name(limit):
+    """The list's name for such a limit."""
+    return t('Unlimited (set in the game)') if limit.startswith('-') else t('{limit} (set in the game)', limit=limit)
+
+
 def ini_values():
     """lbppc.ini as key -> value (empty when it does not exist yet)."""
     try:
@@ -232,6 +310,20 @@ def ini_values():
         return {}
     return {line.split('=', 1)[0].strip(): line.split('=', 1)[1].strip() for line in lines
             if '=' in line and not line.lstrip().startswith('#')}
+
+
+def beta_env():
+    """beta.env's NAME=value lines (run.py takes them into the game's environment; # lines are off)."""
+    try:
+        lines = (DATA / 'beta.env').read_text(encoding='utf-8-sig').splitlines()
+    except OSError:
+        return {}
+    values = {}
+    for line in lines:
+        name, equals, value = line.strip().partition('=')
+        if equals and name.strip() and not name.lstrip().startswith(('#', ';')):
+            values[name.strip()] = value.strip().strip('"\'')
+    return values
 
 
 def ini_set(key, value):
@@ -263,24 +355,159 @@ def _dpapi(data, protect):
         ctypes.windll.kernel32.LocalFree(result.data)
 
 
-def load_settings():
+def load_settings(sync=True):
+    """launcher.json with lbppc.ini's frame_gen and frame_rate_limit. sync=False (Make a report): the launcher's record
+    of the file (_INI_SYNCED) is left as it is."""
     try:
         values = json.loads(SETTINGS.read_text(encoding='utf-8'))
         values.setdefault('password', values.get('shadnet_password', ''))  # 0.0.1 betas' name for it
         if values.get('password_protected'):  # save_settings's DPAPI copy
             plain = _dpapi(base64.b64decode(values['password_protected']), protect=False)
             values['password'] = plain.decode('utf-8') if plain is not None else ''
+        if values.get('lbppc_signin_protected'):  # the lbppc.com sign-in (lbppc_signin.py), locked the same way
+            plain = _dpapi(base64.b64decode(values['lbppc_signin_protected']), protect=False)
+            try:
+                values['lbppc_signin'] = json.loads(plain) if plain is not None else None
+            except ValueError:
+                values['lbppc_signin'] = None
         settings = {**DEFAULTS, **{k: v for k, v in values.items() if k in DEFAULTS}}
         settings['diagnostics'] = {**DEFAULTS['diagnostics'], **(values.get('diagnostics') or {})}
     except (OSError, ValueError, AttributeError, TypeError):
         settings = dict(DEFAULTS)
         settings['diagnostics'] = dict(DEFAULTS['diagnostics'])
-    settings['frame_gen'] = ini_frame_gen() or settings['frame_gen']
+    # merge M-R11: frame generation and the frame rate are two lists, both from lbppc.ini (the in-game menu changes
+    # them there too). Before, the frame rates were frame_gen values ('rate60'...): those mean frame generation off.
+    if settings['frame_gen'] in FRAME_RATES or settings['frame_gen'] == 'rate_custom':
+        settings['frame_gen'] = 'off'
+    if settings.get('frame_rate_default') != FRAME_RATE_DEFAULT:
+        forget_written_frame_rate()
+        settings['frame_rate_default'] = FRAME_RATE_DEFAULT
+    if settings.get('frame_gen_default') != FRAME_GEN_DEFAULT:
+        forget_written_frame_gen(settings)
+        settings['frame_gen_default'] = FRAME_GEN_DEFAULT
+    if settings.get('mouse_create_default') != MOUSE_CREATE_DEFAULT:
+        forget_written_mouse_off()
+        settings['mouse_create_default'] = MOUSE_CREATE_DEFAULT
+        # Stored at once: the Controls page writes a later "off" straight into lbppc.ini without saving launcher.json,
+        # and a second run of this would drop that choice.
+        store_marker('mouse_create_default', MOUSE_CREATE_DEFAULT)
+    # An FSR 1 choice from before 0.2.0 was kept only in launcher.json: into lbppc.ini (once), so the default for this PC
+    # (0.2.0-beta2, upscaling_env.default_choice: no line) never replaces it.
+    if settings.get('upscaling') == 'fsr1' and UC.UE.KEY not in ini_values():
+        try:
+            ini_set(UC.UE.KEY, 'fsr1')
+        except OSError:
+            pass
+    read_ini_choices(settings, sync)
     return settings
 
 
+# lbppc.ini's frame_gen and frame_rate_limit as the launcher last read or wrote them (design C1: the in-game menu changes
+# the same two lines; the launcher writes one only when its own list changed since, so closing the game never puts the
+# launcher's older value back). None: the file had no such line.
+_INI_SYNCED = {}
+
+
+def read_ini_choices(settings, sync=True):
+    """frame_gen and frame_rate from lbppc.ini into `settings` (the file wins over launcher.json), and remembered as
+    what the file says (_INI_SYNCED). At start and after the game closes (Launcher.reload_ini_choices)."""
+    ini = ini_values()
+    settings['frame_gen'] = ini_frame_gen() or settings['frame_gen']
+    limit = ini.get('frame_rate_limit') or FRAME_RATE_DEFAULT
+    settings['frame_rate'] = FRAME_RATE_CUSTOM if custom_limit(limit) else \
+        limit if limit in {value for _name, value in FRAME_RATE_LIST} else FRAME_RATE_DEFAULT
+    # 0.2.0: the Upscaler and its quality (the in-game menu changes them too); no line: the default for this PC, as
+    # run.py starts the game with it (0.2.0-beta2).
+    UC.from_ini(ini, settings, default=None if UC.UE.KEY in ini else UC.UE.default_choice(DATA, BIN))
+    if sync:
+        _INI_SYNCED.clear()
+        _INI_SYNCED.update(frame_gen=ini.get('frame_gen'), frame_rate_limit=ini.get('frame_rate_limit'))
+    return settings
+
+
+def forget_written_frame_rate():
+    """Once per launcher.json (0.2.0, 60 by default): 0.1.7-beta1 and 0.2.0-beta1's launcher wrote frame_rate_limit=30
+    into lbppc.ini on every save, chosen or not, so a 30 there is the old default and is dropped (no line = 60). The
+    in-game menu writes the line only when the player changes it; after this, an explicit 30 stays 30."""
+    try:
+        lines = INI.read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return False
+    if ini_values().get('frame_rate_limit') != '30':
+        return False
+    INI.write_text('\n'.join(line for line in lines if line.split('=', 1)[0].strip() != 'frame_rate_limit') + '\n',
+                   encoding='utf-8')
+    return True
+
+
+def forget_written_frame_gen(settings):
+    """Once per launcher.json (0.2.0-beta2, frame generation Off by default; marker frame_gen_default): every launcher
+    from 0.0.1 to 0.2.0-beta1 had DLSS frame generation as its default, kept it in launcher.json and wrote
+    frame_gen=dlss into lbppc.ini at its first save, chosen or not (the game's Save then writes the line back every
+    time), so a DLSS in either is the old default and becomes Off: dropped from lbppc.ini (no line = Off). FSR 3.1 or
+    Off was chosen and stays. A player who chose DLSS gets Off once and picks it again; after this, DLSS stays."""
+    changed = settings.get('frame_gen') == 'dlss'
+    if changed:
+        settings['frame_gen'] = FRAME_GEN_DEFAULT
+    try:
+        lines = INI.read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return changed
+    if ini_values().get('frame_gen') != 'dlss':
+        return changed
+    INI.write_text('\n'.join(line for line in lines if line.split('=', 1)[0].strip() != 'frame_gen') + '\n',
+                   encoding='utf-8')
+    return True
+
+
+def forget_written_mouse_off():
+    """Once per launcher.json (0.2.0-beta2, the Create mode mouse on for everyone; marker mouse_create_default): up to
+    0.2.0-beta1 the mouse was off by default and the game's Save wrote mouse_create=0 into lbppc.ini every time it
+    saved, chosen or not (BbSettings Switches), so a 0 there is the old default and is dropped (no line = on).
+    launcher.json never held the mouse (the Controls page reads and writes lbppc.ini only). A player who turned it off
+    gets it on once and turns it off again; after this, off stays off."""
+    try:
+        lines = INI.read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return False
+    if not any(line.split('=', 1)[0].strip() == 'mouse_create' for line in lines if '=' in line) or \
+            ini_values().get('mouse_create') == '1':
+        return False
+    INI.write_text('\n'.join(line for line in lines if line.split('=', 1)[0].strip() != 'mouse_create') + '\n',
+                   encoding='utf-8')
+    return True
+
+
+def store_marker(key, value):
+    """One key set in launcher.json as it is on disk, the rest untouched (a migration's marker, kept even when the
+    launcher closes without saving)."""
+    with _SETTINGS_LOCK:
+        try:
+            stored = json.loads(SETTINGS.read_text(encoding='utf-8'))
+            if not isinstance(stored, dict):
+                return
+        except OSError:
+            stored = {}
+        except ValueError:
+            return  # an unreadable file is left for save_settings to replace
+        stored[key] = value
+        try:
+            USER.mkdir(parents=True, exist_ok=True)
+            SETTINGS.write_text(json.dumps(stored, indent=2), encoding='utf-8')
+        except OSError:
+            pass
+
+
+_SETTINGS_LOCK = threading.Lock()  # the sign-in is saved from the friends list's thread too
+
+
 def save_settings(values):
-    USER.mkdir(exist_ok=True)
+    with _SETTINGS_LOCK:
+        _save_settings(values)
+
+
+def _save_settings(values):
+    USER.mkdir(parents=True, exist_ok=True)
     # The password is kept locked with DPAPI, not as text; plain text only where DPAPI is missing.
     stored = dict(values)
     stored.pop('shadnet_password', None)
@@ -288,12 +515,64 @@ def save_settings(values):
     if locked is not None:
         stored['password'] = ''
         stored['password_protected'] = base64.b64encode(locked).decode('ascii')
+    # The lbppc.com sign-in (its refresh token) too.
+    signin = values.get('lbppc_signin')
+    locked = _dpapi(json.dumps(signin).encode('utf-8'), protect=True) if signin else None
+    if locked is not None:
+        stored['lbppc_signin'] = None
+        stored['lbppc_signin_protected'] = base64.b64encode(locked).decode('ascii')
     SETTINGS.write_text(json.dumps(stored, indent=2), encoding='utf-8')
-    # lbppc.ini: frame_gen set, its other lines kept.
+    if os.name != 'nt':
+        # No DPAPI here: the password and sign-in are in the file as text, so only this user may read it.
+        try:
+            os.chmod(SETTINGS, 0o600)
+        except OSError:
+            pass
+    # lbppc.ini: frame_gen and frame_rate_limit, each only when the launcher's list changed since the launcher last read
+    # or wrote the file (_INI_SYNCED): the in-game menu changes the same lines, and its later change must stay (design
+    # C1). frame_rate_limit (merge M-R11: its own list): a limit the list lacks ('custom') is the file's and kept; the
+    # default (60) is not written into a file without the line (no line means the default).
     lines = INI.read_text(encoding='utf-8').splitlines() if INI.is_file() else []
-    lines = [line for line in lines if not line.startswith('frame_gen=')]
-    lines.append(f"frame_gen={values['frame_gen']}")
-    INI.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    current = {line.split('=', 1)[0].strip(): line.split('=', 1)[1].strip() for line in lines if '=' in line}
+    wanted = {'frame_gen': values['frame_gen']}
+    rate = values.get('frame_rate', FRAME_RATE_DEFAULT)
+    if rate != FRAME_RATE_CUSTOM and not (rate == FRAME_RATE_DEFAULT and current.get('frame_rate_limit') is None):
+        wanted['frame_rate_limit'] = rate
+    changed = False
+    for key, value in wanted.items():
+        if current.get(key) is not None and (value == _INI_SYNCED.get(key, value) or current.get(key) == value):
+            continue  # the launcher's list is as the file was: the file's line (maybe the game's newer one) stays
+        lines = [line for line in lines if line.split('=', 1)[0].strip() != key] + [f'{key}={value}']
+        _INI_SYNCED[key] = value
+        changed = True
+    if changed:
+        INI.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+
+
+def host_environment():
+    """The environment for programs of the system (the file manager, a new launcher from the AppImage): on Linux
+    without what PyInstaller changed for the bundled Python (it keeps earlier values in <NAME>_ORIG)."""
+    env = dict(os.environ)
+    if LINUX and FROZEN:
+        for name in ('LD_LIBRARY_PATH', 'TCL_LIBRARY', 'TK_LIBRARY', 'SSL_CERT_FILE', 'SSL_CERT_DIR'):
+            original = env.pop(f'{name}_ORIG', None)
+            if original:
+                env[name] = original
+            else:
+                env.pop(name, None)
+    return env
+
+
+def launcher_command():
+    """What starts this launcher again: the AppImage, LBPPC.exe, or the script with this Python."""
+    if APPIMAGE:
+        return [str(APPIMAGE)]
+    return [sys.executable] if FROZEN else [sys.executable, str(Path(__file__).resolve())]
+
+
+def shutil_which(name):
+    import shutil
+    return shutil.which(name)
 
 
 def open_path(path):
@@ -302,7 +581,7 @@ def open_path(path):
     if os.name == 'nt':
         os.startfile(str(path))  # noqa: S606 - opens the folder or log in Explorer / the text editor
     else:
-        subprocess.Popen(['xdg-open', str(path)])
+        subprocess.Popen(['xdg-open', str(path)], env=host_environment())
 
 
 def known_players(friends):
@@ -316,13 +595,15 @@ def known_players(friends):
 def report_scrubber(settings, friends=None):
     me = [settings.get('online_name', '')]
     return log_privacy.Scrubber(me=[m for m in me if m], names=known_players(friends),
-                                secrets=[settings.get('password', '')])
+                                secrets=[settings.get('password', ''),
+                                         (settings.get('lbppc_signin') or {}).get('refresh_token', '')],
+                                keys=log_privacy.trophy_keys({**os.environ, **beta_env()}, KEYS_FILE))
 
 
 def scrub_old_logs(settings, friends=None):
     """Once: the logs kept from before 0.1.1, written with the player's details in them, rewritten without."""
     scrub = report_scrubber(settings, friends)
-    for log in [*sorted((ROOT / 'out' / 'logs').glob('run-*.log')), LOG]:
+    for log in [*sorted((DATA / 'out' / 'logs').glob('run-*.log')), LOG]:
         try:
             if log.is_file():
                 log_privacy.scrub_file(log, scrub)
@@ -336,24 +617,39 @@ def make_report(friends=None):
     its path."""
     import time
     import zipfile
-    reports = ROOT / 'out' / 'reports'
+    reports = DATA / 'out' / 'reports'
     reports.mkdir(parents=True, exist_ok=True)
     path = reports / time.strftime('LBPPC-report-%Y%m%d-%H%M%S.zip')
     # The same replacements as the logs get while the game runs (scripts/log_privacy.py), one scrubber for the
     # whole report so a label means the same thing in every file. Logs from before 0.1.1 were written unscrubbed.
-    settings = load_settings()
+    settings = load_settings(sync=False)
     scrub = report_scrubber(settings, friends)
 
-    logs = sorted((ROOT / 'out' / 'logs').glob('run-*.log'))[-3:]
+    logs = sorted((DATA / 'out' / 'logs').glob('run-*.log'))[-3:]
     files = [(log, f'logs/{log.name}') for log in logs] + [(LOG, 'last_run.log'), (INI, 'lbppc.ini'),
-                                                           (ROOT / 'input.ini', 'input.ini')]
-    settings = {k: v for k, v in settings.items() if k != 'password'}
+                                                           (INPUT_INI, 'input.ini'), (DATA / 'beta.env', 'beta.env')]
+    # Never keys.json (the player's trophy key); a key named in beta.env or a log is replaced by the scrubber.
+    files = [(source, name) for source, name in files if source.name.lower() != KEYS_FILE.name]
+    settings = {k: v for k, v in settings.items() if k not in ('password', 'lbppc_signin')}
     with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as archive:
         for source, name in files:
             if source.is_file():
                 archive.writestr(name, scrub.text(source.read_text(encoding='utf-8', errors='replace')))
         archive.writestr('launcher.json', scrub.text(json.dumps(settings, indent=2)))
     return path
+
+
+def activate(window):
+    """`window` (a Tk toplevel) made the active window, with the keyboard: Tk's focus_force alone moves the focus
+    inside the program but doesn't activate a borderless window on Windows."""
+    try:
+        if os.name == 'nt':
+            import ctypes
+            hwnd = int(window.wm_frame(), 16)
+            ctypes.windll.user32.SetForegroundWindow(hwnd)
+        window.focus_force()
+    except (OSError, ValueError, tk.TclError):
+        pass
 
 
 class Scene(tk.Canvas):
@@ -476,6 +772,7 @@ class BetaNotice:
         card, buttons_y = self.draw()
         self.buttons_y = buttons_y
         scene = self.open_window(card)
+        self.add_logo(scene)
         self.ok = Tab(scene, t('Got it'), self.close, self.W - 30, buttons_y, 'e', size=15)
         self.discord = Tab(scene, t('Join the Discord'), lambda: webbrowser.open(DISCORD),
                            self.ok.cx - self.ok.width / 2 - 16, buttons_y, 'e', size=15, fill=BLURPLE)
@@ -524,6 +821,15 @@ class BetaNotice:
         launcher.card = self  # one card at a time (Launcher.show_update waits for it)
         return scene
 
+    LOGO = 112  # its shadow's room included: the globe is 84
+
+    def add_logo(self, scene):
+        """The logo in the card's top right corner, beside its title: the welcome and the setup, a player's first
+        two screens. Its own item, made at the shown pixel size."""
+        logo = theme.exact_logo(self.LOGO, theme.shadowed_logo)
+        if logo is not None:
+            scene.image('card:logo', logo, self.W - 30 + round(self.LOGO * theme.LOGO_MARGIN) - self.LOGO, 10)
+
     def present(self):
         shade, window, launcher = self.shade, self.window, self.launcher
         shade.deiconify()
@@ -533,7 +839,7 @@ class BetaNotice:
         shade.tk.call('raise', shade._w, launcher._w)
         window.deiconify()
         window.tk.call('raise', window._w, shade._w)
-        window.focus_force()
+        activate(window)  # the active window, with the keyboard: its fields can be typed in at once
         window.grab_set()
         self.animate(0, opening=True)
         self.window.after(400, self.keep_on_top)
@@ -636,8 +942,13 @@ class BetaNotice:
         if frame < self.FRAMES:
             self.window.after(self.FRAME_MS, self.animate, frame + 1, opening)
         elif not opening:
+            # The launcher made the active window before the card goes, while LBPPC still holds the focus: left to
+            # Windows, the activation went to no window or another program's (the borderless launcher is passed
+            # over), so typing in the launcher did nothing and the next click sent it behind other windows.
+            activate(self.launcher)
             self.shade.destroy()
             self.window.destroy()
+            self.launcher.after(50, lambda: activate(self.launcher))
             if getattr(self.launcher, 'card', None) is self:
                 self.launcher.card = None
             if getattr(self, 'on_closed', None):
@@ -685,6 +996,7 @@ class SetupWizard(BetaNotice):
         self.events = queue.Queue()
         card, self.rows, self.buttons_y = self.draw()
         scene = self.open_window(card)
+        self.add_logo(scene)
         window = self.window
 
         # The folders: a field, Browse..., and a line saying what was found. DLC is optional.
@@ -988,6 +1300,14 @@ class SetupWizard(BetaNotice):
             self.launcher.settings['update'] = str(self.plan.update.root) if self.plan.update else ''
             self.launcher.game.set(str(self.plan.root))
             self.launcher.refresh_game()
+            # 0.2.0-beta2: the optional Trophies step once this card has gone (TrophyStep.offer: once, no key yet).
+            previous = self.on_closed
+
+            def then():
+                if previous:
+                    previous()
+                TrophyStep.offer(self.launcher)
+            self.on_closed = then
             self.close(force=True)
             return
         for entry in self.entries:
@@ -1098,7 +1418,7 @@ class UpdateNotice(BetaNotice):
         self.scene.itemconfigure(self.trough, state='normal')
         self.scene.itemconfigure(self.bar, state='normal')
         self.say(t('Downloading LBPPC {version}...', version=self.release.version), TEXT)
-        folder = ROOT / 'out' / 'update'
+        folder = DATA / 'out' / 'update'
 
         def work():
             try:
@@ -1171,6 +1491,357 @@ def zipfile_errors():
     return zipfile.BadZipFile
 
 
+class SaveBackupCard(BetaNotice):
+    """Restore a backup of a save file (scripts/save_backup.py: one is made before every start, the newest ten are
+    kept). The saves it replaces are backed up first. `name`: the save file; on_done(text) after a restore."""
+
+    W = 520
+
+    def __init__(self, launcher, name, on_done=None):
+        self.launcher, self.closing, self.on_closed, self.on_done = launcher, False, None, on_done
+        self.save_name = name
+        self.save_dir = save_files.folder(USER, name)
+        self.backups = save_backup.list_backups(self.save_dir)
+        card, self.field_y, self.status_y, self.buttons_y = self.draw()
+        scene = self.open_window(card)
+        shown = [self.label(b) for b in self.backups]
+        self.names = dict(zip(shown, self.backups))
+        self.choice = tk.StringVar(value=shown[0] if shown else '')
+        box = ttk.Combobox(self.window, textvariable=self.choice, values=shown, state='readonly', font=UI_FONT,
+                           style='Night.TCombobox')
+        box.bind('<<ComboboxSelected>>', lambda _e: self.disarm())
+        scene.widget(box, 30, self.field_y, self.W - 60, 30)
+        hint = (t('Restoring replaces the saves of this save file; they are backed up first, so it can be undone.')
+                if shown else t('No backups yet: one is made each time the game starts.'))
+        self.status = scene.create_text(30, self.status_y, text=hint, font=HINT_FONT, fill=MUTED, anchor='nw',
+                                        width=self.W - 60)
+        self.armed = False
+        self.go = Tab(scene, t('Restore'), self.confirm, self.W - 30, self.buttons_y, 'e', size=16)
+        self.go.set_enabled(bool(shown))
+        self.cancel = Tab(scene, t('Close'), self.close, self.go.cx - self.go.width / 2 - 16, self.buttons_y, 'e',
+                          size=15, fill=theme.GREY)
+        self.tabs = [self.go, self.cancel]
+        self.present()
+
+    @staticmethod
+    def label(name):
+        """20261009-180100 as 2026-10-09 18:01:00 (a -2 suffix kept)."""
+        m = re.fullmatch(r'(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)(-\d+)?', name)
+        return f'{m[1]}-{m[2]}-{m[3]} {m[4]}:{m[5]}:{m[6]}{m[7] or ""}' if m else name
+
+    def draw(self):
+        w, pad = self.W, 30
+        shown = t('Main') if self.save_name == save_files.MAIN else self.save_name
+        title = theme.text_image(t('Restore {name}', name=shown), 26, theme.hex_colour(theme.ORANGE), 'Bold',
+                                 outline=theme.CREAM)
+        title = theme.shadowed(title.rotate(1.5, resample=Image.BICUBIC, expand=True), 4, (0, 2))[0]
+        intro = theme.paragraph(t('Your saves are copied before every start. Choose the copy to go back to.'), 14,
+                                w - 2 * pad, TEXT, 'Regular')
+        label = theme.text_image(t('Backup'), 15, theme.hex_colour(theme.LIME), 'SemiBold')
+        y = 44
+        parts = [(title, pad - 10, y - 14)]
+        y += title.height - 14
+        parts.append((intro, pad, y))
+        y += intro.height + 16
+        parts.append((label, pad, y))
+        y += label.height + 8
+        field_y = y
+        status_y = field_y + 38
+        buttons_y = status_y + 52
+        card = theme.notice_card(w, buttons_y + 40, t('Save backups'))
+        for image, x, top in parts:
+            card.alpha_composite(image, (int(x), int(top)))
+        return card, field_y, status_y, buttons_y
+
+    def say(self, text, colour=MUTED):
+        self.scene.itemconfigure(self.status, text=text, fill=colour)
+
+    def disarm(self):
+        self.armed = False
+        self.say(t('Restoring replaces the saves of this save file; they are backed up first, so it can be undone.'))
+
+    def confirm(self):
+        """Restore asks once more: the first press arms it, the second restores."""
+        name = self.names.get(self.choice.get())
+        if not name:
+            return
+        if not self.armed:
+            self.armed = True
+            self.say(t('Press Restore again to go back to {when}.', when=self.label(name)), WARN)
+            return
+        try:
+            save_backup.restore(self.save_dir, name)
+        except (ValueError, OSError) as error:
+            self.say(t('The backup could not be restored: {error}', error=error), ERROR)
+            return
+        if self.on_done:
+            self.on_done(t('Saves restored from {when}', when=self.label(name)))
+        self.close()
+
+    def close(self, force=False):
+        if self.closing:
+            return
+        self.closing = True
+        for tab in self.tabs:
+            tab.forget()
+        self.window.grab_release()
+        self.animate(0, opening=False)
+
+
+class SaveFileCard(BetaNotice):
+    """New save file, or Rename or delete one (scripts/save_files.py): a card over the dimmed launcher, as Setup.
+    `current`: the save file to rename or delete; None makes a new one. on_done(name) after a change (Main when
+    deleted)."""
+
+    W = 520
+
+    def __init__(self, launcher, current=None, on_done=None):
+        self.launcher, self.closing, self.on_closed, self.current, self.on_done = launcher, False, None, current, on_done
+        card, self.field_y, self.status_y, self.buttons_y = self.draw()
+        scene = self.open_window(card)
+        self.name = tk.StringVar(value=current or '')
+        entry = field(self.window, self.name)
+        scene.widget(entry, 30, self.field_y, self.W - 60, 30)
+        entry.bind('<Return>', lambda _e: self.confirm())
+        self.status = scene.create_text(30, self.status_y, text=t('1 to 24 letters, digits, spaces, - or _.'),
+                                        font=HINT_FONT, fill=MUTED, anchor='nw', width=self.W - 60)
+        self.go = Tab(scene, t('Rename') if current else t('Create'), self.confirm, self.W - 30, self.buttons_y, 'e',
+                      size=16)
+        self.cancel = Tab(scene, t('Cancel'), self.close, self.go.cx - self.go.width / 2 - 16, self.buttons_y, 'e',
+                          size=15, fill=theme.GREY)
+        self.tabs = [self.go, self.cancel]
+        if current:
+            self.armed = False
+            self.delete = Tab(scene, t('Delete'), self.remove, 30, self.buttons_y, 'w', size=14, tilt=-2,
+                              fill=(200, 70, 60))
+            self.tabs.append(self.delete)
+        self.present()
+        self.entry = entry
+
+        def focus():
+            activate(self.window)
+            entry.focus_set()
+            entry.icursor('end')
+            entry.select_range(0, 'end')
+        self.window.after(60, focus)
+
+    def draw(self):
+        w, pad = self.W, 30
+        heading = t('Rename or delete {name}', name=self.current) if self.current else t('New save file')
+        title = theme.text_image(heading, 26, theme.hex_colour(theme.ORANGE), 'Bold', outline=theme.CREAM)
+        title = theme.shadowed(title.rotate(1.5, resample=Image.BICUBIC, expand=True), 4, (0, 2))[0]
+        text = (t('Its progress stays in its own folder. Deleting keeps a copy in user\\save_backups, so it can be '
+                  'brought back.') if self.current else
+                t('A new save file starts LittleBigPlanet 3 from the beginning. Your other save files are kept as '
+                  'they are. Settings, DLC and your online account are shared.'))
+        intro = theme.paragraph(text, 14, w - 2 * pad, TEXT, 'Regular')
+        label = theme.text_image(t('Name'), 15, theme.hex_colour(theme.LIME), 'SemiBold')
+        y = 44
+        parts = [(title, pad - 10, y - 14)]
+        y += title.height - 14
+        parts.append((intro, pad, y))
+        y += intro.height + 16
+        parts.append((label, pad, y))
+        y += label.height + 8
+        field_y = y
+        status_y = field_y + 38
+        buttons_y = status_y + 52
+        card = theme.notice_card(w, buttons_y + 40, t('Save file'))
+        for image, x, top in parts:
+            card.alpha_composite(image, (int(x), int(top)))
+        return card, field_y, status_y, buttons_y
+
+    def say(self, text, colour=MUTED):
+        self.scene.itemconfigure(self.status, text=text, fill=colour)
+
+    def confirm(self):
+        try:
+            if self.current:
+                name = save_files.rename(USER, self.current, self.name.get())
+            else:
+                name = save_files.create(USER, self.name.get())
+        except save_files.SaveFileError as error:
+            self.say(str(error), ERROR)
+            return
+        except OSError as error:
+            self.say(t('The save file could not be changed: {error}', error=error), ERROR)
+            return
+        self.finish(name)
+
+    def remove(self):
+        """Delete asks once more: the first press arms it, the second deletes."""
+        if not self.armed:
+            self.armed = True
+            self.say(t('Press Delete again to delete {name}. A copy is kept in user\\save_backups.',
+                       name=self.current), WARN)
+            return
+        try:
+            save_files.delete(USER, self.current)
+        except (save_files.SaveFileError, OSError) as error:
+            self.say(str(error), ERROR)
+            return
+        self.finish(save_files.MAIN)
+
+    def finish(self, name):
+        if self.on_done:
+            self.on_done(name)
+        self.close()
+
+    def close(self, force=False):
+        if self.closing:
+            return
+        self.closing = True
+        for tab in self.tabs:
+            tab.forget()
+        self.window.grab_release()
+        self.animate(0, opening=False)
+
+
+class PasswordCard(BetaNotice):
+    """Change password (scripts/lbppc_signin.py change_password): a card over the dimmed launcher, as Save file. The
+    launcher's saved password proves the account is yours, so this works for accounts without an email too; the new
+    password is then the one for the launcher, the game and lbppc.com. Forgot it? The card links to lbppc.com's
+    reset by email. on_done(new_password) after a change."""
+
+    W = 620  # three buttons in a row, with room for longer languages
+
+    def __init__(self, launcher, name, current, on_done=None):
+        self.launcher, self.closing, self.on_closed, self.on_done = launcher, False, None, on_done
+        self.account, self.current, self.busy = name, current, False
+        card, self.field_ys, self.status_y, self.buttons_y = self.draw()
+        scene = self.open_window(card)
+        self.new = tk.StringVar()
+        self.again = tk.StringVar()
+        self.entries = []
+        for var, y in zip((self.new, self.again), self.field_ys):
+            entry = field(self.window, var, hidden=True)
+            scene.widget(entry, 30, y, self.W - 60, 30)
+            entry.bind('<Return>', lambda _e: self.confirm())
+            self.entries.append(entry)
+        hint = (t('8 or more characters. Other devices signed in to this account will have to sign in again.')
+                if current else t('Type your current password in the Password box first, or reset it by email.'))
+        self.status = scene.create_text(30, self.status_y, text=hint, font=HINT_FONT, fill=MUTED if current else WARN,
+                                        anchor='nw', width=self.W - 60)
+        self.go = Tab(scene, t('Change password'), self.confirm, self.W - 30, self.buttons_y, 'e', size=16)
+        self.cancel = Tab(scene, t('Cancel'), self.close, self.go.cx - self.go.width / 2 - 16, self.buttons_y, 'e',
+                          size=15, fill=theme.GREY)
+        self.forgot = Tab(scene, t('Forgot it? Reset by email'), lambda: webbrowser.open(lbppc_signin.RECOVER_URL),
+                          30, self.buttons_y, 'w', size=13, tilt=-2, fill=theme.GREY)
+        self.tabs = [self.go, self.cancel, self.forgot]
+        self.go.set_enabled(bool(current))
+        self.present()
+
+        def focus():
+            activate(self.window)
+            self.entries[0].focus_set()
+        self.window.after(60, focus)
+
+    def draw(self):
+        w, pad = self.W, 30
+        title = theme.text_image(t('Change password'), 26, theme.hex_colour(theme.ORANGE), 'Bold', outline=theme.CREAM)
+        title = theme.shadowed(title.rotate(1.5, resample=Image.BICUBIC, expand=True), 4, (0, 2))[0]
+        intro = theme.paragraph(t('A new password for {name}. It is the one you will use everywhere: here, in the '
+                                  'game and on lbppc.com.', name=self.account), 14, w - 2 * pad, TEXT, 'Regular')
+        y = 44
+        parts = [(title, pad - 10, y - 14)]
+        y += title.height - 14
+        parts.append((intro, pad, y))
+        y += intro.height + 16
+        field_ys = []
+        for text in (t('New password'), t('New password again')):
+            label = theme.text_image(text, 15, theme.hex_colour(theme.LIME), 'SemiBold')
+            parts.append((label, pad, y))
+            y += label.height + 8
+            field_ys.append(y)
+            y += 30 + 14
+        status_y = y
+        buttons_y = status_y + 56
+        card = theme.notice_card(w, buttons_y + 40, t('Online account'))
+        for image, x, top in parts:
+            card.alpha_composite(image, (int(x), int(top)))
+        return card, field_ys, status_y, buttons_y
+
+    def say(self, text, colour=MUTED):
+        self.scene.itemconfigure(self.status, text=text, fill=colour)
+
+    def confirm(self):
+        if self.busy or not self.current:
+            return
+        new = self.new.get()
+        if new != self.again.get():
+            self.say(t('The two new passwords are not the same.'), ERROR)
+            return
+        self.busy = True
+        self.go.set_enabled(False)
+        self.say(t('Changing the password...'), MUTED)
+        result = {}
+
+        def work():
+            try:
+                lbppc_signin.change_password(self.account, self.current, new)
+                result['ok'] = True
+            except lbppc_signin.SignInError as error:
+                result['error'] = str(error)
+            except Exception as error:  # noqa: BLE001 - the card must come back whatever happens
+                result['error'] = t('The password could not be changed: {error}', error=error or type(error).__name__)
+
+        def finished():
+            if thread.is_alive():
+                self.window.after(200, finished)
+                return
+            self.busy = False
+            if self.closing:
+                return
+            if 'ok' in result:
+                if self.on_done:
+                    self.on_done(new)
+                self.close()
+                return
+            self.go.set_enabled(True)
+            self.say(result.get('error') or t('The password could not be changed.'), ERROR)
+
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        self.window.after(200, finished)
+
+    def close(self, force=False):
+        if self.closing:
+            return
+        self.closing = True
+        for tab in self.tabs:
+            tab.forget()
+        self.window.grab_release()
+        self.animate(0, opening=False)
+
+
+_WINDOW_ICONS = {}
+
+
+def set_window_icons(hwnd):
+    """Windows: the window's small and big icons straight from lbppc.ico, each the frame made for the size Windows
+    asks for at this screen's scaling (SM_CXSMICON / SM_CXICON: 16 and 32 at 100 %, 24 and 48 at 150 %), so neither
+    the taskbar nor Alt+Tab shrinks or stretches another size. Tk's own icon handling gave the window no icons of its
+    own (only the class's 16 and 32 px ones), which blurred at the taskbar's 24 px and on scaled screens."""
+    if os.name != 'nt' or not (theme.ASSETS / 'lbppc.ico').is_file():
+        return
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    user32.LoadImageW.restype = wintypes.HANDLE
+    user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int,
+                                  wintypes.UINT]
+    user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.SendMessageW.restype = ctypes.c_ssize_t
+    for kind, metric in ((0, 49), (1, 11)):  # ICON_SMALL: SM_CXSMICON; ICON_BIG: SM_CXICON
+        size = user32.GetSystemMetrics(metric) or (16, 32)[kind]
+        icon = _WINDOW_ICONS.get(size)
+        if not icon:  # kept for the launcher's life: the window uses the handle, it holds no copy
+            icon = _WINDOW_ICONS[size] = user32.LoadImageW(None, str(theme.ASSETS / 'lbppc.ico'), 1, size, size,
+                                                           0x10)  # IMAGE_ICON, LR_LOADFROMFILE
+        if icon:
+            user32.SendMessageW(hwnd, 0x80, kind, icon)  # WM_SETICON
+
+
 class TitleBar:
     """Windows: the window's own title bar (drag to move, minimise, close), the system's taken away. The window keeps
     its taskbar button (WS_EX_APPWINDOW)."""
@@ -1179,14 +1850,18 @@ class TitleBar:
         self.window = window
         width = int(scene['width'])
         scene.image('titlebar', theme.title_bar(width, TITLE_HEIGHT, subtitle), 0, 0, tags=('titlebar',))
+        globe = theme.title_globe(TITLE_HEIGHT)
+        if globe is not None:
+            scene.image('title:globe', globe, *theme.TITLE_GLOBE, tags=('titlebar',))
+        felt = TITLE_HEIGHT - theme.TITLE_RULE  # the buttons centred above the lime rule, as the globe is
         close, margin = theme.window_button('close', theme.RED)
-        x = width - 12 - (close.width - 2 * margin)
-        item = scene.image('title:close', close, x - margin, (TITLE_HEIGHT - close.height) // 2)
+        x = width - 14 - (close.width - 2 * margin)
+        item = scene.image('title:close', close, x - margin, (felt - close.height) // 2)
         self.button(scene, item, on_close)
         if minimise:
             low, margin = theme.window_button('min', theme.BLUE)
             x -= 8 + (low.width - 2 * margin)
-            item = scene.image('title:min', low, x - margin, (TITLE_HEIGHT - low.height) // 2)
+            item = scene.image('title:min', low, x - margin, (felt - low.height) // 2)
             self.button(scene, item, self.minimise)
         scene.tag_bind('titlebar', '<ButtonPress-1>', self.grab)
         scene.tag_bind('titlebar', '<B1-Motion>', self.drag)
@@ -1212,6 +1887,7 @@ class TitleBar:
         style = user32.GetWindowLongW(self.hwnd(), -20)  # GWL_EXSTYLE
         user32.SetWindowLongW(self.hwnd(), -20, (style & ~0x80) | 0x40000)  # not WS_EX_TOOLWINDOW, WS_EX_APPWINDOW
         self.animate_minimise()
+        set_window_icons(self.hwnd())
         # Shown again, so the taskbar picks the changed style up.
         self.window.withdraw()
         self.window.after(10, self.window.deiconify)
@@ -1283,7 +1959,7 @@ class LogWindow:
     panel, dark scroll bars). A log under the launcher's bar made it taller than a 1080p screen. Hidden, it keeps
     filling; its close button hides it."""
 
-    W, H = 1180, 520
+    W, H = 1180, 482 + (TITLE_HEIGHT or 38)  # as much log under the title bar at any bar height
 
     def __init__(self, launcher, on_close):
         top = self.top = tk.Toplevel(launcher, bg=BG)
@@ -1310,6 +1986,12 @@ class LogWindow:
         scene.widget(self.text, x, y, w, h)
         scene.widget(down, x + w + 2, y, bar, h)
         scene.widget(across, x, y + h + 2, w, bar)
+        # merge M-R11 (design review): the log file itself, once a link in the launcher's bottom bar.
+        link = scene.create_text(panel_x + panel_w - 22, panel_y + 21, text=t('Open log file'), anchor='e',
+                                 font=('Segoe UI Semibold', 10), fill=theme.hex_colour((200, 225, 150)))
+        scene.tag_bind(link, '<Button-1>', lambda _e: LOG.is_file() and open_path(LOG))
+        scene.tag_bind(link, '<Enter>', lambda _e: scene.configure(cursor='hand2'))
+        scene.tag_bind(link, '<Leave>', lambda _e: scene.configure(cursor=''))
         if CUSTOM_FRAME:
             TitleBar(top, scene, t('Game log'), on_close, minimise=False)
 
@@ -1355,15 +2037,23 @@ class Launcher(tk.Tk):
     ONLINE_Y = GRAPHICS_Y + 380  # the settings panel: four rows
     BAR_Y = ONLINE_Y + 216
     HEIGHT = BAR_Y + 92
+    BANNER_LOGO = 176  # its shadow's room included: the globe is 132 (theme.LOGO_MARGIN)
 
-    def __init__(self):
+    def __init__(self, direct=False):
         super().__init__()
+        # LBPPC.exe --play (the desktop shortcut from Shortcut): the game starts with no launcher on screen; the
+        # launcher shows itself only when something needs the player (see direct_play).
+        self.direct = direct
+        if direct:
+            self.withdraw()
         ui_scale.fonts(self)
         self.title('LBPPC')
         self.set_icon()
         self.configure(bg=BG)
         self.resizable(False, False)
         self.settings = load_settings()
+        # The lbppc.com sign-in (lbppc_signin.py): its refresh token lives in settings, DPAPI-locked on disk.
+        self.auth = lbppc_signin.Account(load=lambda: self.settings.get('lbppc_signin'), save=self.save_signin)
         # The launcher in the game's language (i18n.py): set before anything is drawn.
         i18n.set_language(self.game_language())
         self.process = None
@@ -1383,16 +2073,22 @@ class Launcher(tk.Tk):
         self.scene.image('felt', theme.felt(WIDTH, self.HEIGHT), 0, 0)
         self.build()
         if CUSTOM_FRAME:
-            TitleBar(self, self.scene, t('{version} beta', version=VERSION), self.close)
+            # LBPPC as a whole is a beta ('0.1.6 beta'); a test build's version says so already ('0.1.6-beta1').
+            TitleBar(self, self.scene, VERSION if 'beta' in VERSION else t('{version} beta', version=VERSION),
+                     self.close)
         self.friends = FriendsPanel(self, self.SIDE_X, self.GAME_Y, self.SIDE_W, self.ONLINE_Y + 202 - self.GAME_Y)
         self.controls = ControlsPage(self, self.PANEL_X, self.GAME_Y, self.PANEL_W, self.ONLINE_Y + 202 - self.GAME_Y)
         self.debug = DebugPage(self, self.PANEL_X, self.GAME_Y, self.PANEL_W, self.ONLINE_Y + 202 - self.GAME_Y)
-        # The pages: Game (the panels built above), Controls and Debug, switched by the tabs on the banner.
+        self.extras = ExtrasPage(self, self.PANEL_X, self.GAME_Y, self.PANEL_W, self.ONLINE_Y + 202 - self.GAME_Y)
+        # The pages: Game (the panels built above), Controls, Extras and Debug, switched by the tabs on the banner.
         tab_y = TITLE_HEIGHT + BANNER_HEIGHT - 16
         self.page_tabs = {'debug': Tab(self.scene, t('Debug'), lambda: self.show_page('debug'),
                                        self.PANEL_X + self.PANEL_W - 4, tab_y, 'e', size=14, tilt=-3)}
+        self.page_tabs['extras'] = Tab(self.scene, t('Extras'), lambda: self.show_page('extras'),
+                                       self.page_tabs['debug'].cx - self.page_tabs['debug'].width / 2 - 14,
+                                       tab_y, 'e', size=14, tilt=2)
         self.page_tabs['controls'] = Tab(self.scene, t('Controls'), lambda: self.show_page('controls'),
-                                         self.page_tabs['debug'].cx - self.page_tabs['debug'].width / 2 - 14,
+                                         self.page_tabs['extras'].cx - self.page_tabs['extras'].width / 2 - 14,
                                          tab_y, 'e', size=14, tilt=3)
         self.page_tabs['game'] = Tab(self.scene, t('Game'), lambda: self.show_page('game'),
                                      self.page_tabs['controls'].cx - self.page_tabs['controls'].width / 2 - 14,
@@ -1407,13 +2103,17 @@ class Launcher(tk.Tk):
         gc.disable()
         self.after(5000, self.collect_garbage)
         self.after(600, self.first_start)
+        if direct:
+            self.direct_started = None
+            self.after(900, self.direct_play)
         self.after_update()
         # A newer LBPPC on GitHub (scripts/updater.py): asked in the background, offered once nothing else is open.
         self.update_found = None
         if FROZEN or os.environ.get('LBPPC_UPDATE_CHECK') == '1':
             threading.Thread(target=self.check_for_update, daemon=True).start()
             self.after(1500, self.offer_update)
-        self.scrub = log_privacy.Scrubber()
+            self.ask_password_reset()
+        self.scrub = log_privacy.Scrubber(keys=log_privacy.trophy_keys(keys_file=KEYS_FILE))
         self.log_cleaner = None
         if not self.settings.get('logs_scrubbed') and not log_privacy.raw_logs():
             # Logs from before 0.1.1 were written with names and IP addresses in them: cleaned once, in the background.
@@ -1428,6 +2128,19 @@ class Launcher(tk.Tk):
                     self.store()
             self.after(500, cleaned)
 
+    def ask_password_reset(self):
+        """Whether lbppc.com offers password changes, asked in the background: then the link by the password shows."""
+        thread = threading.Thread(target=lbppc_signin.check_password_reset, daemon=True)
+        thread.start()
+
+        def answered():  # on Tk's thread
+            if thread.is_alive():
+                self.after(500, answered)
+            else:
+                self.scene.itemconfigure(self.change_password_link,
+                                         text='' if self.auth.signed_in else self.change_password_label())
+        self.after(500, answered)
+
     def check_for_update(self):
         """On a thread: the newest release, when newer (offline or GitHub refusing: nothing is said)."""
         try:
@@ -1438,6 +2151,8 @@ class Launcher(tk.Tk):
     def offer_update(self):
         """The update card once the check has answered, no other card is open and the game isn't running."""
         cleaning = self.update_cleaner and self.update_cleaner.is_alive()  # it empties out/update/, the download's
+        if self.direct:
+            return  # started straight into the game: the update is offered the next time the launcher is opened
         if self.update_found is None or self.card or self.process or cleaning:
             self.after(1000, self.offer_update)
         elif self.update_found:
@@ -1447,7 +2162,7 @@ class Launcher(tk.Tk):
         """An update just installed (or failed and put the old version back): said in the bar; its leftovers go."""
         self.update_cleaner = None
         if FROZEN:
-            self.update_cleaner = threading.Thread(target=updater.clean_up, args=(ROOT,), daemon=True)
+            self.update_cleaner = threading.Thread(target=updater.clean_up, args=(DATA,), daemon=True)
             self.update_cleaner.start()
         if os.environ.pop('LBPPC_UPDATED', None):
             self.set_state(t('Updated to LBPPC {version}', version=VERSION), GOOD)
@@ -1504,17 +2219,47 @@ class Launcher(tk.Tk):
         for index, (key, title, values, hint) in enumerate(OPTIONS):
             cx, cy = (x + 20, right)[index % 2], y + 44 + (index // 2) * 76
             self.label(f'label:{key}', cx, cy, t(title))
+            if key == 'upscaling':  # 0.2.0: what this PC can run, named so (upscaling_choice.py)
+                values = UC.choice_names(self.upscaler_availability())
             values = [(t(name), value) for name, value in values]  # shown in the launcher's language
+            if key == 'frame_rate' and (limit := custom_limit(ini_values().get('frame_rate_limit'))):
+                values.append((frame_rate_name(limit), FRAME_RATE_CUSTOM))
             names = [name for name, _value in values]
-            current = next((name for name, value in values if value == self.settings[key]), names[0])
+            setting = self.settings[key]
+            current = next((name for name, value in values if value == setting), names[0])
             var = tk.StringVar(value=current)
             box = ttk.Combobox(self, textvariable=var, values=names, state='readonly', font=UI_FONT,
                                style='Night.TCombobox')
             box.bind('<<ComboboxSelected>>', lambda _e, k=key: (self.store(), self.selection_clear(),
-                                                                k == 'language' and self.language_changed()))
-            scene.widget(box, cx, cy + 22, half, 28)
-            self.text(cx + 2, cy + 54, self.fit(t(hint), half))
+                                                                k == 'language' and self.language_changed(),
+                                                                self.setting_changed(k)))
+            box_item = scene.widget(box, cx, cy + 22, half, 28)
+            hint_item = self.text(cx + 2, cy + 54, self.fit(t(hint), half))
             self.choices[key] = (var, values)
+            self.choice_boxes = getattr(self, 'choice_boxes', {})
+            self.choice_boxes[key] = box  # reload_ini_choices changes the Frame rate list
+            self.hint_items = getattr(self, 'hint_items', {})
+            self.hint_items[key] = hint_item
+            if key == 'upscaling':
+                self.build_upscale_detail(cx, cy, half, box_item)
+            self.frame_rate_half = half
+        # Save file: the eighth cell (save_files.py). Its list ends with New save file... and Manage...
+        index = len(OPTIONS)
+        self.save_x, self.save_y = (x + 20, right)[index % 2], y + 44 + (index // 2) * 76
+        self.label('label:save_file', self.save_x, self.save_y, t('Save file'))
+        self.save_var = tk.StringVar()
+        self.save_box = ttk.Combobox(self, textvariable=self.save_var, state='readonly', font=UI_FONT,
+                                     style='Night.TCombobox')
+        self.save_box.bind('<<ComboboxSelected>>', lambda _e: (self.save_file_chosen(), self.selection_clear()))
+        # Rename or delete: a button beside the list (greyed while Main, which can't be changed, is chosen).
+        self.save_edit = Tab(scene, t('Rename / delete'), self.edit_save_file, self.save_x + half, self.save_y + 36,
+                             'e', size=13, tilt=2)
+        box_w = int(half - self.save_edit.width - 12)
+        scene.widget(self.save_box, self.save_x, self.save_y + 22, box_w, 28)
+        self.text(self.save_x + 2, self.save_y + 54, self.fit(t('Separate progress. Settings and your account are '
+                                                                  'shared.'), half))
+        self.save_half = half
+        self.fill_save_files()
 
         # Online: one account (name and password) on the LBPPC server's shadNet (sign-in, friends, multiplayer)
         # and Refresh (levels, profiles).
@@ -1524,25 +2269,55 @@ class Launcher(tk.Tk):
         box = scene.image('online:box', theme.checkbox(self.online.get()), x + 20, y + 44)
         scene.tag_bind(box, '<Button-1>', lambda _e: self.toggle_online())
         self.label('label:online', x + 50, y + 45, t('Play online on the LBPPC server'))
-        # What you're playing on your Discord profile, while the game runs.
-        self.presence_on = tk.BooleanVar(value=bool(self.settings.get('discord_presence', True)))
-        self.presence_x = right
-        box = scene.image('presence:box', theme.checkbox(self.presence_on.get()), right, y + 44)
-        scene.tag_bind(box, '<Button-1>', lambda _e: self.toggle_presence())
-        self.label('label:presence', right + 30, y + 45, t('Show what I\'m playing on Discord'))
+        # merge M-R11: Discord status, one choice: off, the launcher's ("Playing LittleBigPlanet 3"), or the game's own
+        # with the place (lbppc.ini discord_in_game, the in-game menu's "Discord status from the game"). Never both.
+        self.label('label:presence', right, y + 45, t('Discord status'))
+        discord_names = [t(name) for name, _value in LO.DISCORD]
+        self.discord_var = tk.StringVar(value=t(dict((v, n) for n, v in LO.DISCORD)[self.discord_choice()]))
+        box = ttk.Combobox(self, textvariable=self.discord_var, values=discord_names, state='readonly', font=UI_FONT,
+                           style='Night.TCombobox')
+        box.bind('<<ComboboxSelected>>', lambda _e: (self.discord_changed(), self.selection_clear()))
+        scene.widget(box, right + 130, y + 40, half - 130, 28)
+        self.frame_rate_hint()
         self.label('label:name', x + 20, y + 76, t('Online name'))
         self.label('label:password', right, y + 76, t('Password'))
         self.online_name = tk.StringVar(value=self.settings['online_name'])
         self.password = tk.StringVar(value=self.settings['password'])
+        self.account_entries = []
         for cx, var, hidden in ((x + 20, self.online_name, False), (right, self.password, True)):
             entry = field(self, var, hidden)
             entry.bind('<FocusOut>', lambda _e: (self.store(), self.friends.account_changed()))
             scene.widget(entry, cx, y + 98, half, 30)
+            self.account_entries.append(entry)
+        # Show the password (no confirm field: a typo at Create account is otherwise invisible, and the same
+        # password signs in at lbppc.com).
+        self.password_shown = False
+        self.show_password_link = self.text(right + half, y + 78, t('Show'), ('Segoe UI Semibold', 10),
+                                            theme.hex_colour((200, 225, 150)), 'ne')
+        scene.tag_bind(self.show_password_link, '<Button-1>', lambda _e: self.toggle_password_shown())
+        scene.tag_bind(self.show_password_link, '<Enter>', lambda _e: scene.configure(cursor='hand2'))
+        scene.tag_bind(self.show_password_link, '<Leave>', lambda _e: scene.configure(cursor=''))
+        # Change it (or, from the card, reset it by email on lbppc.com): PasswordCard. Hidden while lbppc.com's
+        # server side is off (lbppc_signin.check_password_reset, asked once at the start).
+        self.change_password_link = self.text(right + half - 56, y + 78, self.change_password_label(),
+                                              ('Segoe UI Semibold', 10), theme.hex_colour((200, 225, 150)), 'ne')
+        scene.tag_bind(self.change_password_link, '<Button-1>', lambda _e: self.change_password())
+        scene.tag_bind(self.change_password_link, '<Enter>', lambda _e: scene.configure(cursor='hand2'))
+        scene.tag_bind(self.change_password_link, '<Leave>', lambda _e: scene.configure(cursor=''))
         self.text(x + 22, y + 134, t('3 to 16 letters, digits, - or _, and a password of 8 or more characters. '
                                      'Only your friends can join your game.'))
         self.account_button = Tab(scene, t('Create account'), self.create_account, x + 20, y + 174, size=15, tilt=-3)
-        self.account_status = self.text(self.account_button.right + 22, y + 174, t('New here? Choose a name and '
-                                        'password, then Create account.'), anchor='w', width=560)
+        # Or sign in through lbppc.com in the browser (password, Discord, two-factor): lbppc_signin.py.
+        self.signin_button = Tab(scene, t('Sign in with lbppc.com'), self.sign_in_browser,
+                                 self.account_button.right + 16, y + 174, size=15, tilt=2)
+        self.account_status = self.text(self.signin_button.right + 18, y + 174, t('New here? Choose a name and '
+                                        'password, then Create account.'), anchor='w', width=430)
+        self.signout_link = self.text(x + w - 24, y + 134, '', ('Segoe UI Semibold', 10),
+                                      theme.hex_colour((200, 225, 150)), 'e')
+        scene.tag_bind(self.signout_link, '<Button-1>', lambda _e: self.sign_out_browser())
+        scene.tag_bind(self.signout_link, '<Enter>', lambda _e: scene.configure(cursor='hand2'))
+        scene.tag_bind(self.signout_link, '<Leave>', lambda _e: scene.configure(cursor=''))
+        self.show_signin()
 
         self.game_items = [item for item in scene.find_all() if item not in before]
 
@@ -1557,11 +2332,11 @@ class Launcher(tk.Tk):
         self.state_dot = scene.create_oval(dot, y + 24, dot + 12, y + 36, fill=MUTED, outline='')
         self.state_label = self.text(dot + 20, y + 30, t('Ready'), ('Segoe UI Semibold', 11), TEXT, 'w', width=200)
         lx = WIDTH - 28
-        for text, action in reversed((('Discord', lambda: webbrowser.open(DISCORD)),
-                                      (N_('Show log'), self.toggle_log), (N_('Make a report'), self.report),
-                                      (N_('Log file'), lambda: LOG.is_file() and open_path(LOG)),
-                                      (N_('Import save'), self.import_save),
-                                      (N_('Saves'), lambda: open_path(USER)))):
+        # merge M-R11 (design review): four links; the log file opens from the log window, Import a PS4 save and the
+        # saves folder from the Save file list.
+        for text, action in reversed(((N_('Shortcut'), self.make_shortcut), (N_('Show log'), self.toggle_log),
+                                      (N_('Make a report'), self.report),
+                                      ('Discord', lambda: webbrowser.open(DISCORD)))):
             colour = '#8c9eff' if text == 'Discord' else theme.hex_colour((200, 225, 150))  # Discord's blurple, lighter
             item = self.text(lx, y + 28, t(text), ('Segoe UI Semibold', 10), colour, 'e')
             scene.tag_bind(item, '<Button-1>', lambda _e, act=action: act())
@@ -1591,6 +2366,7 @@ class Launcher(tk.Tk):
             self.scene.itemconfigure(item, state='normal' if page == 'controls' else 'hidden')
         for item in self.debug.items:
             self.scene.itemconfigure(item, state='normal' if page == 'debug' else 'hidden')
+        self.extras.show(page == 'extras')
         for name, tab in self.page_tabs.items():
             tab.select(name == page)
             self.scene.tag_raise(tab.item)
@@ -1607,8 +2383,100 @@ class Launcher(tk.Tk):
         title = title.rotate(2, resample=Image.BICUBIC, expand=True)
         self.scene.image('banner:title', theme.shadowed(title, 5, (0, 3))[0], 14, TITLE_HEIGHT + BANNER_HEIGHT - 90)
         self.scene.tag_raise('banner:title')
+        # The logo: whole, on the banner's right end over the friends list, away from the title bar's small one and
+        # from Play. On Linux (no title bar of ours) it is the window's only logo.
+        logo = theme.exact_logo(self.BANNER_LOGO, theme.shadowed_logo)
+        if logo is not None:
+            item = self.scene.image('banner:logo', logo, self.SIDE_X + (self.SIDE_W - logo.width) // 2,
+                                    TITLE_HEIGHT + (BANNER_HEIGHT - logo.height) // 2)
+            self.scene.tag_raise(item)
         for tab in getattr(self, 'page_tabs', {}).values():  # the page tabs sit on the banner
             self.scene.tag_raise(tab.item)
+
+    NEW_SAVE = N_('New save file...')
+    RESTORE_SAVE = N_('Restore a backup...')
+    IMPORT_LBP3 = N_('Import from LittleBigPlanet 3 PC...')
+    # merge M-R11 (design review): once links in the bottom bar.
+    IMPORT_PS4 = N_('Import a PS4 save...')
+    OPEN_SAVES = N_('Open saves folder...')
+
+    def save_actions(self):
+        return [t(self.NEW_SAVE), t(self.RESTORE_SAVE), t(self.IMPORT_PS4), t(self.IMPORT_LBP3), t(self.OPEN_SAVES)]
+
+    def fill_save_files(self):
+        current = self.settings.get('save_file') or save_files.MAIN
+        names = save_files.names(USER)
+        if current not in names:
+            current = self.settings['save_file'] = save_files.MAIN
+        shown = [t('Main') if n == save_files.MAIN else n for n in names]
+        self.save_box.configure(values=shown + self.save_actions())
+        self.save_names = dict(zip(shown, names))
+        self.save_var.set(t('Main') if current == save_files.MAIN else current)
+        if hasattr(self, 'save_edit'):
+            self.save_edit.set_enabled(current != save_files.MAIN)
+
+    def save_file_chosen(self):
+        """A save file chosen, or New save file... from the same list (SaveFileCard)."""
+        choice = self.save_var.get()
+        if choice == t(self.OPEN_SAVES):
+            self.fill_save_files()
+            open_path(USER)
+            return
+        if self.process and (choice in self.save_actions() or
+                             self.save_names.get(choice) != self.settings.get('save_file')):
+            self.set_state(t('Close the game before changing save files'), WARN)
+            self.fill_save_files()
+            return
+        if choice == t(self.IMPORT_PS4):
+            self.fill_save_files()
+            self.import_save()
+            return
+        if choice == t(self.IMPORT_LBP3):
+            # LittleBigPlanet 3 PC's saves, lbp3.ini and trophy unlocks (scripts/lbp3_import.py), after a backup of ours.
+            self.fill_save_files()
+            folder = filedialog.askdirectory(parent=self, title=t('Choose the LittleBigPlanet 3 PC folder'))
+            if not folder:
+                return
+            name = self.settings.get('save_file') or save_files.MAIN
+            try:
+                done = lbp3_import.import_install(folder, DATA, USER, save_dir=save_files.folder(USER, name))
+            except OSError as error:
+                self.set_state(t('Import failed: {error}', error=error), ERROR)
+                return
+            if done:
+                self.set_state(t('Imported from LittleBigPlanet 3 PC: {what}', what='; '.join(done)), GOOD)
+            else:
+                self.set_state(t('No LittleBigPlanet 3 PC saves or settings in that folder'), WARN)
+            return
+        if choice == t(self.RESTORE_SAVE):
+            # Backups of the chosen save file (scripts/save_backup.py), made before every start.
+            self.fill_save_files()
+            if not getattr(self, 'card', None):
+                SaveBackupCard(self, self.settings.get('save_file') or save_files.MAIN,
+                               lambda text: self.set_state(text, GOOD))
+            return
+        if choice == t(self.NEW_SAVE):
+            self.fill_save_files()  # the list shows the current one until the card makes another
+            if not getattr(self, 'card', None):
+                SaveFileCard(self, None, self.save_file_done)
+            return
+        self.settings['save_file'] = self.save_names.get(choice, save_files.MAIN)
+        save_settings(self.settings)
+        self.fill_save_files()
+
+    def save_file_done(self, name):
+        self.settings['save_file'] = name
+        save_settings(self.settings)
+        self.fill_save_files()
+        self.set_state(t('Save file: {name}', name=t('Main') if name == save_files.MAIN else name), GOOD)
+
+    def edit_save_file(self):
+        """Rename / delete, beside the list: the chosen save file (not Main)."""
+        current = self.settings.get('save_file') or save_files.MAIN
+        if self.process:
+            self.set_state(t('Close the game before changing save files'), WARN)
+        elif current != save_files.MAIN and not getattr(self, 'card', None):
+            SaveFileCard(self, current, self.save_file_done)
 
     def import_save(self):
         """A decrypted PS4 save into LBPPC (scripts/save_import.py); LBPPC's own save of that kind backed up first."""
@@ -1631,7 +2499,9 @@ class Launcher(tk.Tk):
             return
         try:
             game_root = game_setup.Folder(self.settings['game']).root if self.settings.get('game') else None
-            backup = save_import.import_saves(saves, USER, save_import.game_title(game_root, self.settings.get('update') or None))
+            chosen = self.settings.get('save_file') or save_files.MAIN
+            backup = save_import.import_saves(saves, USER, save_import.game_title(game_root, self.settings.get('update') or None),
+                                              None if chosen == save_files.MAIN else save_files.folder(USER, chosen))
         except OSError as error:
             self.set_state(t('The save could not be imported: {error}', error=error), ERROR)
             return
@@ -1652,24 +2522,184 @@ class Launcher(tk.Tk):
         if self.process:
             self.set_state(t('The launcher changes language the next time it starts.'), MUTED)
             return
-        command = [sys.executable] if FROZEN else [sys.executable, str(Path(__file__).resolve())]
         try:
-            subprocess.Popen(command, cwd=ROOT, close_fds=True)
+            subprocess.Popen(launcher_command(), cwd=ROOT, close_fds=True, env=host_environment())
         except OSError:
             self.set_state(t('The launcher changes language the next time it starts.'), MUTED)
             return
         self.after(200, self.close)
 
-    def toggle_presence(self):
-        self.presence_on.set(not self.presence_on.get())
-        self.scene.image('presence:box', theme.checkbox(self.presence_on.get()), self.presence_x, self.ONLINE_Y + 44)
-        self.settings['discord_presence'] = bool(self.presence_on.get())
+    def discord_choice(self):
+        """'game' (lbppc.ini discord_in_game=1), 'launcher' (launcher.json discord_presence) or 'off'."""
+        if ini_values().get('discord_in_game') == '1':
+            return 'game'
+        return 'launcher' if self.settings.get('discord_presence', True) else 'off'
+
+    def discord_changed(self):
+        choice = next(value for name, value in LO.DISCORD if t(name) == self.discord_var.get())
+        self.settings['discord_presence'] = choice == 'launcher'
+        try:
+            ini_set('discord_in_game', '1' if choice == 'game' else '0')
+        except OSError as error:
+            self.set_state(t('lbppc.ini could not be saved: {error}', error=error), ERROR)
         self.store()
+        if self.process and choice != 'launcher':
+            self.stop_presence()
+        if choice == 'game':
+            self.set_state(t('Discord will show where you are in the game on your profile.'), MUTED)
+        elif self.process:
+            self.set_state(t('Used the next time the game starts.'), MUTED)
+
+    def reload_ini_choices(self):
+        """Frame rate and Frame generation as lbppc.ini has them now (design C1): the in-game menu changes the same
+        lines while the game runs; the launcher's lists follow it, so its next save keeps the game's choice."""
+        read_ini_choices(self.settings)
+        if not hasattr(self, 'choices'):
+            return
+        for key in ('frame_gen', 'frame_rate'):
+            if key not in self.choices:
+                continue
+            var, values = self.choices[key]
+            if key == 'frame_rate':
+                values[:] = [(name, value) for name, value in values if value != FRAME_RATE_CUSTOM]
+                limit = custom_limit(ini_values().get('frame_rate_limit'))
+                if limit:
+                    values.append((frame_rate_name(limit), FRAME_RATE_CUSTOM))
+                if key in getattr(self, 'choice_boxes', {}):
+                    self.choice_boxes[key].configure(values=[name for name, _value in values])
+            var.set(next((name for name, value in values if value == self.settings[key]), values[0][0]))
+        if hasattr(self, 'upscale_detail'):  # 0.2.0: the menu's choice, and what the game found this PC runs
+            var, values = self.choices['upscaling']
+            values[:] = [(t(name), value) for name, value in UC.choice_names(self.upscaler_availability())]
+            self.choice_boxes['upscaling'].configure(values=[name for name, _value in values])
+            var.set(next((name for name, value in values if value == self.settings['upscaling']), values[0][0]))
+            self.refresh_upscale_cell()
+        self.frame_rate_hint()
+        for page in (getattr(self, 'extras', None), getattr(self, 'controls', None)):
+            if page is not None:
+                page.ini.reload()
+        if hasattr(self, 'controls'):
+            self.controls.coop_hint()  # the game's menu may have turned Local co-op on or off
+        if hasattr(self, 'extras'):
+            self.extras.refresh()
+
+    def chosen(self, key):
+        var, values = self.choices[key]
+        return next((value for name, value in values if name == var.get()), values[0][1])
+
+    # 0.2.0 (M-R13): the Upscaler cell. The Upscaler list takes the whole cell when Off; beside it Quality (FSR 3.1,
+    # FSR 4, DLSS) or FSR 1's Sharpening. Entries this PC can't run are named so, with the reason in the hint.
+    def upscaler_availability(self):
+        """choice -> the reason it can't run here (upscalers.ini from the game's last start; the DLSS files)."""
+        return UC.availability(DATA, all((BIN / name).is_file() for name in self.dlss_files()))
+
+    def build_upscale_detail(self, cx, cy, half, box_item):
+        self.upscale_box_item, self.upscale_cell = box_item, (cx, cy, half)
+        self.upscale_detail_var = tk.StringVar()
+        self.upscale_detail = ttk.Combobox(self, textvariable=self.upscale_detail_var, state='readonly', font=UI_FONT,
+                                           style='Night.TCombobox')
+        self.upscale_detail.bind('<<ComboboxSelected>>', lambda _e: (self.store(), self.selection_clear(),
+                                                                     self.setting_changed('upscale_detail')))
+        split = half * 11 // 20
+        self.upscale_detail_item = self.scene.widget(self.upscale_detail, cx + split + 8, cy + 22, half - split - 8, 28)
+        self.upscale_detail_kind = None
+        self.upscale_detail_choices = (self.upscale_detail_var, [])
+        self.refresh_upscale_cell()
+
+    def refresh_upscale_cell(self):
+        """The second list, the Upscaler's width and the hint for the current choice."""
+        _cx, _cy, half = self.upscale_cell
+        choice = self.settings['upscaling']
+        kind = UC.detail(choice)
+        values = [(t(name), value) for name, value in
+                  (UC.QUALITIES if kind == 'quality' else SHARPENING if kind == 'sharpening' else [])]
+        current = self.settings['upscaling_quality'] if kind == 'quality' else self.settings['sharpening']
+        self.upscale_detail.configure(values=[name for name, _value in values])
+        self.upscale_detail_var.set(next((name for name, value in values if value == current),
+                                         values[0][0] if values else ''))
+        self.upscale_detail_choices = (self.upscale_detail_var, values)
+        self.upscale_detail_kind = kind
+        self.scene.itemconfigure(self.upscale_box_item, width=half * 11 // 20 if kind else half)
+        self.scene.itemconfigure(self.upscale_detail_item, state='normal' if kind else 'hidden')
+        resolution = self.chosen('resolution') if 'resolution' in self.choices else self.settings['resolution']
+        text, fields, warn = UC.hint(choice, self.settings['upscaling_quality'], resolution,
+                                     self.upscaler_availability())
+        self.scene.itemconfigure(self.hint_items['upscaling'], text=self.fit(t(text, **fields), half),
+                                 fill=WARN if warn else MUTED)
+
+    def upscaling_changed(self, key):
+        """The Upscaler or its Quality chosen here: into lbppc.ini (the game and the in-game menu read it there)."""
+        try:
+            if key == 'upscaling' or UC.detail(self.settings['upscaling']) == 'quality':
+                ini_set('upscaling', self.settings['upscaling'])
+                if UC.detail(self.settings['upscaling']) == 'quality':
+                    ini_set('upscaling_quality', self.settings['upscaling_quality'])
+        except OSError as error:
+            self.set_state(t('lbppc.ini could not be saved: {error}', error=error), ERROR)
+        self.refresh_upscale_cell()
+
+    def setting_changed(self, key):
+        """A Settings list changed (merge M-R11): its hints, and the state line while the game runs."""
+        self.frame_rate_hint()
+        if key in ('upscaling', 'upscale_detail'):
+            self.upscaling_changed(key)
+        elif key == 'resolution' and hasattr(self, 'upscale_detail'):
+            self.refresh_upscale_cell()
+        if key == 'frame_gen' and hasattr(self, 'extras'):
+            self.extras.refresh()
+        if self.process and key != 'language':
+            self.set_state(t('Used the next time the game starts.'), MUTED)
+
+    def frame_rate_hint(self):
+        """The Frame rate and Frame generation cells' hints, which follow both choices and Online (merge M-R11)."""
+        if not getattr(self, 'hint_items', None) or 'frame_gen' not in self.choices:
+            return
+        half = self.frame_rate_half
+        rate, gen = self.chosen('frame_rate'), self.chosen('frame_gen')
+        # Online games run at the chosen rate too since 0.2.0; LBPPC_60FPS_ONLINE=0 (beta.env) keeps them at 30.
+        online = hasattr(self, 'online') and self.online.get() and \
+            (os.environ.get('LBPPC_60FPS_ONLINE') or beta_env().get('LBPPC_60FPS_ONLINE')) == '0'
+        if rate == '30':
+            text, colour = t('Above 30 the game draws extra frames itself.'), MUTED
+        elif online:
+            text, colour = t('Online is ticked: this game runs at 30.'), WARN
+        else:
+            text, colour = t('The game draws the extra frames itself, online too.'), MUTED
+        self.scene.itemconfigure(self.hint_items['frame_rate'], text=self.fit(text, half), fill=colour)
+        dlss_missing = gen == 'dlss' and not all((BIN / name).is_file() for name in self.dlss_files())
+        if dlss_missing:
+            text, colour = t('DLSS is not installed here: FSR 3.1 is used.'), WARN
+        elif gen == 'off':
+            text, colour = t('Adds generated frames between the game\'s.'), MUTED
+        elif rate == '0' and not online:
+            text, colour = t('Adds frames between the game\'s own.'), MUTED
+        else:
+            base = 30 if online or rate == FRAME_RATE_CUSTOM else int(rate)
+            if rate == FRAME_RATE_CUSTOM and not online:
+                limit = custom_limit(ini_values().get('frame_rate_limit', '')) or '30'
+                base = int(limit) if not limit.startswith('-') else 0
+            text = t('Adds frames between the game\'s {rate}: {double} fps or more.', rate=base, double=2 * base) \
+                if base > 0 else t('Adds frames between the game\'s own.')
+            colour = MUTED
+        self.scene.itemconfigure(self.hint_items['frame_gen'], text=self.fit(text, half), fill=colour)
+
+    @staticmethod
+    def dlss_files():
+        # The bridge's name before 0.1.1 (bbport_dlss.dll) is still loaded.
+        return [name if name != 'lbppc_dlss.dll' or (BIN / name).is_file() else 'bbport_dlss.dll'
+                for name in DLSS_FILES]
 
     def start_presence(self):
         """On a thread: the game shown on the player's Discord profile (nothing when Discord isn't running)."""
         app_id = self.settings.get('discord_app_id') or DISCORD_APP_ID
         if not (app_id and self.settings.get('discord_presence', True)):
+            return
+        # The game's own status (src/runtime_discord.c, from LittleBigPlanet 3 PC: where the player is) replaces this
+        # one when it is switched on for a test; two would fight over the profile.
+        # The in-game menu's Discord row (lbppc.ini discord_in_game, merge M-R8) does the same.
+        # beta.env's switches reach run.py, not this process (merge M-R11): read here too.
+        if os.environ.get('LBPPC_DISCORD_IN_GAME') == '1' or ini_values().get('discord_in_game') == '1' or \
+                beta_env().get('LBPPC_DISCORD_IN_GAME') == '1':
             return
         presence = discord_presence.Presence(app_id)
 
@@ -1690,6 +2720,9 @@ class Launcher(tk.Tk):
         self.online.set(not self.online.get())
         self.scene.image('online:box', theme.checkbox(self.online.get()), self.PANEL_X + 20, self.ONLINE_Y + 44)
         self.store()
+        self.frame_rate_hint()
+        if hasattr(self, 'controls'):
+            self.controls.refresh()
 
     def set_account_status(self, text, colour):
         self.scene.itemconfigure(self.account_status, text=text, fill=colour)
@@ -1711,13 +2744,115 @@ class Launcher(tk.Tk):
         self.store()
         SetupWizard(self)
 
+    def direct_play(self):
+        """--play: Play pressed for the player once the launcher has started. Anything that needs them (the first-run
+        notice or setup, a game folder that isn't ready, online sign-in refused) shows the launcher instead."""
+        if not self.direct or not self.winfo_exists():
+            return
+        if self.card:
+            self.reveal()  # the beta notice or the setup wizard
+            return
+        if self.process:
+            return
+        if self.direct_started is None:
+            state = self.refresh_game()
+            if state not in ('ready', 'warn'):
+                self.reveal()
+                return
+            self.direct_started = time.monotonic()
+            self.play()
+        elif self.friends.busy and time.monotonic() - self.direct_started < 20:
+            pass  # play() waits for the friends list to sign out, then starts the game itself
+        else:
+            self.reveal()  # play() said why in the status bar (online sign-in, for example)
+            return
+        if not self.process:
+            self.after(300, self.direct_play)
+
+    def reveal(self):
+        """The launcher on screen after all (--play)."""
+        if self.direct:
+            self.direct = False
+            self.deiconify()
+            self.lift()
+            activate(self)
+            self.after(1500, self.offer_update)
+
+    def make_shortcut(self):
+        """A desktop shortcut that starts the game straight away (LBPPC.exe --play), skipping the launcher."""
+        if os.name != 'nt':
+            self.make_linux_shortcut()
+            return
+        if FROZEN:
+            target, arguments = Path(sys.executable), '--play'
+        else:
+            exe = Path(sys.executable)
+            target = exe.with_name('pythonw.exe') if exe.with_name('pythonw.exe').is_file() else exe
+            arguments = f'"{Path(__file__).resolve()}" --play'
+        icon = theme.ASSETS / 'lbppc.ico'
+        script = ('$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:LBPPC_LNK);'
+                  '$s.TargetPath=$env:LBPPC_TARGET;$s.Arguments=$env:LBPPC_ARGS;$s.WorkingDirectory=$env:LBPPC_DIR;'
+                  'if($env:LBPPC_ICON){$s.IconLocation=$env:LBPPC_ICON};$s.Description=\"LBPPC\";$s.Save()')
+        try:
+            desktop = subprocess.run(['powershell', '-NoProfile', '-Command', '[Environment]::GetFolderPath("Desktop")'],
+                                     capture_output=True, text=True, timeout=20,
+                                     creationflags=subprocess.CREATE_NO_WINDOW).stdout.strip()
+            link = Path(desktop) / 'LBPPC (direct).lnk'
+            env = dict(os.environ, LBPPC_LNK=str(link), LBPPC_TARGET=str(target), LBPPC_ARGS=arguments,
+                       LBPPC_DIR=str(ROOT), LBPPC_ICON=str(icon) if icon.is_file() else '')
+            done = subprocess.run(['powershell', '-NoProfile', '-Command', script], env=env, capture_output=True,
+                                  text=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
+            if done.returncode != 0 or not link.is_file():
+                raise OSError(done.stderr.strip() or 'PowerShell could not save it')
+        except (OSError, subprocess.SubprocessError) as error:
+            self.set_state(t('The shortcut could not be made: {error}', error=error), ERROR)
+            return
+        self.set_state(t('Desktop shortcut made: it starts the game without the launcher'), GOOD)
+
+    def make_linux_shortcut(self):
+        """Linux: an "LBPPC (direct)" entry in the applications menu, and on the desktop when there is one, that runs
+        the AppImage with --play. (Steam: add the AppImage as a non-Steam game with --play as its launch option.)"""
+        if APPIMAGE:
+            command = [str(APPIMAGE), '--play']
+        else:
+            command = [sys.executable, '--play'] if FROZEN else [sys.executable, str(Path(__file__).resolve()), '--play']
+
+        def quoted(word):  # the desktop entry spec's quoting
+            return '"' + re.sub(r'(["`$\\])', r'\\\1', word) + '"'
+        icon = theme.ASSETS / 'logo-256.png'
+        entry =('[Desktop Entry]\nType=Application\nName=LBPPC (direct)\n'
+                 'Comment=LittleBigPlanet 3 on PC, straight into the game\n'
+                 f'Exec={" ".join(quoted(word) for word in command)}\n'
+                 'Icon=lbppc\nTerminal=false\nCategories=Game;\n')
+        try:
+            data_home = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local' / 'share')
+            if icon.is_file():  # the menu's icon (the AppImage's own is inside its mount, gone when it closes)
+                icons = data_home / 'icons' / 'hicolor' / '256x256' / 'apps'
+                icons.mkdir(parents=True, exist_ok=True)
+                icons.joinpath('lbppc.png').write_bytes(icon.read_bytes())
+            places = [data_home / 'applications']
+            desktop = subprocess.run(['xdg-user-dir', 'DESKTOP'], capture_output=True, text=True, timeout=10,
+                                     env=host_environment()).stdout.strip() if shutil_which('xdg-user-dir') else ''
+            desktop = Path(desktop) if desktop else Path.home() / 'Desktop'
+            if desktop.is_dir() and desktop != Path.home():
+                places.append(desktop)
+            for place in places:
+                place.mkdir(parents=True, exist_ok=True)
+                link = place / 'lbppc-direct.desktop'
+                link.write_text(entry, encoding='utf-8')
+                link.chmod(0o755)  # desktops only start entries marked executable
+        except (OSError, subprocess.SubprocessError) as error:
+            self.set_state(t('The shortcut could not be made: {error}', error=error), ERROR)
+            return
+        self.set_state(t('Desktop shortcut made: it starts the game without the launcher'), GOOD)
+
     def first_start(self):
         """The beta notice until it's turned off, then the setup wizard while there's no game ready to play."""
         def offer_setup():
             if self.winfo_exists() and check_game(self.game.get().strip(),
                                                   self.settings.get('update'))[0] in ('setup', 'missing'):
                 SetupWizard(self)
-        if not self.settings.get('beta_notice_seen'):
+        if not self.settings.get('beta_notice_seen') and not self.direct:  # --play: straight to the game
             BetaNotice(self, on_closed=offer_setup)
         else:
             offer_setup()
@@ -1738,7 +2873,16 @@ class Launcher(tk.Tk):
     def store(self):
         self.settings['game'] = self.game.get().strip()
         for key, (var, values) in self.choices.items() if hasattr(self, 'choices') else ():
-            self.settings[key] = next(value for name, value in values if name == var.get())
+            value = next(value for name, value in values if name == var.get())
+            self.settings[key] = value
+        if hasattr(self, 'upscale_detail'):  # 0.2.0: Quality or FSR 1's Sharpening, beside the Upscaler
+            var, values = self.upscale_detail_choices
+            value = next((value for name, value in values if name == var.get()), None)
+            kind = self.upscale_detail_kind  # the list it holds now (the Upscaler may have just changed)
+            if value is not None and kind == 'quality':
+                self.settings['upscaling_quality'] = value
+            elif value is not None and kind == 'sharpening':
+                self.settings['sharpening'] = value
         if hasattr(self, 'password'):
             self.settings['online'] = bool(self.online.get())
             self.settings['online_name'] = self.online_name.get().strip()
@@ -1757,6 +2901,11 @@ class Launcher(tk.Tk):
             return
         self.set_state(t('Report saved: {file}', file=path.name), GOOD)
         open_path(path.parent)
+
+    def toggle_password_shown(self):
+        self.password_shown = not self.password_shown
+        self.account_entries[1].configure(show='' if self.password_shown else '*')
+        self.scene.itemconfigure(self.show_password_link, text=t('Hide') if self.password_shown else t('Show'))
 
     def create_account(self):
         """Both accounts with the name and password above, off the window's thread (the servers may be slow)."""
@@ -1796,6 +2945,97 @@ class Launcher(tk.Tk):
         thread.start()
         self.after(200, finished)
 
+    def change_password(self):
+        """The Change password card for the name and password above (they prove the account is yours)."""
+        if not lbppc_signin.password_reset_enabled() or self.auth.signed_in or getattr(self, 'card', None):
+            return
+        self.store()
+        name = self.settings['online_name']
+        if not name:
+            self.set_account_status(t('Type your online name first.'), ERROR)
+            return
+
+        def done(new_password):
+            self.password.set(new_password)
+            self.store()
+            self.set_account_status(t('Password changed. Use the new one in the launcher, the game and on lbppc.com.'),
+                                    GOOD)
+            self.friends.account_changed(force=True)
+
+        PasswordCard(self, name, self.settings['password'], done)
+
+    @staticmethod
+    def change_password_label():
+        """'Change password', or nothing while the feature is off (see lbppc_signin.password_reset_enabled)."""
+        return t('Change password') if lbppc_signin.password_reset_enabled() else ''
+
+    def save_signin(self, value):
+        self.settings['lbppc_signin'] = value
+        save_settings(self.settings)
+
+    def show_signin(self):
+        """The Online panel as the sign-in stands: signed in through lbppc.com, the name is that account's and the
+        name and password fields aren't used."""
+        signed_in = self.auth.signed_in
+        for entry in self.account_entries:
+            entry.configure(state='disabled' if signed_in else 'normal')
+        self.account_button.set_enabled(not signed_in)
+        self.signin_button.set_enabled(not signed_in)
+        self.scene.itemconfigure(self.signout_link, text=t('Sign out') if signed_in else '')
+        # Signed in through lbppc.com there is no password here: it's changed on lbppc.com.
+        self.scene.itemconfigure(self.change_password_link, text='' if signed_in else self.change_password_label())
+        if signed_in:
+            self.online_name.set(self.auth.username or '')
+            self.password.set('')
+            self.set_account_status(t('Signed in through lbppc.com as {name}.', name=self.auth.username or '?'), GOOD)
+
+    def sign_in_browser(self):
+        """Sign in through lbppc.com in the browser, off the window's thread (it waits for the browser)."""
+        self.signin_button.set_enabled(False)
+        self.account_button.set_enabled(False)
+        self.set_account_status(t('Finish signing in in your browser...'), MUTED)
+        result = {}
+
+        def work():
+            try:
+                result['tokens'] = lbppc_signin.browser_sign_in(webbrowser.open)
+            except lbppc_signin.SignInError as error:
+                result['error'] = str(error)
+            except Exception as error:  # noqa: BLE001 - the buttons must come back whatever happens
+                result['error'] = t('Signing in failed: {error}', error=error or type(error).__name__)
+
+        def finished():
+            if thread.is_alive():
+                self.after(250, finished)
+                return
+            if 'tokens' in result:
+                self.auth.signed_in_with(result['tokens'])
+                self.settings['online_name'] = self.auth.username or ''
+                self.settings['password'] = ''
+                if not self.online.get():
+                    self.toggle_online()
+                self.show_signin()
+                self.store()
+                self.friends.account_changed(force=True)
+            else:
+                self.show_signin()
+                self.set_account_status(result.get('error') or t('Signing in failed.'), ERROR)
+
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        self.after(250, finished)
+
+    def sign_out_browser(self):
+        if not self.auth.signed_in:
+            return
+        threading.Thread(target=self.auth.sign_out, daemon=True).start()
+        self.settings['lbppc_signin'] = None
+        self.online_name.set('')
+        self.show_signin()
+        self.store()
+        self.set_account_status(t('Signed out.'), MUTED)
+        self.friends.account_changed(force=True)
+
     def toggle_log(self):
         """Show log / Hide log (and the log window's own close button): the log window shown or hidden."""
         self.log_shown = not self.log_shown
@@ -1832,6 +3072,8 @@ class Launcher(tk.Tk):
         self.store()
         env = dict(os.environ)
         env['LBPPC_RENDER_RES'] = self.settings['resolution']
+        env.pop('LBPPC_SAVE_DIR', None); env.pop('LBPPC_SAVE_NAME', None)
+        env.update(save_files.environment(USER, self.settings.get('save_file')))
         if self.settings['display'] != 'windowed':
             env['BB_WINDOW_MODE'] = self.settings['display']
         else:
@@ -1864,9 +3106,15 @@ class Launcher(tk.Tk):
         if self.settings['online']:
             name, password = self.settings['online_name'], self.settings['password']
             try:
-                online_accounts.check_name_and_password(name, password)
+                if self.auth.signed_in:
+                    # Signed in through lbppc.com: the game gives shadNet a fresh access token, not a password.
+                    name, password = self.auth.username or '', self.auth.game_password()
+                else:
+                    online_accounts.check_name_and_password(name, password)
                 servers = online_accounts.server_endpoints(self.settings['server'])
-            except online_accounts.AccountError as error:
+            except (online_accounts.AccountError, lbppc_signin.SignInError) as error:
+                if not self.auth.signed_in:
+                    self.show_signin()
                 self.set_state(t('Online: {error}', error=error), ERROR)
                 return
             host, port, tls = online_accounts.shadnet_address(servers['shadnet'])
@@ -1880,7 +3128,7 @@ class Launcher(tk.Tk):
         env['LBPPC_VERSION'] = VERSION
         # Other players' names the launcher knows, left out of the log (scripts/log_privacy.py, run.py).
         env['LBPPC_LOG_NAMES'] = ','.join(known_players(self.friends.friends))
-        self.scrub = log_privacy.from_environment(env)
+        self.scrub = log_privacy.from_environment({**env, **beta_env()}, keys_file=KEYS_FILE)
         flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
         self.clear_log()
         self.isolation_failure = None
@@ -1895,7 +3143,8 @@ class Launcher(tk.Tk):
         self.process = subprocess.Popen(command + [str(ROOT / 'run.py'), self.settings['game'],
                                                    *(['--update', update] if update else [])], cwd=ROOT,
                                         env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                        stderr=subprocess.STDOUT, creationflags=flags)
+                                        stderr=subprocess.STDOUT, creationflags=flags,
+                                        start_new_session=os.name != 'nt')  # Stop ends its group (end_process)
         threading.Thread(target=self.read_output, args=(self.process,), daemon=True).start()
         self.play_button.set_enabled(False)
         self.stop_button.set_enabled(True)
@@ -1928,8 +3177,12 @@ class Launcher(tk.Tk):
                     done, total = int(progress.group(2)), max(int(progress.group(3)), 1)
                     percent = done * 50 // total + (50 if progress.group(1) == 'building' else 0)
                     self.set_state(t('Preparing shaders ({percent}%)', percent=min(percent, 100)), WARN)
-                elif 'Frame rate' in item or 'Pipeline cache: preload took' in item:
+                # run.py's and the menu's "Frame rate: ..." lines come before the game runs, or are no news of it.
+                elif ('Frame rate' in item and not item.startswith('Frame rate:')) or \
+                        'Pipeline cache: preload took' in item:
                     self.set_state(t('Running'), GOOD)
+                elif item.startswith('Discord: connected'):
+                    self.stop_presence()  # the game's own status (the menu turned it on): one status, not two
         except queue.Empty:
             pass
         if shown:
@@ -1967,6 +3220,8 @@ class Launcher(tk.Tk):
             # The game stopped before running: in its AppContainer or not at all (runtime_container.c). Never quietly
             # without it, where it could read all of the player's files.
             self.set_state(t('Game isolation could not start'), ERROR)
+            if self.direct:
+                self.reveal()
             if not self.log_shown:
                 self.toggle_log()
             reason = self.isolation_failure or t('see the log')
@@ -1977,19 +3232,37 @@ class Launcher(tk.Tk):
                 reason=reason), parent=self)
         else:
             self.set_state(t('Ended with an error: see the log'), ERROR)
+            if self.direct:
+                self.reveal()
             if not self.log_shown:
                 self.toggle_log()
+        self.reload_ini_choices()  # before refresh_game's store(): the game's menu may have changed them
         self.refresh_game()
+        if self.direct and (stopped or code == 0):
+            self.close()  # the game closed normally: nothing to show
 
     @staticmethod
     def end_process(process):
         """run.py's game process is its child: the whole tree ends (on Windows before run.py itself, whose
         children taskkill finds through it). taskkill returns once the game is gone: in a level, Windows and the
-        driver take about 6 s to free its memory and GPU resources."""
+        driver take about 6 s to free its memory and GPU resources. Elsewhere run.py starts a process group of its
+        own (play), which ends together: asked first, then made to after 10 s."""
         if os.name == 'nt':
             subprocess.run(['taskkill', '/T', '/F', '/PID', str(process.pid)], capture_output=True,
                            creationflags=subprocess.CREATE_NO_WINDOW)
-        process.terminate()
+            process.terminate()
+            return
+        import signal
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+            process.wait(10)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        except OSError:
+            process.terminate()
 
     def stop(self):
         """Stop: the game ended on a thread, so the launcher answers while Windows frees it. finished() runs when
@@ -2010,11 +3283,15 @@ class Launcher(tk.Tk):
             except (AttributeError, OSError):
                 pass
             if (theme.ASSETS / 'lbppc.ico').is_file():
-                self.iconbitmap(default=str(theme.ASSETS / 'lbppc.ico'))
-        globe = theme.logo_image(64)
-        if globe:
-            self._icon = ImageTk.PhotoImage(globe)  # kept: Tk does not hold its own reference
-            self.iconphoto(True, self._icon)
+                self.iconbitmap(default=str(theme.ASSETS / 'lbppc.ico'))  # every window's class icon (dialogs)
+            if not CUSTOM_FRAME:
+                self.after(50, lambda: set_window_icons(int(self.wm_frame(), 16)))
+            return  # the main window's own icons: set_window_icons (TitleBar.show_in_taskbar)
+        # Elsewhere the window manager takes Tk's photos: each size made for itself (theme.logo_icon).
+        globes = [theme.logo_icon(size) for size in (256, 128, 64, 48, 32, 24, 16)]
+        if all(globes):
+            self._icon = [ImageTk.PhotoImage(globe) for globe in globes]  # kept: Tk does not hold its own reference
+            self.iconphoto(True, *self._icon)
 
     def close(self):
         if self.process:
@@ -2023,11 +3300,22 @@ class Launcher(tk.Tk):
             self.store()  # a field still being typed in has not lost focus, which is when it saves
         except Exception:  # noqa: BLE001 - closing must not fail
             pass
-        self.destroy()
+        try:
+            self.destroy()
+        except Exception:  # noqa: BLE001 - os._exit below must run whatever happens
+            pass
         # Leave without Python's shutdown: it freed the remaining Tk images after Tcl had gone, and with the log
         # reader and friends threads still running, which ended in "alloc: invalid block" on every close.
-        sys.stdout.flush()
-        sys.stderr.flush()
+        # 0.2.0-beta2: LBPPC.exe (PyInstaller --windowed, like pythonw) has no console, so sys.stdout and sys.stderr
+        # are None: their flush() raised, os._exit never ran, and closing with the window's X (a click inside a Tk
+        # event) ended in Python's shutdown with Tk half gone: a Tcl panic (APPCRASH in tcl86t.dll, 0x80000003) on
+        # every close since the first packages. --play's close (from an after callback) happened to survive it.
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                if stream is not None:
+                    stream.flush()
+            except (OSError, ValueError, AttributeError):
+                pass
         os._exit(0)
 
 
@@ -2035,9 +3323,10 @@ class Slider:
     """A value dragged along a lime track on a Scene (log scale: equal steps double and halve), its value beside it.
     `on_change(value)` runs when the knob is let go."""
 
-    def __init__(self, scene, x, y, w, lo, hi, value, on_change, tags=()):
+    def __init__(self, scene, x, y, w, lo, hi, value, on_change, tags=(), off=False):
         self.scene, self.x, self.y, self.w, self.lo, self.hi = scene, x, y, w - 60, lo, hi
         self.on_change, self.value = on_change, value
+        self.off = off  # merge M-R11: the far left end is 0, shown as "Off" (motion sensitivity)
         self.track = scene.create_line(x, y, x + self.w, y, width=8, capstyle='round', fill=theme.FIELD_EDGE, tags=tags)
         self.fill = scene.create_line(x, y, x, y, width=8, capstyle='round', fill=theme.hex_colour(theme.LIME),
                                       tags=tags)
@@ -2057,15 +3346,15 @@ class Slider:
         return [self.track, self.fill, self.knob, self.label]
 
     def draw(self):
-        t = math.log(self.value / self.lo) / math.log(self.hi / self.lo)
-        kx = self.x + max(0.0, min(1.0, t)) * self.w
+        position = math.log(self.value / self.lo) / math.log(self.hi / self.lo) if self.value > 0 else 0.0
+        kx = self.x + max(0.0, min(1.0, position)) * self.w
         self.scene.coords(self.fill, self.x, self.y, kx, self.y)
         self.scene.coords(self.knob, kx - 9, self.y - 9, kx + 9, self.y + 9)
-        self.scene.itemconfigure(self.label, text=f'{self.value:.2f}x')
+        self.scene.itemconfigure(self.label, text=t('Off') if self.off and self.value <= 0 else f'{self.value:.2f}x')
 
     def drag(self, event):
-        t = max(0.0, min(1.0, (event.x - self.x) / self.w))
-        self.value = round(self.lo * (self.hi / self.lo) ** t, 2)
+        position = max(0.0, min(1.0, (event.x - self.x) / self.w))
+        self.value = 0.0 if self.off and position <= 0.0 else round(self.lo * (self.hi / self.lo) ** position, 2)
         self.draw()
 
 
@@ -2100,39 +3389,41 @@ class DebugPage:
         self.items = []
         scene = self.scene
         before = set(scene.find_all())
-        half = (w - 40) // 2 - 10
-        right = x + 20 + half + 20
-        rows = (len(OVERLAY) + 1) // 2
-        overlay_h = 44 + rows * self.ROW + 30
-
-        # Performance overlay: two columns of switches
-        scene.image('panel:overlay', theme.panel(w, overlay_h, t('Performance overlay')), x, y)
+        # merge M-R11: diagnostics only (the counter is on the Extras page), in panels (DEBUG_PANELS): Logs (with the
+        # lbppc.ini switches LO.DEBUG), Fixes (Clear shader cache on its title row).
         values = ini_values()
-        self.overlay = {key: values.get(key, '1' if on else '0') == '1' for key, _title, on in OVERLAY}
-        for index, (key, title, _on) in enumerate(OVERLAY):
-            cx = (x + 20, right)[index // rows]
-            cy = y + 44 + (index % rows) * self.ROW
-            self.switch(f'overlay:{key}', cx, cy, t(title), self.overlay[key], lambda k=key: self.toggle_overlay(k))
-        self.overlay_status = launcher.text(x + 22, y + overlay_h - 24, t('Shown in the top right of the game. '
-                                            'Insert in the game changes these while you play.'), HINT_FONT, MUTED,
-                                            'nw', width=w - 44)
-
-        # Diagnostics: a switch and what it does, in two columns as the overlay's; each row as tall as its text wraps
-        # (a fixed height let two-line hints run into the next row and the note below).
-        dy = y + overlay_h + 12
-        scene.image('panel:diagnostics', theme.panel(w, h - overlay_h - 12, t('Diagnostics')), x, dy)
-        per_column = (len(DIAGNOSTICS) + 1) // 2
-        for column, cx in enumerate((x + 20, right)):
-            cy = dy + 44
-            for key, _variable, title, hint, _on in DIAGNOSTICS[column * per_column:(column + 1) * per_column]:
-                self.switch(f'diag:{key}', cx, cy, t(title), launcher.settings['diagnostics'].get(key),
+        self.overlay = {key: values.get(key, '1' if on else '0') == '1' for key, _title, on, _hint in LO.DEBUG}
+        diagnostics = {key: (title, hint) for key, _variable, title, hint, _on in DIAGNOSTICS}
+        dy, row = y, 44
+        for panel, (title, keys) in enumerate(DEBUG_PANELS):
+            rows = len(keys) + (len(LO.DEBUG) if panel == 0 else 0)
+            ph = 44 + rows * row + 6
+            scene.image(f'panel:debug{panel}', theme.panel(w, ph, t(title)), x, dy)
+            if panel == 1:
+                self.cache_y = dy
+            for index, key in enumerate(keys):
+                cy = dy + 44 + index * row
+                name, hint = diagnostics[key]
+                self.switch(f'diag:{key}', x + 20, cy, t(name), launcher.settings['diagnostics'].get(key),
                             lambda k=key: self.toggle_diagnostic(k))
-                hint_item = launcher.text(cx + 32, cy + 22, t(hint), HINT_FONT, MUTED, 'nw', width=half - 32)
-                bounds = scene.bbox(hint_item)
-                cy = (bounds[3] if bounds else cy + 40) + 10
-        self.diag_status = launcher.text(x + 22, dy + h - overlay_h - 12 - 24, t('Used the next time you press Play. '
+                launcher.text(x + 52, cy + 22, launcher.fit(t(hint), w - 74), HINT_FONT, MUTED, 'nw')
+            if panel == 0:
+                for index, (key, name, _on, hint) in enumerate(LO.DEBUG):
+                    cy = dy + 44 + (len(keys) + index) * row
+                    self.switch(f'overlay:{key}', x + 20, cy, t(name), self.overlay[key],
+                                lambda k=key: self.toggle_overlay(k))
+                    launcher.text(x + 52, cy + 22, launcher.fit(t(hint), w - 74), HINT_FONT, MUTED, 'nw')
+            dy += ph + 12
+        self.diag_status = launcher.text(x + 22, dy, t('Used the next time you press Play. '
                                          'Logs go in the report from Make a report.'), HINT_FONT, MUTED, 'nw',
                                          width=w - 44)
+        self.overlay_status = self.diag_status
+        # Clear shader cache: the game's pipelines and shaders (user\cache\CUSA…), rebuilt at the next start.
+        link = launcher.text(x + w - 22, self.cache_y + 18, t('Clear shader cache'), ('Segoe UI Semibold', 10),
+                             theme.hex_colour((200, 225, 150)), 'e')
+        scene.tag_bind(link, '<Button-1>', lambda _e: self.clear_shader_cache())
+        scene.tag_bind(link, '<Enter>', lambda _e: scene.configure(cursor='hand2'))
+        scene.tag_bind(link, '<Leave>', lambda _e: scene.configure(cursor=''))
         self.items = [item for item in scene.find_all() if item not in before]
 
     def switch(self, key, x, y, title, on, command):
@@ -2163,6 +3454,32 @@ class DebugPage:
             else t('Saved.')
         self.scene.itemconfigure(self.overlay_status, text=text, fill=GOOD)
 
+    def clear_shader_cache(self):
+        """Deletes the game's shader and pipeline cache (user\\cache\\CUSA…), after asking; the next start rebuilds
+        it (a few minutes of stutter). For pictures that stay wrong after a restart."""
+        if self.launcher.process:
+            self.scene.itemconfigure(self.diag_status, text=t('Close the game before clearing the shader cache.'),
+                                     fill=WARN)
+            return
+        folders = [path for path in (USER / 'cache').glob('CUSA*') if path.is_dir()]
+        if not folders:
+            self.scene.itemconfigure(self.diag_status, text=t('The shader cache is already empty.'), fill=GOOD)
+            return
+        if not messagebox.askyesno(t('Clear shader cache'), t('Delete the shader cache?\n\nThe game builds it again '
+                                                              'the next time it starts: expect some stutter for the '
+                                                              'first few minutes. Your saves are not touched.'),
+                                   parent=self.launcher):
+            return
+        try:
+            for folder in folders:
+                shutil.rmtree(folder)
+        except OSError as error:
+            self.scene.itemconfigure(self.diag_status, text=t('The shader cache could not be cleared: {error}',
+                                                              error=error), fill=ERROR)
+            return
+        self.scene.itemconfigure(self.diag_status, text=t('Shader cache cleared. It is rebuilt the next time you '
+                                                          'press Play.'), fill=GOOD)
+
     def toggle_diagnostic(self, key):
         diagnostics = self.launcher.settings['diagnostics']
         diagnostics[key] = not diagnostics.get(key)
@@ -2171,6 +3488,400 @@ class DebugPage:
         save_settings(self.launcher.settings)
         text = t('Saved. Used the next time you press Play.') if self.launcher.process else t('Saved.')
         self.scene.itemconfigure(self.diag_status, text=text, fill=GOOD)
+
+
+class IniSwitches:
+    """lbppc.ini switches on a launcher page (merge M-R11): a checkbox per key, written at once (the game reads the
+    file at start; Insert in the game changes the same lines while it runs)."""
+
+    def __init__(self, launcher, status, changed=None):
+        self.launcher, self.scene, self.status, self.changed = launcher, launcher.scene, status, changed
+        self.values = ini_values()
+        self.on, self.titles, self.disabled, self.defaults = {}, {}, {}, {}
+
+    def reload(self):
+        """The boxes as lbppc.ini has them now (after the game closed: Insert in the game changes the same lines)."""
+        self.values = ini_values()
+        for key, default in self.defaults.items():
+            on = self.values.get(key, '1' if default else '0') == '1'
+            if on != self.on[key]:
+                self.on[key] = on
+                x, y = self.scene.coords(self.scene.images[f'ini:{key}:box'][0])
+                self.scene.image(f'ini:{key}:box', theme.checkbox(on), x, y)
+
+    def switch(self, key, x, y, title, default, tags=()):
+        self.defaults[key] = default
+        self.on[key] = self.values.get(key, '1' if default else '0') == '1'
+        self.titles[key] = title
+        box = self.scene.image(f'ini:{key}:box', theme.checkbox(self.on[key]), x, y, tags=tags)
+        label = self.scene.image(f'ini:{key}:label', theme.text_image(title, 13, TEXT, 'Medium'), x + 30, y + 1,
+                                 tags=tags)
+        for item in (box, label):
+            self.scene.tag_bind(item, '<Button-1>', lambda _e: self.toggle(key))
+            self.scene.tag_bind(item, '<Enter>', lambda _e: self.scene.configure(cursor='hand2'))
+            self.scene.tag_bind(item, '<Leave>', lambda _e: self.scene.configure(cursor=''))
+        return box, label
+
+    def set_enabled(self, key, reason):
+        """Greys a switch with the reason it does nothing now (None: usable)."""
+        if self.disabled.get(key) == reason:
+            return
+        self.disabled[key] = reason
+        x, y = self.scene.coords(self.scene.images[f'ini:{key}:label'][0])
+        self.scene.image(f'ini:{key}:label', theme.text_image(self.titles[key], 13, MUTED if reason else TEXT,
+                                                              'Medium'), x, y)
+
+    def toggle(self, key):
+        if self.disabled.get(key):
+            self.scene.itemconfigure(self.status, text=self.disabled[key], fill=WARN)
+            return
+        self.on[key] = not self.on[key]
+        x, y = self.scene.coords(self.scene.images[f'ini:{key}:box'][0])
+        self.scene.image(f'ini:{key}:box', theme.checkbox(self.on[key]), x, y)
+        self.save(key, '1' if self.on[key] else '0')
+        if self.changed:
+            self.changed(key)
+
+    def save(self, key, value):
+        try:
+            ini_set(key, value)
+        except OSError as error:
+            self.scene.itemconfigure(self.status, text=t('lbppc.ini could not be saved: {error}', error=error),
+                                     fill=ERROR)
+            return
+        text = t('Saved. Used the next time the game starts, or press Insert in the game.') if self.launcher.process \
+            else t('Saved.')
+        self.scene.itemconfigure(self.status, text=text, fill=GOOD)
+
+
+def trophy_key_state(game, keys_file=None, console_dir=None):
+    """What keys.json's trophy key does for `game`: 'none' (no key: trophies unlock without names), 'fits' (it opens
+    the game's trophy file: names, grades), 'wrong' (it doesn't) or 'unknown' (no game or trophy file to check yet).
+    The trophy file is the one run.py unpacks (the console's copy in trophy/ first)."""
+    key, _problem = trophies.normalize_key(trophies.read_keys_file(keys_file or KEYS_FILE))
+    if not key:
+        return 'none'
+    if not game:
+        return 'unknown'
+    return trophies.check_key(bytes.fromhex(key), game, console_dir or DATA / 'trophy')
+
+
+def store_trophy_key(text, keys_file=None):
+    """Extras > Trophy key and the setup's Trophies step (one check, one file): `text` read as trophies.normalize_key
+    reads a pasted key and saved to keys.json beside lbppc.ini (an empty field removes the key). Returns (True, the
+    key as saved or '') or (False, the reason to show)."""
+    key, problem = trophies.normalize_key(text)
+    if problem == 'not-hex':
+        return False, t('Only 0-9 and A-F (spaces and 0x are fine).')
+    if problem == 'length':
+        digits = len(re.sub(r'[^0-9A-Fa-f]', '', re.sub(r'0[xX]', '', text)))
+        return False, t('A trophy key is 32 hex digits; this has {count}.', count=digits)
+    try:
+        trophies.write_keys_file(keys_file or KEYS_FILE, key or '')
+    except OSError as error:
+        return False, t('keys.json could not be saved: {error}', error=error)
+    return True, key or ''
+
+
+class TrophyStep(BetaNotice):
+    """0.2.0-beta2 (Ethan): the setup's last, optional step: trophies unlock without a key; the player's own trophy key
+    (as Extras > Trophy key: keys.json beside lbppc.ini, never in a log or report) gives them their names. Save or
+    Skip; shown once per launcher.json (trophy_step_seen), after a setup, while no key is saved."""
+
+    W = 600
+    FIELD_W = 430
+
+    @classmethod
+    def offer(cls, launcher):
+        """After a setup: the step, unless it was shown before, a key is saved already, or another card is up."""
+        if launcher.settings.get('trophy_step_seen') or getattr(launcher, 'card', None) or not launcher.winfo_exists():
+            return None
+        if trophy_key_state(launcher.settings.get('game')) != 'none':
+            return None
+        return cls(launcher)
+
+    def __init__(self, launcher, on_closed=None):
+        self.launcher, self.closing, self.on_closed = launcher, False, on_closed
+        card, self.field_y, self.buttons_y = self.draw()
+        scene = self.open_window(card)
+        self.key = tk.StringVar(value='')
+        self.entry = field(self.window, self.key, hidden=True)
+        self.entry.bind('<Return>', lambda _e: self.save())
+        scene.widget(self.entry, 30, self.field_y, self.FIELD_W, 30)
+        self.shown = False
+        self.show_link = scene.create_text(30 + self.FIELD_W + 14, self.field_y + 15, text=t('Show'),
+                                           font=('Segoe UI Semibold', 10), fill=theme.hex_colour((200, 225, 150)),
+                                           anchor='w')
+        scene.tag_bind(self.show_link, '<Button-1>', lambda _e: self.toggle_shown())
+        scene.tag_bind(self.show_link, '<Enter>', lambda _e: scene.configure(cursor='hand2'))
+        scene.tag_bind(self.show_link, '<Leave>', lambda _e: scene.configure(cursor=''))
+        self.status = scene.create_text(32, self.field_y + 40, text=t('No key: trophies still unlock, without names'),
+                                        font=HINT_FONT, fill=MUTED, anchor='nw', width=self.W - 60)
+        self.go = Tab(scene, t('Save'), self.save, self.W - 30, self.buttons_y, 'e', size=16)
+        self.skip = Tab(scene, t('Skip'), self.close, self.go.cx - self.go.width / 2 - 16, self.buttons_y, 'e',
+                        size=15, fill=theme.GREY)
+        self.tabs = [self.go, self.skip]
+        self.present()
+        self.window.after(450, self.entry.focus_set)
+
+    def draw(self):
+        w, pad = self.W, 30
+        title = theme.text_image(t('Trophies'), 26, theme.hex_colour(theme.ORANGE), 'Bold', outline=theme.CREAM)
+        title = theme.shadowed(title.rotate(1.5, resample=Image.BICUBIC, expand=True), 4, (0, 2))[0]
+        intro = theme.paragraph(t('Trophies unlock as you play, with or without a key. Your own PS4\'s trophy key (32 '
+                                  'hex digits, as shadPS4 uses) gives them their names. It is optional: add it now, '
+                                  'or later in Extras > Menus and trophies.'), 14, w - 2 * pad, TEXT, 'Regular')
+        heading = theme.text_image(t('Trophy key (optional)'), 15, theme.hex_colour(theme.LIME), 'SemiBold')
+        privacy = theme.paragraph(t('Kept only on this PC, in keys.json beside lbppc.ini. LBPPC never ships a key or '
+                                    'asks for it online, and leaves it out of logs and reports.'), 13, w - 2 * pad,
+                                  MUTED, 'Regular')
+        y = 44
+        parts = [(title, pad - 10, y - 14)]
+        y += title.height - 14
+        parts.append((intro, pad, y))
+        y += intro.height + 18
+        parts.append((heading, pad, y))
+        y += heading.height + 10
+        field_y = y
+        y += 30 + 44  # the field, then its status line
+        parts.append((privacy, pad, y))
+        y += privacy.height + 18
+        buttons_y = y + 18
+        card = theme.notice_card(w, buttons_y + 40, 'Setup')
+        for image, x, top in parts:
+            card.alpha_composite(image, (int(x), int(top)))
+        return card, field_y, buttons_y
+
+    def toggle_shown(self):
+        self.shown = not self.shown
+        self.entry.configure(show='' if self.shown else '*')
+        self.scene.itemconfigure(self.show_link, text=t('Hide') if self.shown else t('Show'))
+
+    def say(self, text, colour):
+        self.scene.itemconfigure(self.status, text=text, fill=colour)
+
+    def save(self):
+        """The key checked and saved as on the Extras page; a key that doesn't open this game's trophy file is saved
+        too (as there) but the card stays, saying so, until Skip."""
+        if self.closing:
+            return
+        if not self.key.get().strip():
+            self.close()
+            return
+        ok, result = store_trophy_key(self.key.get())
+        if not ok:
+            self.say(result, ERROR)
+            return
+        self.key.set(result)
+        launcher = self.launcher
+        extras = getattr(launcher, 'extras', None)
+        if extras is not None:  # the Extras page's field shows the saved key too
+            extras.trophy_key.set(result)
+            extras.show_trophy_key_state(saved=True)
+        state = trophy_key_state(launcher.settings.get('game'))
+        if state == 'wrong':
+            self.say(t("This key doesn't open your game's trophy file"), ERROR)
+            return
+        self.close()
+        launcher.set_state(t('Trophy names: on') if state == 'fits' else
+                           t('Key saved. It is checked once your game is set up.'), GOOD if state == 'fits' else MUTED)
+
+    def close(self):
+        """Save, Skip, Escape: the step is not offered again (Extras > Trophy key stays)."""
+        if self.closing:
+            return
+        self.closing = True
+        self.launcher.settings['trophy_step_seen'] = True
+        self.launcher.store()
+        for tab in self.tabs:
+            tab.forget()
+        self.window.grab_release()
+        self.animate(0, opening=False)
+
+
+class ExtrasPage:
+    """The Extras page (merge M-R11): the counter, recording and reports, and the game's extras (trophies, the save
+    list with pictures, the menu's look). Names as the in-game menu's (launcher_options.py)."""
+
+    ROW = 34
+    COLUMNS = 3  # the counter's items: three columns
+    KEY_H = 62   # the trophy key row and its hint, under the switches
+
+    def __init__(self, launcher, x, y, w, h):
+        self.launcher, self.scene = launcher, launcher.scene
+        scene = self.scene
+        before = set(scene.find_all())
+        self.x, self.y, self.w = x, y, w
+        half = (w - 40) // 2 - 10
+        right = x + 20 + half + 20
+        column_w = (w - 40) // self.COLUMNS
+        self.status = None  # made last, under the last panel (IniSwitches reads it when used)
+        self.ini = IniSwitches(launcher, None, changed=lambda _key: self.refresh())
+
+        # Performance counter: the six main items (3 x 2); "More items (8)" opens the other eight beneath and pushes
+        # the panels below down.
+        main_rows = -(-len(LO.COUNTER_MAIN) // self.COLUMNS)
+        self.more_rows = -(-len(LO.COUNTER_MORE) // self.COLUMNS)
+        self.counter_h = 44 + main_rows * self.ROW + 26
+        scene.image('panel:counter', theme.panel(w, self.counter_h, t('Stats')), x, y)  # M-R17: was Performance counter
+        for group, items, top in (('counter:main', LO.COUNTER_MAIN, y + 44),
+                                  ('counter:more', LO.COUNTER_MORE, y + 44 + main_rows * self.ROW)):
+            for index, (key, title, on) in enumerate(items):
+                cx = x + 20 + (index % self.COLUMNS) * column_w
+                cy = top + (index // self.COLUMNS) * self.ROW
+                self.ini.switch(key, cx, cy, t(title), on, tags=(group,))
+        self.more_shown = False
+        self.more_link = launcher.text(x + w - 22, y + 18, t('More items ({count})', count=len(LO.COUNTER_MORE)),
+                                       ('Segoe UI Semibold', 10), theme.hex_colour((200, 225, 150)), 'e')
+        scene.tag_bind(self.more_link, '<Button-1>', lambda _e: self.toggle_more())
+        scene.tag_bind(self.more_link, '<Enter>', lambda _e: scene.configure(cursor='hand2'))
+        scene.tag_bind(self.more_link, '<Leave>', lambda _e: scene.configure(cursor=''))
+        self.counter_hint = launcher.text(x + 22, y + self.counter_h - 22, launcher.fit(
+            t('Their corner, size and layout: in the game, Insert > Stats.'), w - 44), HINT_FONT, MUTED, 'w')
+        below_from = set(scene.find_all())
+
+        # Recording and reports: two columns, a hint each
+        ry = y + self.counter_h + 12
+        record_h = 44 + 2 * self.ROW + 46  # each column's hint may take two lines
+        scene.image('panel:recording', theme.panel(w, record_h, t('Recording and reports')), x, ry)
+        recording, generated = LO.RECORDING
+        self.ini.switch(recording[0], x + 20, ry + 44, t(recording[1]), recording[2])
+        self.ini.switch(generated[0], x + 50, ry + 44 + self.ROW, t(generated[1]), generated[2])  # indented under it
+        for index, (key, title, on) in enumerate(LO.REPORTS):
+            self.ini.switch(key, right, ry + 44 + index * self.ROW, t(title), on)
+        for cx, hint in ((x + 22, LO.RECORDING_HINT), (right + 2, LO.REPORTS_HINT)):
+            launcher.text(cx, ry + 44 + 2 * self.ROW + 4, t(hint), HINT_FONT, MUTED, 'nw', width=half - 8)
+
+        # Menus and trophies: switches on the left (the save list with its hint), the menu look on the right
+        gy = ry + record_h + 12
+        game_h = 44 + len(LO.GAME_EXTRAS) * self.ROW + 18 * len(LO.GAME_EXTRAS_HINTS) + 10 + self.KEY_H
+        scene.image('panel:extras', theme.panel(w, game_h, t('Menus and trophies')), x, gy)
+        cy = gy + 44
+        for key, title, on in LO.GAME_EXTRAS:
+            self.ini.switch(key, x + 20, cy, t(title), on)
+            cy += self.ROW
+            if key in LO.GAME_EXTRAS_HINTS:
+                launcher.text(x + 52, cy - 12, launcher.fit(t(LO.GAME_EXTRAS_HINTS[key]), half - 32), HINT_FONT,
+                              MUTED, 'nw')
+                cy += 18
+        self.trophy_key_row(x, cy + 4, w)
+        launcher.label('label:menu_style', right, gy + 42, t('In-game menu look'))
+        names, styles, look = LO.menu_looks(self.ini.values)  # M-R13: the menu's three looks, by menu_style value
+        looks = [t(name) for name in names]
+        self.look = tk.StringVar(value=looks[look])
+        box = ttk.Combobox(launcher, textvariable=self.look, values=looks, state='readonly', font=UI_FONT,
+                           style='Night.TCombobox')
+        box.bind('<<ComboboxSelected>>', lambda _e: (self.ini.save('menu_style_seen', str(LO.MENU_LOOK_DEFAULT)),
+                                                    self.ini.save('menu_style',
+                                                                  str(styles[looks.index(self.look.get())])),
+                                                    launcher.selection_clear()))
+        scene.widget(box, right, gy + 64, half, 28)
+        launcher.text(right + 2, gy + 98, launcher.fit(t('The look of the Insert menu and the stats.'), half),
+                      HINT_FONT, MUTED, 'nw')
+        # The status line just under the last panel
+        self.status = launcher.text(x + 22, gy + game_h + 10, t('Insert in the game changes these while you play.'),
+                                    HINT_FONT, MUTED, 'nw', width=w - 44)
+        self.ini.status = self.status
+        self.items = [item for item in scene.find_all() if item not in before]
+        for item in scene.find_all():
+            if item in below_from or item in before:
+                continue
+            scene.addtag_withtag('extras:below', item)
+        self.show_more(False)
+        self.refresh()
+
+    def trophy_key_row(self, x, y, w):
+        """The player's own PS4 trophy key (shadPS4's keys.json beside lbppc.ini, which run.py reads): one masked field
+        with Show, Save and what the key does for this game (names on, none, or not this game's key)."""
+        launcher, scene = self.launcher, self.scene
+        title = theme.text_image(t('Trophy key'), 13, TEXT, 'Medium')
+        scene.image('label:trophy_key', title, x + 20, y + 5)
+        field_x, field_w = x + 20 + title.width + 14, 270
+        self.trophy_key = tk.StringVar(value=trophies.read_keys_file(KEYS_FILE))
+        self.trophy_key_entry = field(launcher, self.trophy_key, hidden=True)
+        self.trophy_key_entry.bind('<Return>', lambda _e: self.save_trophy_key())
+        scene.widget(self.trophy_key_entry, field_x, y, field_w, 28)
+        self.trophy_key_shown = False
+        self.trophy_key_link = launcher.text(field_x + field_w + 12, y + 14, t('Show'), ('Segoe UI Semibold', 10),
+                                             theme.hex_colour((200, 225, 150)), 'w')
+        scene.tag_bind(self.trophy_key_link, '<Button-1>', lambda _e: self.toggle_trophy_key_shown())
+        scene.tag_bind(self.trophy_key_link, '<Enter>', lambda _e: scene.configure(cursor='hand2'))
+        scene.tag_bind(self.trophy_key_link, '<Leave>', lambda _e: scene.configure(cursor=''))
+        self.trophy_key_save = Tab(scene, t('Save'), self.save_trophy_key, field_x + field_w + 62, y + 14, size=12,
+                                   pad=(10, 6), tilt=-2)
+        status_x = self.trophy_key_save.right + 16
+        self.trophy_key_status = launcher.text(status_x, y + 14, '', HINT_FONT, MUTED, 'w',
+                                               width=x + w - 22 - status_x)
+        launcher.text(x + 22, y + 38, launcher.fit(t("Your own PS4's trophy key, as shadPS4 uses (32 hex digits): it "
+                                                     "gives trophies their names. LBPPC never ships it or asks for it "
+                                                     "online."), w - 44), HINT_FONT, MUTED, 'nw')
+        self.show_trophy_key_state()
+
+    def toggle_trophy_key_shown(self):
+        self.trophy_key_shown = not self.trophy_key_shown
+        self.trophy_key_entry.configure(show='' if self.trophy_key_shown else '*')
+        self.scene.itemconfigure(self.trophy_key_link, text=t('Hide') if self.trophy_key_shown else t('Show'))
+
+    def show_trophy_key_state(self, saved=False):
+        """The status for the key in keys.json, checked against the game's trophy file (trophies.check_key)."""
+        state = trophy_key_state(self.launcher.settings.get('game'))
+        text, colour = {
+            'fits': (t('Trophy names: on'), GOOD),
+            'none': (t('No key: trophies still unlock, without names'), MUTED),
+            'wrong': (t("This key doesn't open your game's trophy file"), ERROR),
+            'unknown': (t('Key saved. It is checked once your game is set up.'), MUTED),
+        }[state]
+        if saved and state == 'fits' and self.launcher.process:
+            text = t('Trophy names: on from the next time you press Play.')
+        self.scene.itemconfigure(self.trophy_key_status, text=text, fill=colour)
+
+    def save_trophy_key(self):
+        ok, result = store_trophy_key(self.trophy_key.get())  # the setup's Trophies step saves the same way
+        if not ok:
+            self.scene.itemconfigure(self.trophy_key_status, fill=ERROR, text=result)
+            return
+        self.trophy_key.set(result)
+        self.launcher.focus_set()
+        self.show_trophy_key_state(saved=True)
+
+    def refresh(self):
+        """'Frame generation's frames too' only does something with recording on and frame generation on."""
+        reason = None
+        if not self.ini.on.get('recording'):
+            reason = t('Needs video recording')
+        elif self.launcher.settings.get('frame_gen', 'off') == 'off':
+            reason = t('Frame generation is off')
+        self.ini.set_enabled('record_generated', reason)
+
+    def show_more(self, more):
+        moved = more != self.more_shown
+        self.more_shown = more
+        for item in self.scene.find_withtag('counter:more'):
+            self.scene.itemconfigure(item, state='normal' if more and self.page_shown() else 'hidden')
+        extra = self.more_rows * self.ROW
+        if moved:
+            delta = extra if more else -extra
+            self.scene.move('extras:below', 0, delta)
+            self.scene.move(self.counter_hint, 0, delta)
+            self.trophy_key_save.cy += delta  # a Tab redraws itself at its own centre
+        height = self.counter_h + (extra if more else 0)
+        self.scene.image('panel:counter', theme.panel(self.w, height, t('Stats')), self.x, self.y)
+        self.scene.itemconfigure(self.more_link, text=t('Fewer items') if more else
+                                 t('More items ({count})', count=len(LO.COUNTER_MORE)))
+
+    def page_shown(self):
+        return getattr(self.launcher, 'page', None) == 'extras'
+
+    def toggle_more(self):
+        self.show_more(not self.more_shown)
+
+    def show(self, shown):
+        for item in self.items:
+            self.scene.itemconfigure(item, state='normal' if shown else 'hidden')
+        if shown:
+            self.show_more(self.more_shown)
+            self.refresh()
+            self.show_trophy_key_state()  # the game folder may have changed since
 
 
 def tk_key_name(event):
@@ -2212,9 +3923,37 @@ class ControlsPage:
         if input_settings.MOUSE_SUPPORTED:
             self.mouse_panel(x, y, w, mouse_h, half, right)
 
+        # merge M-R11: Controllers (lbppc.ini, the in-game menu's Controls and Players pages' names): background input,
+        # the Create mouse, motion sensitivity. Each player's controller needs the connected ones: in the game.
+        cy0 = y + mouse_h + 12
+        pads_h = 44 + 3 * 38 + 40  # three switches, a two-line hint
+        scene.image('panel:pads', theme.panel(w, pads_h, t('Controllers')), x, cy0)
+        self.pads_status = launcher.text(x + 22, cy0 + pads_h - 42, t(LO.CONTROLLERS_HINT), HINT_FONT, MUTED, 'nw',
+                                         width=w - 44)
+        self.ini = IniSwitches(launcher, self.pads_status, changed=lambda _key: self.coop_hint())
+        for index, (key, title, on) in enumerate(LO.CONTROLS):
+            self.ini.switch(key, x + 20, cy0 + 44 + index * 38, t(title), on)
+        # The Create mouse online (0.2.0-beta1, Ethan): a short note beside it while Online is ticked (refresh).
+        mouse_row = cy0 + 44 + [key for key, _title, _on in LO.CONTROLS].index('mouse_create') * 38
+        self.mouse_online_hint = launcher.text(x + 215, mouse_row - 5, '', HINT_FONT, WARN, 'nw',
+                                               width=right - x - 230)
+        # Local co-op: on / off (lbppc.ini local_coop), no count to choose; a further controller joins in the game with
+        # Options / Start (src/runtime_pad.c). What the switch does now is beside it (coop_hint).
+        coop_row = cy0 + 44 + [key for key, _title, _on in LO.CONTROLS].index('local_coop') * 38
+        self.coop_text = launcher.text(x + 215, coop_row - 5, '', HINT_FONT, MUTED, 'nw', width=w - 235)
+        launcher.label('label:gyro', right, cy0 + 83, t('Motion sensitivity'))
+        try:
+            gyro = float(self.ini.values.get('gyro_sensitivity', '1'))
+        except ValueError:
+            gyro = 1.0
+        lo, hi = LO.GYRO_RANGE
+        self.gyro = Slider(scene, right + 160, cy0 + 93, half - 160, lo, hi, 0.0 if gyro <= 0 else min(max(gyro, lo), hi),
+                           lambda value: self.ini.save('gyro_sensitivity', f'{value:.2f}'), off=True)
+        self.refresh()
+
         # Buttons
-        by = y + mouse_h + 12
-        bh = h - mouse_h - 12
+        by = cy0 + pads_h + 12
+        bh = h - (by - y)
         scene.image('panel:buttons', theme.panel(w, bh, t('Buttons')), x, by)
         self.reset_link = launcher.text(x + w - 20, by + 21, t('Reset to defaults'), ('Segoe UI Semibold', 10),
                                         theme.hex_colour((200, 225, 150)), 'e')
@@ -2241,7 +3980,30 @@ class ControlsPage:
         self.update_mouse_hint()
         self.items = [item for item in scene.find_all() if item not in before]
 
+    # Local co-op
+
+    def coop_hint(self):
+        """What Local co-op does now, beside its switch; greyed while a tester's LBPPC_LOCAL_PLAYERS (beta.env) decides."""
+        fixed = os.environ.get('LBPPC_LOCAL_PLAYERS') or beta_env().get('LBPPC_LOCAL_PLAYERS')
+        reason = t('Set by LBPPC_LOCAL_PLAYERS={value} (beta.env)', value=fixed) if fixed else None
+        self.ini.set_enabled('local_coop', reason)
+        self.scene.itemconfigure(self.coop_text, text=reason or t(LO.LOCAL_COOP_HINT[self.ini.on['local_coop']]),
+                                 fill=WARN if reason else MUTED)
+
     # Mouse
+
+    def refresh(self):
+        """The Create mode mouse works online too (0.2.0-beta1, Ethan; it writes the cursor into this PC's game, so
+        co-op could go out of step: a note says so while Online is ticked). LBPPC_MOUSE_FREECAM_OFFLINE_ONLY=1 or
+        LBPPC_MOUSE_ONLINE=0 (beta.env) keep it offline only."""
+        def switch(name):
+            return os.environ.get(name) or beta_env().get(name)
+        allowed = switch('LBPPC_MOUSE_ONLINE') != '0' and switch('LBPPC_MOUSE_FREECAM_OFFLINE_ONLY') != '1'
+        online = hasattr(self.launcher, 'online') and self.launcher.online.get()
+        self.ini.set_enabled('mouse_create', t('Offline only (beta.env)') if online and not allowed else None)
+        self.scene.itemconfigure(self.mouse_online_hint,
+                                 text=t('Online: new, tell us if co-op goes out of step') if online and allowed else '')
+        self.coop_hint()
 
     def mouse_panel(self, x, y, w, mouse_h, half, right):
         launcher, scene = self.launcher, self.scene
@@ -2480,6 +4242,16 @@ class FriendsPanel:
 
     REFRESH_MS = 60000
     RETRY_MS = 20000  # after a failed sign-in, before any succeeded
+    # shadNet's "signed in already" (error 6): the server still holds the game's session that just closed (it drops a
+    # stale one after about 75 s). Tried again quietly every ALREADY_IN_RETRY_MS for ALREADY_IN_QUIET_S first.
+    ALREADY_IN_RETRY_MS = 5000
+    ALREADY_IN_QUIET_S = 90
+    # shadNet's answers that trying again cannot change: too many wrong passwords (4), no such account (7), wrong
+    # password (8). The list does not sign in again by itself after one (#80: every quiet retry with the saved wrong
+    # password counted as another wrong one, so the 15-minute lock never ended), only when the account changes, the
+    # game closes or the player adds or removes a friend. Not even after the lock: a saved wrong password would lock
+    # it again.
+    REFUSED_CODES = (4, 7, 8)
     LIST_BG = '#0f1320'  # the panel's colour over the felt
     SECTIONS = (('received', N_('Friend requests'), theme.ORANGE), ('friends', N_('Friends'), theme.GREEN),
                 ('sent', N_('Sent requests'), theme.GREY))
@@ -2489,6 +4261,8 @@ class FriendsPanel:
         self.busy = self.paused = False
         self.friends = None
         self.signed_in_as = None
+        self.already_in_since = None  # time.monotonic() of the first "signed in already" in a row
+        self.refused = None  # the account shadNet refused (REFUSED_CODES): no quiet sign-ins for it
         self.tabs, self.confirm = [], None
         self.scene.image('panel:friends', theme.panel(w, h, t('Friends')), x, y)
         self.add_name = tk.StringVar()
@@ -2516,12 +4290,18 @@ class FriendsPanel:
 
     # The account and when to sign in
 
+    TOKEN_MARKER = object()  # in account() when signed in through lbppc.com: run() swaps in a fresh token
+
     def account(self):
         """(shadNet server, name, password), or None with the reason shown."""
         settings = self.launcher.settings
+        auth = self.launcher.auth
         try:
-            online_accounts.check_name_and_password(settings['online_name'], settings['password'])
             server = online_accounts.server_endpoints(settings['server'])['shadnet']
+            if auth.signed_in:
+                # A marker, not the token: tokens change, the account doesn't (run() fetches the token).
+                return server, auth.username or '', self.TOKEN_MARKER
+            online_accounts.check_name_and_password(settings['online_name'], settings['password'])
         except online_accounts.AccountError:
             return None
         return server, settings['online_name'], settings['password']
@@ -2555,7 +4335,7 @@ class FriendsPanel:
     def run(self, action, done_text=None, quiet=False):
         """`action(session)` on a fresh signed-in session, off the window's thread; the list is redrawn after."""
         account = self.account()
-        if self.busy or self.paused or not account:
+        if self.busy or self.paused or not account or (quiet and account == self.refused):
             if not account and action:
                 self.set_status(t('Create an account (Online, on the left) to add friends.'), ERROR)
             return
@@ -2567,13 +4347,17 @@ class FriendsPanel:
         def work():
             client = f'LBPPC {VERSION} launcher'
             try:
+                login = account
+                if login[2] is self.TOKEN_MARKER:
+                    login = (login[0], login[1], self.launcher.auth.game_password())
                 if action:
-                    with online_accounts.ShadnetSession(*account, client) as session:
+                    with online_accounts.ShadnetSession(*login, client) as session:
                         action(session)
-                with online_accounts.ShadnetSession(*account, client) as session:
+                with online_accounts.ShadnetSession(*login, client) as session:
                     result['friends'] = session.friends
-            except online_accounts.AccountError as error:
+            except (online_accounts.AccountError, lbppc_signin.SignInError) as error:
                 result['error'] = str(error)
+                result['code'] = getattr(error, 'code', None)
             except Exception as error:  # noqa: BLE001 - anything else must not leave the list stuck "Signing in..."
                 result['error'] = t('Signing in failed: {error}', error=error or type(error).__name__)
 
@@ -2582,12 +4366,26 @@ class FriendsPanel:
                 self.launcher.after(150, finished)
                 return
             self.busy = False
+            if result.get('code') == online_accounts.ALREADY_SIGNED_IN and not action:
+                now = time.monotonic()
+                if self.already_in_since is None:
+                    self.already_in_since = now
+                if now - self.already_in_since < self.ALREADY_IN_QUIET_S:
+                    # The game's session is still on the server for a minute after it closes: no error yet.
+                    self.launcher.after(self.ALREADY_IN_RETRY_MS, lambda: self.paused or self.run(None, quiet=True))
+                    return
+            else:
+                self.already_in_since = None
+            if result.get('code') in self.REFUSED_CODES:
+                self.refused = account
+                self.set_status(result.get('error', t('Signing in failed.')), ERROR)
+                return
             if 'error' in result or 'friends' not in result:
                 self.set_status(result.get('error', t('Signing in failed.')), ERROR)
                 if not self.signed_in_as:  # never signed in yet: tried again shortly, not only at the next refresh
                     self.launcher.after(self.RETRY_MS, lambda: self.signed_in_as or self.run(None, quiet=True))
                 return
-            self.friends, self.signed_in_as = result['friends'], account
+            self.friends, self.signed_in_as, self.refused = result['friends'], account, None
             self.draw()
             if done_text:
                 self.set_status(done_text, GOOD)
@@ -2724,4 +4522,4 @@ if __name__ == '__main__':
     else:
         # The launcher at the screen's size (ui_scale.py).
         ui_scale.install(ui_scale.choose(WIDTH, Launcher.HEIGHT))
-        Launcher().mainloop()
+        Launcher(direct='--play' in sys.argv[1:]).mainloop()

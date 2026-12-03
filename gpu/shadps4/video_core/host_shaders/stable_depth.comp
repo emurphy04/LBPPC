@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// lbp3 lbp3 F51: a scene depth without the AA camera jitter, for the game's draws after the
+// upscaler (UI gooey, highlights, dimming overlays: vs 828ca39e, depth-tested LEQUAL against the
+// scene depth). Tested against the jittered depth, their occlusion edges moved with the jitter
+// every frame (level badges, the Home hexagon outline, menu backgrounds shook).
+// The jitter sequence has one unjittered phase (refresh = 1): its depth is the original game's
+// depth exactly and is kept in `history`. Other phases keep that depth where it lies within the
+// current depth's 3x3 range (what a jitter of under a pixel can change); elsewhere the scene
+// moved and the current depth is taken.
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform texture2D depth_tex;           // scene depth (depth aspect)
+layout(binding = 1, r32f) uniform image2D history;         // stable depth, in/out
+
+layout(push_constant) uniform Constants {
+    uvec2 size;
+    uint refresh; // 1: unjittered phase (or no history): take the current depth
+};
+
+void main() {
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(size.x) || p.y >= int(size.y)) {
+        return;
+    }
+    float d = texelFetch(depth_tex, p, 0).r;
+    if (refresh == 0u) {
+        const float h = imageLoad(history, p).r;
+        float lo = d, hi = d;
+        const ivec2 last = ivec2(size) - 1;
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                const float v = texelFetch(depth_tex, clamp(p + ivec2(x, y), ivec2(0), last), 0).r;
+                lo = min(lo, v);
+                hi = max(hi, v);
+            }
+        }
+        if (h >= lo && h <= hi) {
+            d = h;
+        }
+    }
+    imageStore(history, p, vec4(d));
+}

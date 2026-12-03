@@ -32,7 +32,7 @@ target_link_libraries(bb-fg401-capabilities PRIVATE Vulkan::Vulkan d3d12 dxgi)
 foreach(test IN ITEMS bridge stress ui)
     add_executable(fg401-${test}-test EXCLUDE_FROM_ALL
         "../tests/test_fg401_${test}.cpp" "${FG401_DIR}/agility.cpp"
-        ${BB_RUNTIME} ../src/compat_win.c)
+        ${BB_RUNTIME} ../src/compat_win.c ../tests/test_probe_stubs.c)
     target_compile_definitions(fg401-${test}-test PRIVATE _WINDOWS)
     target_include_directories(fg401-${test}-test PRIVATE .. ../src shim shadps4
         third_party/gcn/include "${FG401_DIR}" "${FG401_API}" "${FG401_HEADERS}" "${SHADER_INCLUDE}")

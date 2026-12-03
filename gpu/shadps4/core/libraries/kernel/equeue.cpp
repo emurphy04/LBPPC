@@ -1,7 +1,12 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <memory>
+#include <mutex>
 #include <thread>
 #include <magic_enum/magic_enum.hpp>
 
@@ -18,31 +23,97 @@
 
 namespace Libraries::Kernel {
 
+// lbp3 LBP3_FRAME_STATS: recent VideoOut event triggers and waits on queues holding one,
+// printed with a late flip (DumpVideoOutEventTrace).
+namespace {
+struct VoTrace { u64 ns; const void* queue; u32 kind; s32 value; }; // kind 0 trigger, 1 wait, 2 woke
+constexpr u32 VoTraceSize = 256;
+VoTrace vo_trace[VoTraceSize];
+std::atomic<u32> vo_trace_head{0};
+void VoNote(const void* queue, u32 kind, s32 value) {
+    const u32 at = vo_trace_head.fetch_add(1) % VoTraceSize;
+    vo_trace[at] = {static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch()).count()),
+                    queue, kind, value};
+}
+} // namespace
+void NoteVideoOutFlip(s32 flip_arg) { VoNote(nullptr, 3, flip_arg); }
+void DumpVideoOutEventTrace(double window_ms) {
+    const u64 now = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+    const u32 head = vo_trace_head.load();
+    std::printf("  VideoOut events (ms ago):");
+    for (u32 i = head > VoTraceSize ? head - VoTraceSize : 0; i < head; ++i) {
+        const VoTrace& t = vo_trace[i % VoTraceSize];
+        if (now - t.ns > u64(window_ms * 1e6)) continue;
+        static const char* names[] = {"trigger", "wait", "woke", "FLIP"};
+        std::printf(" %s%s@%03x %.1f%s", names[t.kind], t.kind == 3 ? "" : "",
+                    unsigned(reinterpret_cast<uintptr_t>(t.queue) >> 4 & 0xfff), (now - t.ns) / 1e6,
+                    t.kind == 2 ? (t.value ? "(event)" : "(timeout)") : "");
+    }
+    std::printf("\n");
+}
+
+// Steady-clock time of the most recent shader or pipeline compile.
+static std::atomic<u64> last_shader_compile_ns{0};
+
+static u64 SteadyNowNs() {
+    // duration_cast, not raw ticks: steady_clock::period is not required to be nanoseconds.
+    return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::steady_clock::now().time_since_epoch())
+                                .count());
+}
+
+static bool ShaderCompileRecent(std::chrono::nanoseconds within) {
+    const u64 last = last_shader_compile_ns.load(std::memory_order_relaxed);
+    if (last == 0) {
+        return false;
+    }
+    const u64 now = SteadyNowNs();
+    return now >= last && (now - last) < static_cast<u64>(within.count());
+}
+
+void SignalShaderCompile() {
+    last_shader_compile_ns.store(SteadyNowNs(), std::memory_order_relaxed);
+}
+
 extern boost::asio::io_context io_context;
 extern void KernelSignalRequest();
 
-static std::unordered_map<s32, EqueueInternal*> kqueues;
+// lbp3 (sgdc3 403d8d4): the map is used from guest threads, the timer thread and the GPU paths
+// at once. Guard it with its own mutex and hold queues through shared_ptr, so a queue deleted
+// during an unlocked wait outlives the waiter. Never hold this lock across a blocking wait.
+static std::mutex kqueues_mutex;
+static std::unordered_map<s32, std::shared_ptr<EqueueInternal>> kqueues;
 static constexpr auto HrTimerSpinlockThresholdNs = 1200000u;
 
-EqueueInternal* GetEqueue(OrbisKernelEqueue eq) {
-    if (!kqueues.contains(eq)) {
+static std::shared_ptr<EqueueInternal> FindEqueue(OrbisKernelEqueue eq) {
+    std::scoped_lock lock{kqueues_mutex};
+    const auto it = kqueues.find(eq);
+    if (it == kqueues.cend()) {
         return nullptr;
     }
-    return kqueues[eq];
+    return it->second;
+}
+
+std::shared_ptr<EqueueInternal> GetEqueue(OrbisKernelEqueue eq) {
+    // Shared ownership, not a raw pointer: callers use the queue after this returns.
+    return FindEqueue(eq);
 }
 
 static void HrTimerCallback(OrbisKernelEqueue eq, const OrbisKernelEvent& kevent) {
-    if (kqueues.contains(eq)) {
-        kqueues[eq]->TriggerEvent(kevent.ident, OrbisKernelEvent::Filter::HrTimer, kevent.udata);
+    if (const auto equeue = FindEqueue(eq)) {
+        equeue->TriggerEvent(kevent.ident, OrbisKernelEvent::Filter::HrTimer, kevent.udata);
     }
 }
 
 static void TimerCallback(OrbisKernelEqueue eq, const OrbisKernelEvent& kevent) {
-    if (kqueues.contains(eq) && kqueues[eq]->EventExists(kevent.ident, kevent.filter)) {
-        kqueues[eq]->TriggerEvent(kevent.ident, OrbisKernelEvent::Filter::Timer, kevent.udata);
+    const auto equeue = FindEqueue(eq);
+    if (equeue && equeue->EventExists(kevent.ident, kevent.filter)) {
+        equeue->TriggerEvent(kevent.ident, OrbisKernelEvent::Filter::Timer, kevent.udata);
         if (!(kevent.flags & OrbisKernelEvent::Flags::OneShot)) {
             // Reschedule the event for its next period.
-            kqueues[eq]->ScheduleEvent(kevent.ident, kevent.filter, TimerCallback);
+            equeue->ScheduleEvent(kevent.ident, kevent.filter, TimerCallback);
         }
     }
 }
@@ -140,8 +211,11 @@ bool EqueueInternal::ScheduleEvent(u64 id, s16 filter,
         it->timer->expires_at(it->timer->expiry() + event.timer_interval);
     }
 
+    // lbppc (P3.1f): the handler takes the handle, not `this`: a handler already queued when the
+    // queue is deleted must not read the freed queue; the callback looks it up by handle.
     it->timer->async_wait(
-        [this, event_data = event.event, callback](const boost::system::error_code& ec) {
+        [handle = m_handle, event_data = event.event,
+         callback](const boost::system::error_code& ec) {
             if (ec) {
                 if (ec != boost::system::errc::operation_canceled) {
                     LOG_ERROR(Kernel_Event, "Timer callback error: {}", ec.message());
@@ -151,7 +225,7 @@ bool EqueueInternal::ScheduleEvent(u64 id, s16 filter,
                 }
                 return;
             }
-            callback(this->m_handle, event_data);
+            callback(handle, event_data);
         });
     KernelSignalRequest();
 
@@ -188,10 +262,18 @@ int EqueueInternal::WaitForEvents(OrbisKernelEvent* ev, int num, const OrbisKern
     int count = 0;
 
     const auto predicate = [&] {
-        count = GetTriggeredEvents(ev, num);
-        return count > 0;
+        // Already under the wait's lock (sgdc3 4b1f2a6).
+        count = GetTriggeredEventsLocked(ev, num);
+        return count > 0 || m_deleted;
     };
 
+    bool video_out = false;
+    {
+        std::scoped_lock lock{m_mutex};
+        for (const auto& e : m_events) video_out |= e.event.filter == OrbisKernelEvent::Filter::VideoOut;
+    }
+    if (video_out) VoNote(this, 1, 0);
+    struct Woke { bool on; const void* q; int* count; ~Woke() { if (on) VoNote(q, 2, *count); } } woke{video_out, this, &count};
     if (micros == 0) {
         // Wait indefinitely for events
         std::unique_lock lock{m_mutex};
@@ -213,6 +295,7 @@ bool EqueueInternal::TriggerEvent(u64 ident, s16 filter, void* trigger_data) {
             if (event.event.ident == ident && event.event.filter == filter) {
                 if (filter == OrbisKernelEvent::Filter::VideoOut) {
                     event.TriggerDisplay(trigger_data);
+                    VoNote(this, 0, 0);
                 } else if (filter == OrbisKernelEvent::Filter::User) {
                     event.TriggerUser(trigger_data);
                 } else if (filter == OrbisKernelEvent::Filter::Timer ||
@@ -230,6 +313,14 @@ bool EqueueInternal::TriggerEvent(u64 ident, s16 filter, void* trigger_data) {
 }
 
 int EqueueInternal::GetTriggeredEvents(OrbisKernelEvent* ev, int num) {
+    // lbp3: the zero-timeout poll path used to call this unlocked while other threads changed
+    // m_events under the lock (sgdc3 4b1f2a6).
+    std::scoped_lock lock{m_mutex};
+    return GetTriggeredEventsLocked(ev, num);
+}
+
+// Consumes triggered events, erasing one-shot entries, so the caller must hold m_mutex.
+int EqueueInternal::GetTriggeredEventsLocked(OrbisKernelEvent* ev, int num) {
     int count = 0;
     for (auto it = m_events.begin(); it != m_events.end();) {
         if (it->IsTriggered()) {
@@ -297,6 +388,8 @@ int EqueueInternal::WaitForSmallTimer(OrbisKernelEvent* ev, int num, u32 micros)
 
             if (count > 0)
                 return count;
+            if (m_deleted) // lbp3: a deleted queue ends an indefinite small-timer wait too
+                return 0;
         }
         std::this_thread::yield();
     } while (curr_clock < wait_end_us);
@@ -314,14 +407,14 @@ bool EqueueInternal::EventExists(u64 id, s16 filter) {
     return it != m_events.cend();
 }
 
-static s32 NextEqueueHandle() { // bbport
+static s32 NextEqueueHandle() { // lbp3
     static std::atomic<s32> next{0x40000};
     return next++;
 }
 
 s32 PS4_SYSV_ABI posix_kqueue() {
     // Reserve a file handle for the kqueue
-    // bbport: equeue handles come from their own range, not the file table.
+    // lbp3: equeue handles come from their own range, not the file table.
     s32 kqueue_handle = NextEqueueHandle();
 
     // Plenty of equeue logic uses names to identify queues.
@@ -331,7 +424,11 @@ s32 PS4_SYSV_ABI posix_kqueue() {
     snprintf(name, sizeof(name), "kqueue%i", kqueue_handle);
 
     // Create the queue
-    kqueues[kqueue_handle] = new EqueueInternal(kqueue_handle, name);
+    auto equeue = std::make_shared<EqueueInternal>(kqueue_handle, name);
+    {
+        std::scoped_lock lock{kqueues_mutex};
+        kqueues[kqueue_handle] = std::move(equeue);
+    }
     LOG_INFO(Kernel_Event, "kqueue created with name {}", name);
 
     // Return handle.
@@ -354,11 +451,11 @@ s32 PS4_SYSV_ABI posix_kevent(s32 handle, OrbisKernelEvent* changelist, u64 ncha
              nevents);
 
     // Get the equeue
-    if (!kqueues.contains(handle)) {
+    const auto equeue = FindEqueue(handle);
+    if (!equeue) {
         *__Error() = POSIX_EBADF;
         return ORBIS_FAIL;
     }
-    auto equeue = kqueues[handle];
 
     // First step is to apply all changes in changelist.
     for (u64 i = 0; i < nchanges; i++) {
@@ -438,34 +535,48 @@ int PS4_SYSV_ABI sceKernelCreateEqueue(OrbisKernelEqueue* eq, const char* name) 
     LOG_INFO(Kernel_Event, "name = {}", name);
 
     // Reserve a file handle for the kqueue
-    // bbport: equeue handles come from their own range, not the file table.
+    // lbp3: equeue handles come from their own range, not the file table.
     OrbisKernelEqueue kqueue_handle = NextEqueueHandle();
 
     // Create the equeue
-    kqueues[kqueue_handle] = new EqueueInternal(kqueue_handle, name);
+    auto equeue = std::make_shared<EqueueInternal>(kqueue_handle, name);
+    {
+        std::scoped_lock lock{kqueues_mutex};
+        kqueues[kqueue_handle] = std::move(equeue);
+    }
     *eq = kqueue_handle;
 
     return ORBIS_OK;
 }
 
 int PS4_SYSV_ABI sceKernelDeleteEqueue(OrbisKernelEqueue eq) {
-    if (!kqueues.contains(eq)) {
-        return ORBIS_KERNEL_ERROR_EBADF;
+    std::shared_ptr<EqueueInternal> equeue;
+    {
+        std::scoped_lock lock{kqueues_mutex};
+        const auto it = kqueues.find(eq);
+        if (it == kqueues.cend()) {
+            return ORBIS_KERNEL_ERROR_EBADF;
+        }
+        // Erase together with the lookup so two concurrent deletes cannot both succeed.
+        equeue = std::move(it->second);
+        kqueues.erase(it);
     }
 
-    delete kqueues[eq];
-    kqueues.erase(eq);
+    // Wake blocked waiters: one with an infinite timeout would otherwise never return.
+    equeue->MarkDeleted();
+    // Released after the container lock is dropped; concurrent waiters keep their reference.
     return ORBIS_OK;
 }
 
 int PS4_SYSV_ABI sceKernelWaitEqueue(OrbisKernelEqueue eq, OrbisKernelEvent* ev, int num, int* out,
                                      OrbisKernelUseconds* timo) {
     HLE_TRACE;
-    if (!kqueues.contains(eq)) {
+    // Keep the queue alive for the call: the wait below runs unlocked and the handle may be
+    // deleted meanwhile.
+    const auto equeue = FindEqueue(eq);
+    if (!equeue) {
         return ORBIS_KERNEL_ERROR_EBADF;
     }
-
-    auto& equeue = kqueues[eq];
 
     TRACE_HINT(equeue->GetName());
     LOG_TRACE(Kernel_Event, "equeue = {} num = {}", equeue->GetName(), num);
@@ -479,7 +590,21 @@ int PS4_SYSV_ABI sceKernelWaitEqueue(OrbisKernelEqueue eq, OrbisKernelEvent* ev,
         return ORBIS_KERNEL_ERROR_EINVAL;
     }
 
-    *out = equeue->WaitForEvents(ev, num, timo);
+    // A compile burst stalls the GPU command processor for longer than titles wait, so extend
+    // waits on queues a compile stall defers, and only right after a compile.
+    static constexpr OrbisKernelUseconds MinExtendableTimeout = 100'000; // 100 ms
+    static constexpr OrbisKernelUseconds ExtendedTimeout = 10'000'000;   // 10 s
+    static constexpr auto CompileWindow = std::chrono::seconds(2);
+    OrbisKernelUseconds extended_timo{};
+    const OrbisKernelUseconds* eff_timo = timo;
+    // Below the floor the guest meant a poll, not a wait.
+    if (timo != nullptr && *timo >= MinExtendableTimeout && ShaderCompileRecent(CompileWindow) &&
+        equeue->HasGpuEvent()) {
+        extended_timo = std::max(*timo, ExtendedTimeout);
+        eff_timo = &extended_timo;
+    }
+
+    *out = equeue->WaitForEvents(ev, num, eff_timo);
 
     if (*out == 0) {
         return ORBIS_KERNEL_ERROR_ETIMEDOUT;
@@ -490,7 +615,8 @@ int PS4_SYSV_ABI sceKernelWaitEqueue(OrbisKernelEqueue eq, OrbisKernelEvent* ev,
 
 s32 PS4_SYSV_ABI sceKernelAddHRTimerEvent(OrbisKernelEqueue eq, int id, OrbisKernelTimespec* ts,
                                           void* udata) {
-    if (!kqueues.contains(eq)) {
+    const auto equeue = FindEqueue(eq);
+    if (!equeue) {
         return ORBIS_KERNEL_ERROR_EBADF;
     }
 
@@ -513,7 +639,6 @@ s32 PS4_SYSV_ABI sceKernelAddHRTimerEvent(OrbisKernelEqueue eq, int id, OrbisKer
     // `HrTimerSpinlockThresholdUs`) and fall back to boost asio timers if the time to tick is
     // large. Even for large delays, we truncate a small portion to complete the wait
     // using the spinlock, prioritizing precision.
-    auto& equeue = kqueues[eq];
     if (total_ns < HrTimerSpinlockThresholdNs) {
         return equeue->AddSmallTimer(event) ? ORBIS_OK : ORBIS_KERNEL_ERROR_ENOMEM;
     }
@@ -525,11 +650,11 @@ s32 PS4_SYSV_ABI sceKernelAddHRTimerEvent(OrbisKernelEqueue eq, int id, OrbisKer
 }
 
 int PS4_SYSV_ABI sceKernelDeleteHRTimerEvent(OrbisKernelEqueue eq, int id) {
-    if (!kqueues.contains(eq)) {
+    const auto equeue = FindEqueue(eq);
+    if (!equeue) {
         return ORBIS_KERNEL_ERROR_EBADF;
     }
 
-    auto& equeue = kqueues[eq];
     if (equeue->HasSmallTimer()) {
         return equeue->RemoveSmallTimer(id) ? ORBIS_OK : ORBIS_KERNEL_ERROR_ENOENT;
     } else {
@@ -541,7 +666,8 @@ int PS4_SYSV_ABI sceKernelDeleteHRTimerEvent(OrbisKernelEqueue eq, int id) {
 
 int PS4_SYSV_ABI sceKernelAddTimerEvent(OrbisKernelEqueue eq, int id, OrbisKernelUseconds usec,
                                         void* udata) {
-    if (!kqueues.contains(eq)) {
+    const auto equeue = FindEqueue(eq);
+    if (!equeue) {
         return ORBIS_KERNEL_ERROR_EBADF;
     }
 
@@ -553,7 +679,6 @@ int PS4_SYSV_ABI sceKernelAddTimerEvent(OrbisKernelEqueue eq, int id, OrbisKerne
     event.event.data = usec / 1000;
     event.event.udata = udata;
 
-    auto& equeue = kqueues[eq];
     if (!equeue->AddEvent(event)) {
         return ORBIS_KERNEL_ERROR_ENOMEM;
     }
@@ -561,17 +686,19 @@ int PS4_SYSV_ABI sceKernelAddTimerEvent(OrbisKernelEqueue eq, int id, OrbisKerne
 }
 
 int PS4_SYSV_ABI sceKernelDeleteTimerEvent(OrbisKernelEqueue eq, int id) {
-    if (!kqueues.contains(eq)) {
+    const auto equeue = FindEqueue(eq);
+    if (!equeue) {
         return ORBIS_KERNEL_ERROR_EBADF;
     }
 
-    return kqueues[eq]->RemoveEvent(id, OrbisKernelEvent::Filter::Timer)
+    return equeue->RemoveEvent(id, OrbisKernelEvent::Filter::Timer)
                ? ORBIS_OK
                : ORBIS_KERNEL_ERROR_ENOENT;
 }
 
 int PS4_SYSV_ABI sceKernelAddUserEvent(OrbisKernelEqueue eq, int id) {
-    if (!kqueues.contains(eq)) {
+    const auto equeue = FindEqueue(eq);
+    if (!equeue) {
         return ORBIS_KERNEL_ERROR_EBADF;
     }
 
@@ -583,11 +710,12 @@ int PS4_SYSV_ABI sceKernelAddUserEvent(OrbisKernelEqueue eq, int id) {
     event.event.fflags = 0;
     event.event.data = 0;
 
-    return kqueues[eq]->AddEvent(event) ? ORBIS_OK : ORBIS_KERNEL_ERROR_ENOMEM;
+    return equeue->AddEvent(event) ? ORBIS_OK : ORBIS_KERNEL_ERROR_ENOMEM;
 }
 
 int PS4_SYSV_ABI sceKernelAddUserEventEdge(OrbisKernelEqueue eq, int id) {
-    if (!kqueues.contains(eq)) {
+    const auto equeue = FindEqueue(eq);
+    if (!equeue) {
         return ORBIS_KERNEL_ERROR_EBADF;
     }
 
@@ -599,7 +727,7 @@ int PS4_SYSV_ABI sceKernelAddUserEventEdge(OrbisKernelEqueue eq, int id) {
     event.event.fflags = 0;
     event.event.data = 0;
 
-    return kqueues[eq]->AddEvent(event) ? ORBIS_OK : ORBIS_KERNEL_ERROR_ENOMEM;
+    return equeue->AddEvent(event) ? ORBIS_OK : ORBIS_KERNEL_ERROR_ENOMEM;
 }
 
 void* PS4_SYSV_ABI sceKernelGetEventUserData(const OrbisKernelEvent* ev) {
@@ -612,22 +740,24 @@ u64 PS4_SYSV_ABI sceKernelGetEventId(const OrbisKernelEvent* ev) {
 }
 
 int PS4_SYSV_ABI sceKernelTriggerUserEvent(OrbisKernelEqueue eq, int id, void* udata) {
-    if (!kqueues.contains(eq)) {
+    const auto equeue = FindEqueue(eq);
+    if (!equeue) {
         return ORBIS_KERNEL_ERROR_EBADF;
     }
 
-    if (!kqueues[eq]->TriggerEvent(id, OrbisKernelEvent::Filter::User, udata)) {
+    if (!equeue->TriggerEvent(id, OrbisKernelEvent::Filter::User, udata)) {
         return ORBIS_KERNEL_ERROR_ENOENT;
     }
     return ORBIS_OK;
 }
 
 int PS4_SYSV_ABI sceKernelDeleteUserEvent(OrbisKernelEqueue eq, int id) {
-    if (!kqueues.contains(eq)) {
+    const auto equeue = FindEqueue(eq);
+    if (!equeue) {
         return ORBIS_KERNEL_ERROR_EBADF;
     }
 
-    if (!kqueues[eq]->RemoveEvent(id, OrbisKernelEvent::Filter::User)) {
+    if (!equeue->RemoveEvent(id, OrbisKernelEvent::Filter::User)) {
         return ORBIS_KERNEL_ERROR_ENOENT;
     }
     return ORBIS_OK;

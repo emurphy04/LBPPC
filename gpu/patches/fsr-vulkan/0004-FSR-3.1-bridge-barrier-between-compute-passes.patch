@@ -1,0 +1,41 @@
+diff --git a/src/ffx_vk_fsr3_3_1_5_bridge.cpp b/src/ffx_vk_fsr3_3_1_5_bridge.cpp
+index 2ac0e2e..c4096eb 100644
+--- a/src/ffx_vk_fsr3_3_1_5_bridge.cpp
++++ b/src/ffx_vk_fsr3_3_1_5_bridge.cpp
+@@ -16,6 +16,7 @@
+ #include "ffx_interface.h"
+ 
+ #include <algorithm>
++#include <cstdlib>
+ #include <cstring>
+ #include <memory>
+ #include <mutex>
+@@ -488,6 +489,28 @@ static bool record_compute_job(FfxVkFsr3_3_1_5Bridge* bridge,
+             &pipeline->pipeline, descriptorResources, descriptorCount,
+             &descriptorSet->descriptorSet) != FFX_VK_PORTABLE_OK)
+         return false;
++    /* lbppc: each pass reads what the passes before it wrote (the optical flow's luminance pyramid and
++     * scene-change histograms, the interpolation's vector fields, buffers such as its counters).
++     * ensure_image_layout only orders layout changes; images that stay in GENERAL and every UAV buffer
++     * had no dependency between dispatches, and the scene-change test read half-written histograms:
++     * on a still picture it reported a new scene (0.4 to 0.74 against its 0.45 threshold) nearly
++     * every frame, and frame interpolation then showed the current frame instead of an in-between
++     * one. LBPPC_FSR3_BRIDGE_BARRIERS=0 leaves the barrier out (as before). */
++    static const bool passBarriers = [] {
++        const char* env = std::getenv("LBPPC_FSR3_BRIDGE_BARRIERS");
++        return !(env && env[0] == '0');
++    }();
++    if (passBarriers) {
++        VkMemoryBarrier memoryBarrier{};
++        memoryBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
++        memoryBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
++        memoryBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
++                                      VK_ACCESS_UNIFORM_READ_BIT;
++        vkCmdPipelineBarrier(commandBuffer,
++                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
++                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0u, 1u, &memoryBarrier, 0u, nullptr,
++                             0u, nullptr);
++    }
+     vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->pipeline.pipeline);
+     vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE,
+                             pipeline->pipeline.pipelineLayout, 0u, 1u,

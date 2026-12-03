@@ -7,6 +7,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <unordered_map>
 
 #include "common/recursive_lock.h"
 #include "common/shared_first_mutex.h"
@@ -21,6 +22,7 @@
 #include "video_core/renderer_vulkan/vk_draw_pipe.h"
 #include "video_core/renderer_vulkan/vk_draw_prep.h"
 #include "video_core/renderer_vulkan/vk_temporal_upscaler.h"
+#include "video_core/renderer_vulkan/vk_frame_generation.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/texture_cache.h"
@@ -44,6 +46,10 @@ public:
                         AmdGpu::Liverpool* liverpool);
     ~Rasterizer();
 
+    [[nodiscard]] Scheduler& GetScheduler() noexcept {
+        return scheduler;
+    }
+
     [[nodiscard]] Runtime& GetRuntime() noexcept {
         return runtime;
     }
@@ -62,7 +68,7 @@ public:
 
     void Draw(bool is_indexed, u32 index_offset = 0, const PreparedDraw* prepared = nullptr);
 
-    /// bbport: draw preparation workers (vk_draw_prep.h), fed and consumed by Liverpool.
+    /// lbp3: draw preparation workers (vk_draw_prep.h), fed and consumed by Liverpool.
     DrawPreparation& GetDrawPreparation() {
         return *draw_prep;
     }
@@ -70,6 +76,7 @@ public:
                       VAddr count_address, u16 vertex_sgpr_offset, u16 instance_sgpr_offset);
 
     void DispatchDirect();
+
     void DispatchIndirect(VAddr address, u32 offset, u32 size);
 
     void ScopeMarker(fmt::string_view fmt, fmt::format_args args, auto&& func) {
@@ -98,7 +105,7 @@ public:
         scheduler.WaitHostCopies();
     }
 
-    /// bbport: GPU command thread: waits until the draw recording thread has recorded every
+    /// lbp3: GPU command thread: waits until the draw recording thread has recorded every
     /// draw handed to it (vk_draw_pipe.h); no-op on other threads.
     /// `line`/`function`: the caller, for the statistics of where stage A waits.
     void DrainDrawPipe(u32 reason = DrawPipe::ReasonRasterizer, u32 line = __builtin_LINE(),
@@ -108,7 +115,7 @@ public:
     using OrderedTask = void (*)(Rasterizer& rasterizer, const u8* data);
     /// Returns true when the task was handed to the recording thread (not run yet).
     bool RunInOrder(OrderedTask task, const void* data, u32 size,
-                    u64 toggle = BbToggle::PipelinedTasks);
+                    u64 toggle = Lbp3Toggle::PipelinedTasks);
     /// Stage A: the draw pipe position after the last handed-over packet, and whether the
     /// recording thread has run everything before a position.
     [[nodiscard]] u64 DrawPipeHead() const {
@@ -128,8 +135,8 @@ public:
     /// buffers, DMA, WriteData, fences); constants overlapping it are bound there, not copied here.
     void NotePendingGpuWrite(VAddr address, u64 size);
     /// Before a guest-visible write: fences deferred earlier are written first.
-    void WaitDeferredSignals() {
-        scheduler.WaitDeferredSignals();
+    void WaitDeferredSignals(std::source_location caller = std::source_location::current()) {
+        scheduler.WaitDeferredSignals(caller);
     }
     /// Runs `signal` after the guest memory copies issued so far, without waiting here.
     void SignalAfterHostCopies(std::function<void()> signal) {
@@ -149,10 +156,11 @@ public:
 
     u64 Flush();
     void Finish();
-    /// bbport: BB_EARLY_SUBMIT=1: the frame's work goes to the GPU in parts while it is
-    /// recorded, so the GPU starts drawing before the frame is complete (less latency).
-    void MaybeSubmitEarly();
     void OnSubmit();
+    void OnFence();
+    void OnGuestFlip() {
+        texture_cache.OnGuestFlip();
+    }
 
     PipelineCache& GetPipelineCache() {
         return pipeline_cache;
@@ -182,11 +190,10 @@ private:
     void PrepareRenderState(const GraphicsPipeline* pipeline);
     RenderState BeginRendering(const GraphicsPipeline* pipeline);
     RenderState BeginRenderingFull(const GraphicsPipeline* pipeline);
-    /// target_scale for the current draw of a pass into the upscaler's output-size images (ui_pass):
-    /// with Sharp UI recomputed for every draw, also those the render state memo continues the pass
-    /// with, since the game's UI pass sets a viewport per picture.
-    void UpdateUiTransform();
-    /// bbport: a draw continuing the open render pass with the same inputs gets the same render
+    /// lbp3 F116 AUDIT: prints passes with mismatched attachment sizes / clamped render areas.
+    void F116Audit(const GraphicsPipeline* pipeline, const RenderState& state, bool color_redirected,
+                   bool depth_redirected);
+    /// lbp3: a draw continuing the open render pass with the same inputs gets the same render
     /// state (RenderStateMemo); nothing can have broken the pass in between (barriers, copies and
     /// dispatches end it).
     struct BeginSignature {
@@ -221,12 +228,20 @@ private:
     void UpdateDynamicState(const GraphicsPipeline* pipeline, bool is_indexed) const;
     void UpdateViewportScissorState() const;
     void UpdateDepthStencilState() const;
+    /// lbp3: the squaring pipeline of a scaled MIN/MAX blend when this draw can use it.
+    vk::Pipeline SquarePass(const GraphicsPipeline& pipeline) const;
     void UpdatePrimitiveState(bool is_indexed) const;
     void UpdateRasterizationState() const;
     void UpdateColorBlendingState(const GraphicsPipeline* pipeline) const;
 
     bool FilterDraw();
     bool FilterDrawPasses() const;
+    /// lbp3 F64 SMALLJITTER: a draw of <= 6 indices that still gets the upscaler jitter.
+    bool SmallSceneDrawJittered(const AmdGpu::Regs& regs, u64 vs_hash) const;
+    /// lbp3 F83: dumps the remembered pass target when a pass on another target starts.
+    void F83FlushDump(VideoCore::ImageId next_target);
+    /// lbp3 F83 CBLOG: constants of selected draws (pixel shader hash or index count).
+    void F83CbLog(const GraphicsPipeline* pipeline, u32 num_indices);
     /// Everything of a direct draw after the pipeline selection (GPU thread or stage B).
     void DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw* used_prepared,
                     bool is_indexed, u32 index_offset);
@@ -274,7 +289,7 @@ private:
     bool BindResources(const Pipeline* pipeline);
     void BindSamplers(const Shader::Info& stage, const PreparedStage* prepared,
                       Shader::Backend::Bindings& binding, u32& write_index);
-    /// bbport: a stage's resolved textures remembered by its prepared T# hashes
+    /// lbp3: a stage's resolved textures remembered by its prepared T# hashes
     /// (TextureSetMemo): a hit only redoes the per-draw effects (binding flags, transitions).
     struct TextureSetEntry {
         VideoCore::ImageId id{}; ///< after the depth redirect; null descriptor when invalid
@@ -310,19 +325,38 @@ private:
     static void RunTextureTask(void* rasterizer);
     static void JoinBindHelper(void* rasterizer);
 
-    /// Display pass: counts the frame (BbStats::gpu_frames) and, with BB_BUFFER_STATS, the lag.
+    /// Display pass: counts the frame (Lbp3Stats::gpu_frames) and, with LBP3_BUFFER_STATS, the lag.
     void NoteFrameStart();
-    /// BB_GPU_PROFILE: a timestamp where a render pass starts (vk_gpu_profiler.h).
+    // lbppc gas (T3, "gas drawn in front of Sackboy / the front layer", vk_gas_depth.cpp): before the first gas face
+    // pass of a frame the scene depth is drawn into the gas depth where nearer (LBPPC_GAS_SCENE_DEPTH=0: not).
+    static bool GasSceneDepthOn();
+    void GasDepthBeforeDraw(const GraphicsPipeline* pipeline, bool depth_write);
+    void MergeGasDepth(VideoCore::ImageId gas, VideoCore::ImageId scene);
+    void GasDumpBeforeDraw(const GraphicsPipeline* pipeline); ///< LBPPC_GAS_DUMP diagnostics
+    u64 gas_frame = 0;                    ///< display passes seen
+    VideoCore::ImageId gas_scene_depth{}; ///< the depth the last scene draw wrote
+    u64 gas_scene_frame = ~0ull;          ///< the frame it was written in
+    u64 gas_merged_frame = ~0ull;         ///< the frame the gas depth was merged in
+    u64 gas_ab_off_frame = ~0ull;         ///< LBPPC_GAS_AB: a dumped frame drawn without the merge
+    void F85NoteDraw(const GraphicsPipeline* pipeline); ///< lbp3: lbp3 F85 trace
+    /// lbp3 F103 FILLSKIP (LBP3_FILL_SKIP): 0 off, 1 skip known-identical fills, 2 verify only.
+    static u32 F103FillSkipMode();
+    void F103FillSkipStats(bool skipped, u64 size);
+    void F113MaskSkipStats(bool candidate, bool skipped, u64 size);
+    void F113VerifyMaskedFill(VAddr address, u64 size, u32 mask, u32 value);
+    void F103VerifyFill(const VideoCore::Buffer* buffer, u64 offset, u64 size, u32 value,
+                        VAddr address);
+    /// LBP3_GPU_PROFILE: a timestamp where a render pass starts (vk_gpu_profiler.h).
     void MarkPass(const GraphicsPipeline* pipeline, const RenderState& state);
     bool SkipOutputlessDraw(const GraphicsPipeline* pipeline);
     void BindVertexBuffers(const GraphicsPipeline* pipeline,
                            const PreparedDraw* prepared = nullptr);
-    void BindIndexBuffer(u32 index_offset = 0);
-    /// bbport: BindVertexBuffers/BindIndexBuffer in two halves: obtaining the buffers
+    void BindIndexBuffer(u32 index_offset = 0, bool is_indirect = false);
+    /// lbp3: BindVertexBuffers/BindIndexBuffer in two halves: obtaining the buffers
     /// (vertex_binds, index_bind) and recording the binds.
     void ResolveVertexBuffers(const GraphicsPipeline* pipeline, const PreparedDraw* prepared);
     void EmitVertexBuffers();
-    void ResolveIndexBuffer(u32 index_offset);
+    void ResolveIndexBuffer(u32 index_offset, bool is_indirect = false);
     void EmitIndexBuffer();
 
     void ResetBindings(bool is_compute);
@@ -330,6 +364,12 @@ private:
     bool IsComputeMetaClear(const Pipeline* pipeline);
     bool IsComputeImageCopy(const Pipeline* pipeline);
     bool IsComputeImageClear(const Pipeline* pipeline);
+    bool MatchComputeSurfaceFill(const Pipeline* pipeline, VAddr& out_address, u64& out_size,
+                                 u32& out_mask, u32& out_value);
+    /// lbp3: lbp3 F80: the surface fill shader 5c5e1be6 whose effect is exactly
+    /// dst[i] = (mask & value) | (~mask & dst[i]) for every dword of [address, address+size).
+    bool MatchExactSurfaceFill(const Pipeline* pipeline, VAddr& out_address, u64& out_size,
+                               u32& out_mask, u32& out_value);
 
 private:
     friend class VideoCore::BufferCache;
@@ -346,52 +386,82 @@ private:
     Common::SharedFirstMutex mapped_ranges_mutex;
     PipelineCache pipeline_cache;
     std::unique_ptr<DrawPreparation> draw_prep;
-    std::unique_ptr<CameraMotion> camera_motion; // bbport: motion vectors (docs/upscaler.md)
+    std::unique_ptr<CameraMotion> camera_motion; // lbp3: motion vectors (docs/upscaler.md)
     std::unique_ptr<SceneTargets> scene_targets;
     bool scene_started = false;
     std::unique_ptr<ObjectMotion> object_motion;
     bool motion_draw = false;
     u64 motion_geometry{};    ///< vertex-stream identity of the current direct draw
+    // lbp3 LBP3 object motion: stream layout without addresses, first streams (diagnostics).
+    u64 motion_layout{};
+    VideoCore::ImageId motion_last_depth{}; ///< last frame's scene depth (LBP3 object motion)
+    struct MotionDataHash {
+        u64 hash{}, frame{};
+    };
+    std::unordered_map<u64, MotionDataHash> motion_data_hashes; ///< debug view: moving draws
+    VAddr motion_vb0{}, motion_vb1{};
+    u32 motion_vb_size{}, motion_vb_stride{};
+    /// The current draw renders into the frame's scene depth (LBP3 object motion).
+    bool MotionSceneTarget() const;
+    /// LBP3: match draws without vertex buffer addresses (LBP3_OBJ_MV_KEY=address: with them).
+    static bool MotionKeyNoAddress();
+    bool MotionLogActive();
+    void LogMotionDraw(u64 vs_hash, VAddr index_address, u32 num_indices, u32 base_vertex,
+                       const Motion::VertexRange& range);
     bool gbuffer_draw = false;
     std::unique_ptr<TemporalUpscaler> upscaler; // bbport: FSR (docs/upscaler.md)
     LbpCamera lbp_camera;              // lbppc: LBP3's camera (lbp_camera.h)
     bool lbp_draw_matrix = false;      ///< this draw's WVP was recorded
     bool lbp_hudless_pending = false;  ///< the next display pass draw starts the UI
+    bool lbp_final_comp_markers = false; ///< lbppc: the game's FinalComp marker ends the picture before the UI
+    VideoCore::ImageId lbp_display_image{}; ///< the display buffer drawn last
+    bool lbp_scene_ended = false; ///< LbpSceneEnd took this frame's camera and depth
+    void LbpEndScene();
+public:
+    /// lbppc: GPU command thread, where the game's "ClearStuffWhileWaitingForMLAA" marker begins: the scene is
+    /// drawn and its depth not cleared yet (the HTILE clear in that scope wipes it for the frame's end).
+    void LbpSceneEnd();
+    /// lbppc: GPU command thread, at the end of the game's "FinalComp" marker scope: the display buffer holds the
+    /// finished picture without UI (frame generation's picture before the UI).
+    void LbpFinalCompEnd();
+private:
     bool scene_drawn = false;          ///< lbppc: a depth-buffered pass since TakeSceneDrawn
+    // lbp3: scene_profile.h games: this draw's constants may hold the camera (first buffer of
+    // the vertex shader), and a scene draw happened since the last display pass.
+    bool profile_camera_draw = false;
+    bool vp_log_draw = false; // lbp3: LBP3_CAMERA_LOG_ALL diagnostics
+    bool profile_scene_seen = false;
+    // (merge G1: their FSR 3 frame generation member lives with their vk_frame_generation rewrite, step G3.)
     std::array<float, 2> draw_jitter{};         ///< viewport offset of the current draw, pixels
     std::array<float, 2> target_scale{1.0f, 1.0f}; ///< pass drawn into the upscaler's output-size images
-    struct UiPass {
-        bool active = false;    ///< the current pass is redirected into the output-size images
-        bool native_ui = false; ///< the upscaler's redirect draws the native UI
-        std::pair<u32, u32> guest{1, 1};
-        std::pair<u32, u32> output{1, 1};
-    } ui_pass; ///< what UpdateUiTransform scales from
     const bool host_markers_enabled;
     const bool guest_markers_enabled;
 
     using RenderTargetInfo = std::pair<VideoCore::ImageId, VideoCore::TextureCache::ImageDesc>;
     std::array<RenderTargetInfo, AmdGpu::NUM_COLOR_BUFFERS> cb_descs;
     std::pair<VideoCore::ImageId, VideoCore::TextureCache::ImageDesc> db_desc;
+
     boost::container::static_vector<vk::DescriptorImageInfo, Shader::NUM_IMAGES> image_infos;
     boost::container::static_vector<vk::DescriptorBufferInfo, Shader::NUM_BUFFERS> buffer_infos;
-    boost::container::static_vector<VideoCore::ImageId, Shader::NUM_IMAGES> bound_images;
+
     struct BoundBuffer {
         const VideoCore::Buffer* buffer;
         u64 offset;
         u32 size;
-        bool is_written;
+        vk::AccessFlags2 src_access;
     };
-    boost::container::static_vector<BoundBuffer, Shader::NUM_BUFFERS> bound_buffers;
+    std::vector<BoundBuffer> bound_buffers;
+    std::vector<VideoCore::ImageId> bound_images;
 
     u32 set_write_index{};
     Pipeline::DescriptorWrites set_writes;
     Shader::PushData push_data;
 
-    // bbport: bindings point at their description instead of copying it (a hot spot): into
+    // lbp3: bindings point at their description instead of copying it (a hot spot): into
     // image_desc_cache for memoized lookups (pinned for the current BindTextures call), else
     // into image_desc_storage.
     using ImageBindingInfo = std::pair<VideoCore::ImageId, const VideoCore::TextureCache::ImageDesc*>;
-    // bbport: texture descriptions depend only on the T# and three resource flags; building
+    // lbp3: texture descriptions depend only on the T# and three resource flags; building
     // them (mip layout sizes) for every binding of every draw was a hot spot.
     struct ImageDescCacheEntry {
         std::array<u64, 4> sharp{};
@@ -414,7 +484,7 @@ private:
     boost::container::static_vector<VideoCore::TextureCache::ImageDesc, Shader::NUM_IMAGES * 2>
         image_desc_storage;
     u64 bind_epoch = 0;
-    // bbport: render/depth target lookups memoized by their raw register bytes while image
+    // lbp3: render/depth target lookups memoized by their raw register bytes while image
     // registrations are unchanged (the descriptions depend only on those registers).
     struct TargetMemo {
         std::array<u8, 256> key{};
@@ -424,7 +494,7 @@ private:
         VideoCore::TextureCache::ImageDesc desc;
     };
     std::array<TargetMemo, 64> target_memo{};
-    // bbport: consecutive draws mostly keep their targets; the slot's description (cb_descs,
+    // lbp3: consecutive draws mostly keep their targets; the slot's description (cb_descs,
     // db_desc) is then still the right one and is neither looked up nor copied.
     struct LastTarget {
         std::array<u8, 256> key{};
@@ -464,6 +534,7 @@ private:
         vk::Buffer handle;
         u64 offset;
         vk::IndexType type;
+        u64 size; ///< bound range (bindIndexBuffer2KHR)
     } index_bind{};
     /// The direct draw whose vertex/index buffers BindResources may resolve early.
     struct DrawInputs {
@@ -474,7 +545,7 @@ private:
         bool pending;
         bool resolved;
     } draw_inputs{};
-    // bbport: textures of a draw bound on the helper thread while this thread binds buffers.
+    // lbp3: textures of a draw bound on the helper thread while this thread binds buffers.
     static bool BindHelperWanted();
     BindHelper bind_helper{BindHelperWanted()};
     struct TextureTask {
@@ -489,14 +560,15 @@ private:
         u32 completed = 0; ///< stages the helper bound; the rest are bound after the join
         bool barrier = false;
     } texture_task;
-    /// Draws whose textures the helper bound completely, partly or not at all (BB_FRAME_STATS).
+    /// Draws whose textures the helper bound completely, partly or not at all (LBP3_FRAME_STATS).
     u64 helper_full = 0, helper_partial = 0, helper_serial = 0;
     /// The memoized cache entry of each image binding (FindImage memo taken), else null.
     boost::container::static_vector<ImageDescCacheEntry*, Shader::NUM_IMAGES> image_binding_entries;
-    bool fault_process_pending{};
     bool attachment_feedback_loop{};
     bool needs_barrier{};
-    // bbport: two-stage draw pipeline (stage B state; the thread is the last member so it
+    /// The dispatch being recorded came from the graphics ring (sgdc3 3a4d9b0).
+    bool dispatch_on_gfx{};
+    // lbp3: two-stage draw pipeline (stage B state; the thread is the last member so it
     // stops first).
     static inline thread_local const AmdGpu::Regs* stage_regs = nullptr;
     static inline thread_local const AmdGpu::ComputeProgram* stage_cs = nullptr;
@@ -521,6 +593,7 @@ private:
     u32 pending_checks = 0;
     u64 proxy_samples = 0; ///< texture bindings that read a scene proxy (statistics)
     float sampler_lod_bias = 0.0f; ///< bbport: extra bias of this draw's samplers
+    u32 b5_trace_frames = 0; ///< lbp3 B5-CULL TRACE: frames left to print
     bool scene_debug_frame = false; ///< BB_SCENE_DEBUG: this frame's passes are printed
     /// lbppc: render targets a compute shader wrote over, by address: the shader and the size it wrote.
     struct PendingClear {
@@ -533,6 +606,11 @@ private:
     boost::container::small_vector<VideoCore::ImageId, 16> image_reloads;
     u64 image_sync_written_back = 0;
     u64 image_sync_reloaded = 0;
+    /// lbppc (LBPPC_FILL_SYNC_SKIP): the surface fill being recorded (its destination range) and
+    /// the images it makes the write-back / reload unnecessary for; size 0 = none.
+    VAddr sync_fill_address = 0;
+    u64 sync_fill_size = 0;
+    VideoCore::ImageSyncSkip sync_fill_skip{};
     void ApplyImageReloads();
     struct ImageReloadGuard {
         Rasterizer& rasterizer;
@@ -566,8 +644,8 @@ private:
     /// Submissions (prepared draws) kept alive until stage B reaches the position.
     std::deque<std::pair<u64, std::shared_ptr<const void>>> pipe_keepalive;
     std::unique_ptr<DrawPipe> draw_pipe;
-    u32 draws_since_submit = 0;
-    std::chrono::steady_clock::time_point last_submit{};
+    /// lbp3 (bbport 0.5-pre1): checked indirect dispatch group counts (lazily created).
+    std::unique_ptr<class IndirectGuard> indirect_guard;
 };
 
 } // namespace Vulkan

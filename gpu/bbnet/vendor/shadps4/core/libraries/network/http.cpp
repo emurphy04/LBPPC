@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -35,6 +36,7 @@
 #include "core/libraries/kernel/process.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/network/http.h"
+#include "core/libraries/network/farc_index.h"
 #include "windows_trust.h"
 #include "http_error.h"
 
@@ -2001,6 +2003,92 @@ static void AnswerSigned(const SendRequestPlan& plan, const std::string& path, c
                                        content_type, body.size(), hex);
 }
 
+// lbppc: a resource the game server does not have (GET /r/<sha1> answered 404) is answered from the
+// game's own FARC archives when it is there (farc_index.h): the game asks the server for some of its
+// own content (Refresh, 20-23 Nov 2026: 1,290 of 6,008 404s). The bytes are checked against the
+// hash before they are served. LBPPC_LOCAL_RESOURCES=0 turns it off.
+extern "C" int runtime_file_translate(const char* guest, char* out, size_t size);
+
+static const Farc::Index& LocalResources() {
+    static Farc::Index index;
+    static std::once_flag once;
+    std::call_once(once, [] {
+        char host[1024];
+        std::vector<std::string> names;
+        if (runtime_file_translate("/app0", host, sizeof(host)) == 0) {
+            std::error_code ec;
+            const std::filesystem::path dir(
+                std::u8string(reinterpret_cast<const char8_t*>(host), std::strlen(host)));
+            for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
+                const std::u8string name = e.path().filename().u8string();
+                std::string n(reinterpret_cast<const char*>(name.data()), name.size());
+                std::string lower = n;
+                std::transform(lower.begin(), lower.end(), lower.begin(),
+                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                if (lower.size() > 5 && lower.compare(lower.size() - 5, 5, ".farc") == 0) {
+                    names.push_back(lower);
+                }
+            }
+        }
+        // The update's archives may not be in the game folder (the update is read over /app0).
+        for (const char* n : {"patch_001.farc", "patch_002.farc", "patch_003.farc"}) {
+            if (std::find(names.begin(), names.end(), n) == names.end()) {
+                names.push_back(n);
+            }
+        }
+        // The update first: its archives hold the newest version of a resource.
+        std::stable_sort(names.begin(), names.end(), [](const std::string& a, const std::string& b) {
+            return a.rfind("patch", 0) == 0 && b.rfind("patch", 0) != 0;
+        });
+        for (const auto& n : names) {
+            if (runtime_file_translate(("/app0/" + n).c_str(), host, sizeof(host)) == 0) {
+                index.AddArchive(host);
+            }
+        }
+        LOG_INFO(Lib_Http, "local resources: {} in {} game archives", index.Size(),
+                 index.Archives().size());
+    });
+    return index;
+}
+
+static void AnswerLocalResource(const SendRequestPlan& plan, HttpResponse& res) {
+    if (res.status_code != 404 || plan.method != ORBIS_HTTP_METHOD_GET) {
+        return;
+    }
+    static const bool enabled = [] {
+        const char* v = std::getenv("LBPPC_LOCAL_RESOURCES");
+        return !(v && v[0] == '0');
+    }();
+    if (!enabled) {
+        return;
+    }
+    const auto sha = Farc::ResourceHashFromPath(plan.path);
+    if (!sha) {
+        return;
+    }
+    const auto data = LocalResources().Read(*sha);
+    if (!data) {
+        return;
+    }
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int digest_size = 0;
+    if (EVP_Digest(data->data(), data->size(), digest, &digest_size, EVP_sha1(), nullptr) != 1 ||
+        digest_size != 20 || std::memcmp(digest, sha->data(), 20) != 0) {
+        LOG_WARNING(Lib_Http, "{}: the game's copy does not match its hash; the 404 stands", plan.path);
+        return;
+    }
+    const std::string path = plan.path.substr(0, plan.path.find('?'));
+    AnswerSigned(plan, path, std::string(data->begin(), data->end()), res, "application/octet-stream");
+    static std::atomic<unsigned long> served{0};
+    const unsigned long n = ++served;
+    if (n <= 3 || n % 50 == 0) {
+        std::printf("Online: served %lu resources locally (the server did not have them; %zu bytes "
+                    "this one)\n",
+                    n, data->size());
+        std::fflush(stdout);
+    }
+}
+
 int PS4_SYSV_ABI sceHttpSendRequest(int reqId, const void* postData, u64 size) {
     LOG_INFO(Lib_Http, "called reqId={}, postData={}, size={}", reqId, fmt::ptr(postData), size);
     std::shared_ptr<HttpRequest> req_ptr;
@@ -2124,6 +2212,7 @@ int PS4_SYSV_ABI sceHttpSendRequest(int reqId, const void* postData, u64 size) {
             AnswerGoneEndpoint(plan, local_res);
             AnswerNpData(plan, local_res);
             AnswerGuestMatch(plan, local_res);
+            AnswerLocalResource(plan, local_res);
             // lbppc diagnostics: LBPPC_HTTP_410=<status> answers the game's 410 replies with that status instead.
             static const int status_410 = std::getenv("LBPPC_HTTP_410") ? std::atoi(std::getenv("LBPPC_HTTP_410")) : 0;
             if (status_410 && local_res.status_code == 410) {
@@ -2162,6 +2251,24 @@ int PS4_SYSV_ABI sceHttpSendRequest(int reqId, const void* postData, u64 size) {
         if (worker_errno == 0) {
             LOG_INFO(Lib_Http, "(SUCCESS) reqId={} status={} body={} bytes", reqId,
                      req_ptr->res.status_code, req_ptr->res.body.size());
+            // lbppc (#111): the game server refuses requests over its rate limit with 429, and the
+            // game shows that as an empty or half-loaded list (level search categories, a player's
+            // Earth). Said in the log so a report shows it; the request itself is not changed.
+            if (req_ptr->res.status_code == 429) {
+                static std::atomic<unsigned long> limited{0};
+                const unsigned long n = ++limited;
+                if (n == 1 || n == 10 || n % 50 == 0) {
+                    // No query and no player name (".../user/<name>" ends at "user/").
+                    std::string where = plan.path.substr(0, plan.path.find('?'));
+                    if (const auto user = where.find("/user/"); user != std::string::npos) {
+                        where.resize(user + 6);
+                    }
+                    std::printf("Online: the game server is limiting requests (%lu refused with 429 so "
+                                "far, latest %s): level lists can come up empty for a few minutes\n",
+                                n, where.c_str());
+                    std::fflush(stdout);
+                }
+            }
         } else {
             LOG_INFO(Lib_Http, "(TRANSPORT FAIL) reqId={} -> {} (body {} bytes, errno={:#x})",
                      reqId, req_ptr->res.status_code, req_ptr->res.body.size(),

@@ -61,6 +61,12 @@ public:
 
     /// Switched on in the settings (BbSettings::frame_gen), with a provider that can run.
     [[nodiscard]] bool Wanted() const;
+    /// lbppc: a provider's context (DLSS Frame Generation, FSR 3.1) may exist: from the first frame generated
+    /// with one until Release. The present thread keeps the frame generation swapchain until then: DLSS
+    /// Frame Generation still alive when its swapchain was destroyed crashed the NVIDIA driver.
+    [[nodiscard]] bool Holds() const {
+        return holds.load(std::memory_order_acquire);
+    }
     /// Generated frames per game frame the settings ask for (FSR 3.1: one; DLSS: the
     /// multiplier less one, within what the GPU can).
     [[nodiscard]] u32 WantedCount() const;
@@ -162,6 +168,7 @@ private:
     std::array<float, 2> capture_jitter{};
     Camera capture_camera{};
     bool reset = true;
+    std::atomic<bool> holds{false}; ///< Holds()
     int last_provider = 0;
     bool last_hudless = false;
     u32 hudless_changes = 0; ///< reported the first few times

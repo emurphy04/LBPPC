@@ -399,3 +399,82 @@
 397|A atualização é lida da própria pasta dela: as pastas do jogo e da atualização ficam como estão
 398|{folder} é um DLC para a versão {region} do LittleBigPlanet 3 ({id}). O LBPPC precisa da versão norte-americana ou europeia ({ids}) e dos DLCs dela.
 399|Essa atualização é para {update}, mas o jogo é {game}. Escolha a atualização da mesma edição.
+400|Novo save...
+401|Renomear ou excluir {name}
+402|Novo save
+403|O progresso fica em uma pasta própria. Ao excluir, uma cópia fica em user\save_backups, para poder ser recuperada.
+404|Um novo save começa o LittleBigPlanet 3 do início. Seus outros saves ficam como estão. As configurações, os DLCs e sua conta online são compartilhados.
+405|Nome
+406|Save
+407|Renomear / excluir
+408|Save: {name}
+409|De 1 a 24 letras, números, espaços, - ou _.
+410|Renomear
+411|Criar
+412|Excluir
+413|Clique em Excluir de novo para excluir {name}. Uma cópia fica em user\save_backups.
+414|Progresso separado. As configurações, os DLCs e sua conta online são compartilhados.
+415|Principal
+416|Feche o jogo antes de trocar de save
+417|Não foi possível trocar o save: {error}
+418|Esta pasta tem só os arquivos de sistema de um pacote ({size} MB: param.sfo, npbind.dat e afins) e nenhum dos arquivos do jogo. Uma pasta completa da atualização 1.28 tem cerca de 1,3 GB, com eboot.bin e patch_001.farc dentro.
+419|Os arquivos deltainfo dela indicam uma atualização delta: ela tem só as mudanças em relação à versão anterior, que o PS4 aplica ao instalar, então não dá para usar sozinha. O LBPPC precisa da atualização 1.28 completa.
+420|Os arquivos da atualização 1.28 não estão no seu jogo (faltando: {count}, entre eles patch_001.farc, 1,2 GB). Escolha a pasta completa da atualização 1.28: cerca de 1,3 GB, com eboot.bin e patch_001.farc dentro.
+421|Sua cópia tem {have} GB dos {want} GB do LittleBigPlanet 3 1.28 (faltando: {count}, por exemplo {file}). A extração parou no meio ou pulou arquivos: extraia o jogo de novo e confira se há espaço livre suficiente.
+422|O nome de um save tem de 1 a 24 letras, números, espaços, - ou _, e começa com uma letra ou um número.
+423|O Windows não permite esse nome. Escolha outro.
+424|Já existe um save chamado {name}.
+425|O save Principal não pode ser renomeado.
+426|O save Principal não pode ser excluído.
+427|Não existe nenhum save chamado {name}.
+428|Atalho criado na área de trabalho: ele inicia o jogo sem o launcher
+429|Atalho
+430|Não foi possível criar o atalho: {error}
+431|O download não é uma AppImage do LBPPC: não instalado.
+432|O LBPPC não conseguiu substituir {name} ({error}). Baixe a nova versão pela página da versão.
+433|Entrar com lbppc.com
+434|Termine de entrar no seu navegador...
+435|Você saiu.
+436|Conectado pelo lbppc.com como {name}.
+437|Sair
+438|8 ou mais caracteres. Outros dispositivos conectados a esta conta terão de entrar de novo.
+439|Digite primeiro sua senha atual no campo Senha, ou redefina-a por e-mail.
+440|Alterar senha
+441|Esqueceu? Redefinir por e-mail
+442|Uma nova senha para {name}. É a que você vai usar em todo lugar: aqui, no jogo e no lbppc.com.
+443|Nova senha
+444|Repita a nova senha
+445|Conta online
+446|Alterando a senha...
+447|Mostrar
+448|Limpar cache de shaders
+449|As duas novas senhas não são iguais.
+450|Digite primeiro seu nome online.
+451|Senha alterada. Use a nova no launcher, no jogo e no lbppc.com.
+452|Apagar o cache de shaders?\n\nO jogo o recria na próxima vez que iniciar: espere algumas travadinhas nos primeiros minutos. Seus saves não são afetados.
+453|Cache de shaders limpo. Ele é recriado na próxima vez que você clicar em Jogar.
+454|Não foi possível alterar a senha: {error}
+455|Não foi possível alterar a senha.
+456|Ocultar
+457|Feche o jogo antes de limpar o cache de shaders.
+458|O cache de shaders já está vazio.
+459|Não foi possível limpar o cache de shaders: {error}
+460|{count} arquivos de voz ({languages}) estão faltando ou diferentes: só são necessários para jogar nesse idioma (onde falta um, é usada a voz em inglês).
+461|{file} é diferente do da 1.28 (danificado ou modificado)
+462|Arquivos do jogo: {problems}. Por exemplo, {example}. {what}
+463|{count} idiomas
+464|{file} está faltando
+465|{file} se chama {found} na sua cópia (o Linux diferencia maiúsculas de minúsculas: renomeie)
+466|{file} tem {found} bytes, o da 1.28 tem {expected}
+467|{file} não pôde ser lido (um erro do disco, da unidade de rede ou do antivírus)
+468|Extraia de novo da mesma fonte, ou verifique a unidade.
+469|E mais {count} arquivos: por exemplo, {file}.
+470|O eboot.bin ainda está criptografado, como num pacote direto da PlayStation Store: assim ele não roda no PC. O LBPPC precisa do seu jogo e da atualização 1.28 extraídos (dump) do seu próprio PS4, onde são descriptografados.
+471|O eboot.bin não é o do LittleBigPlanet 3 1.28 (é outra versão). Escolha a pasta da atualização 1.28 e confira se o eboot.bin veio com ela.
+472|O eboot.bin é o da 1.28, mas alterado em alguns pontos (por um patch, um mod ou uma ferramenta que reconstruiu o pacote). As correções do LBPPC são feitas para o arquivo original, e os alterados já travaram na inicialização: use o eboot.bin de uma atualização 1.28 sem modificações.
+473|O eboot.bin não pode ser lido como programa de PS4: está danificado ou incompleto. Extraia de novo a atualização 1.28.
+474|{count} não puderam ser lidos
+475|{count} com outras maiúsculas
+476|Renomeie como o jogo os chama, ou extraia com uma ferramenta que mantenha os nomes.
+477|Extraia de novo o jogo e a atualização 1.28.
+478|Não há eboot.bin nesta pasta. "{name}" é uma parte de um download que o Google Drive dividiu em vários arquivos zip: extraia todas as partes na mesma pasta e depois escolha a pasta que tem o eboot.bin.

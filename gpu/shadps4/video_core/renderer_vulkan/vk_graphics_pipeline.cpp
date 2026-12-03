@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <cstdio>
 #include <utility>
 #include <boost/container/small_vector.hpp>
 
+#include "bbport_write_log.h"
 #include "common/assert.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_discard_frag.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_quad_rect.h"
@@ -103,6 +105,7 @@ GraphicsPipeline::GraphicsPipeline(
         }
     }
 
+    origin = u8((preloading ? 1 : 0) | (deferred ? 2 : 0));
     if (deferred) {
         deferred_build = std::make_unique<DeferredBuild>(pipeline_cache, sdata, clip_discard);
         built.store(false, std::memory_order_release);
@@ -450,8 +453,30 @@ void GraphicsPipeline::Build(vk::PipelineCache pipeline_cache, const Serializati
         .layout = *pipeline_layout,
     };
 
-    auto [pipeline_result, pipe] =
-        device.createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
+    // lbppc: named in the log if the driver's compiler crashes during this call (BbCompileLog).
+    const int compile_slot = BbCompileLog::Begin("graphics", debug_str.c_str());
+    // lbppc (#66/#53): a fault inside the driver's compiler (Intel igc64.dll) abandons this build
+    // (BbCompileLog::GuardedCompile); the pipeline stays empty and its draws are skipped.
+    vk::Result pipeline_result = vk::Result::eErrorUnknown;
+    vk::UniquePipeline pipe;
+    auto build = [&] {
+        auto [result, made] = device.createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
+        pipeline_result = result;
+        pipe = std::move(made);
+    };
+    const bool compiler_fault = BbCompileLog::GuardedCompile(
+        [](void* f) { (*static_cast<decltype(build)*>(f))(); }, &build);
+    BbCompileLog::End(compile_slot);
+    build_ran = true;
+    if (compiler_fault) {
+        build_result = BbCompileLog::kCompilerFault;
+        std::printf("GPU: the driver's shader compiler crashed building graphics pipeline %s; "
+                    "its draws are skipped (LBPPC_DRIVER_FAULT_GUARD=0: crash instead)\n",
+                    debug_str.c_str());
+        std::fflush(stdout);
+        return;
+    }
+    build_result = int(pipeline_result);
     // bbport: a driver that cannot build one pipeline (ErrorUnknown on some AMD drivers) stopped
     // the game here; the pipeline stays empty instead and the draws that use it are skipped.
     if (pipeline_result != vk::Result::eSuccess) {
@@ -475,17 +500,19 @@ void GraphicsPipeline::GetVertexInputs(
         return;
     }
     const auto& vs_info = GetStage(Shader::SwStage::Vertex);
-    for (const auto& attrib : fetch_shader->attributes) {
+    // The semantic index is the attribute's position (upstream #5112 dropped the field; merge G1).
+    for (u32 semantic = 0; semantic < fetch_shader->attributes.size(); ++semantic) {
+        const auto& attrib = fetch_shader->attributes[semantic];
         const auto step_rate = attrib.GetStepRate();
         const auto buffer = attrib.GetSharp(vs_info);
         attributes.push_back(Attribute{
-            .location = attrib.semantic,
-            .binding = attrib.semantic,
+            .location = semantic,
+            .binding = semantic,
             .format = LiverpoolToVK::SurfaceFormat(buffer.GetDataFmt(), buffer.GetNumberFmt()),
             .offset = 0,
         });
         bindings.push_back(Binding{
-            .binding = attrib.semantic,
+            .binding = semantic,
             .stride = buffer.GetStride(),
             .inputRate = step_rate == InstanceIdType::None ? vk::VertexInputRate::eVertex
                                                            : vk::VertexInputRate::eInstance,
@@ -497,7 +524,7 @@ void GraphicsPipeline::GetVertexInputs(
             bindings.back().divisor = divisor;
         } else if (step_rate != InstanceIdType::None) {
             divisors.push_back(vk::VertexInputBindingDivisorDescriptionEXT{
-                .binding = attrib.semantic,
+                .binding = semantic,
                 .divisor = divisor,
             });
         }

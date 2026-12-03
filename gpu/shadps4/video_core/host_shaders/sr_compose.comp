@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// lbp3: F108 super resolution. The upscaler's output-size RGB plus the game's scene alpha (render
+// size, bilinear like the game's own display pass reads it: the alpha masks its distortion
+// offset) into the output-size RGBA8 image the display pass samples instead of the scene colour.
+// Debug mode 2: the motion vectors given to the upscaler (see upscale_merge.comp).
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0, rgba16f) uniform readonly image2D upscaled; // output size
+layout(binding = 1, rgba8) uniform writeonly image2D result;    // output size
+layout(binding = 2) uniform texture2D scene;                    // render size (alpha)
+layout(binding = 3) uniform texture2D motion;                   // render size, pixels
+
+layout(push_constant) uniform Params {
+    uint mode;
+    uint alpha_mode; // lbp3 F116 SRALPHA: 0 bilinear at uv (F108), 1 unjittered bilinear, 2 guided; 8 alpha 0, 9/10 view F108/guided alpha
+    vec2 jitter;     // this frame's jitter in render pixels (content shifted by +jitter)
+};
+
+vec4 SceneBilinear(vec2 uv) {
+    const ivec2 size = textureSize(scene, 0);
+    const vec2 p = uv * vec2(size) - 0.5;
+    const ivec2 i = ivec2(floor(p));
+    const vec2 f = p - vec2(i);
+    const ivec2 hi = size - 1;
+    const vec4 a00 = texelFetch(scene, clamp(i, ivec2(0), hi), 0);
+    const vec4 a10 = texelFetch(scene, clamp(i + ivec2(1, 0), ivec2(0), hi), 0);
+    const vec4 a01 = texelFetch(scene, clamp(i + ivec2(0, 1), ivec2(0), hi), 0);
+    const vec4 a11 = texelFetch(scene, clamp(i + ivec2(1, 1), ivec2(0), hi), 0);
+    return mix(mix(a00, a10, f.x), mix(a01, a11, f.x), f.y);
+}
+
+// lbp3 F116 SRALPHA=2: the scene alpha (render size, aliased: the upscaler only sees RGB) upsampled
+// with the upscaled RGB as the guide (joint bilateral, 4x4 render texels around the unjittered
+// position): an output pixel takes the alpha of the render texels whose colour it has, so the alpha
+// edge follows the anti-aliased colour edge instead of a stretched render-pixel staircase.
+float GuidedAlpha(vec2 uv, vec3 guide, float fallback) {
+    const ivec2 size = textureSize(scene, 0);
+    const vec2 p = uv * vec2(size) - 0.5;
+    const ivec2 i = ivec2(floor(p));
+    const ivec2 hi = size - 1;
+    float sum = 0.0, wsum = 0.0;
+    for (int y = -1; y <= 2; ++y) {
+        for (int x = -1; x <= 2; ++x) {
+            const ivec2 t = i + ivec2(x, y);
+            const vec2 d = abs(vec2(t) - p);
+            const float ws = max(0.0, 1.0 - d.x / 1.5) * max(0.0, 1.0 - d.y / 1.5);
+            if (ws <= 0.0) {
+                continue;
+            }
+            const vec4 c = texelFetch(scene, clamp(t, ivec2(0), hi), 0);
+            const vec3 e = clamp(c.rgb, 0.0, 1.0) - guide;
+            const float w = ws * exp(-dot(e, e) * 50.0); // sigma 0.1
+            sum += w * c.a;
+            wsum += w;
+        }
+    }
+    return wsum > 1e-4 ? sum / wsum : fallback;
+}
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 size = imageSize(result);
+    if (any(greaterThanEqual(pixel, size))) {
+        return;
+    }
+    const vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
+    vec3 color = imageLoad(upscaled, pixel).rgb;
+    // lbp3 F116: the scene was drawn shifted by the jitter; its alpha is read where the upscaler's
+    // (unjittered) RGB is, so the alpha mask does not move against the picture every present.
+    const vec2 auv = alpha_mode == 1u || alpha_mode == 2u ? uv + jitter / vec2(textureSize(scene, 0)) : uv;
+    vec4 scene_px = SceneBilinear(auv);
+    if (alpha_mode == 2u) {
+        scene_px.a = GuidedAlpha(auv, clamp(color, 0.0, 1.0), scene_px.a);
+    }
+    if (alpha_mode == 8u) {
+        scene_px.a = 0.0;
+    }
+    if (alpha_mode == 9u) {
+        color = vec3(SceneBilinear(uv).a); // diagnostic: the F108 alpha as grey
+    }
+    if (alpha_mode == 10u) {
+        const vec2 juv = uv + jitter / vec2(textureSize(scene, 0));
+        color = vec3(GuidedAlpha(juv, clamp(color, 0.0, 1.0), SceneBilinear(juv).a)); // the guided alpha
+    }
+    if (mode == 3) {
+        color = scene_px.rgb; // LBP3_SR_DEBUG=2: the redirect without the upscaler
+    }
+    if (mode == 2) {
+        const ivec2 msize = textureSize(motion, 0);
+        const ivec2 source = min(ivec2(uv * vec2(msize)), msize - 1);
+        const vec2 mv = texelFetch(motion, source, 0).rg;
+        const float luma = dot(min(color, vec3(1.0)), vec3(0.3, 0.6, 0.1));
+        color = vec3(luma * 0.3) + vec3(clamp(abs(mv) / 8.0, 0.0, 1.0), 0.0);
+    }
+    if (mode == 4) {
+        imageStore(result, pixel, vec4(1.0, 0.0, 0.0, 1.0)); // LBP3_SR_DEBUG=3: constant red
+        return;
+    }
+    imageStore(result, pixel, vec4(clamp(color, 0.0, 1.0), scene_px.a));
+}

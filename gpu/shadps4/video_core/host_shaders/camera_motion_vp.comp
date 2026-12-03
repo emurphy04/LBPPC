@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// lbp3: camera motion vectors for games whose constants hold one world-to-clip matrix
+// (LittleBigPlanet 3: the main geometry vertex shader's first 16 floats, docs/upscaler.md).
+// The pixel's unjittered clip position (NDC xy, depth) goes through
+// reproject = previous view-projection * inverse(current view-projection).
+// Output: pixels, previous minus current (the convention of camera_motion.comp).
+// mode 1 (LBP3_OBJ_MV, vk_object_motion.cpp): the per-vertex object vectors of the scene draws
+// replace the camera vector where their stored depth is the final depth (moving objects:
+// Sackboy, sackbots, platforms; vertices are CPU-deformed world positions).
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform texture2D depth_tex;                  // D32, 0..1 (D3D clip z)
+layout(binding = 1, rg16f) uniform writeonly image2D motion_img;  // render size, pixels
+// Render size: rg pixels, b valid (1, or 2 when the draw's vertices changed since last frame:
+// a moving object; rewritten as 1.5 / 2 = used by this compose, for the debug view), a depth.
+#ifdef OBJ_TEX
+// lbp3 F113 MVTEX: read-only variant (no debug write-back): the object image as a sampled texture.
+layout(binding = 2) uniform texture2D object_tex;
+#define LOAD_OBJECT(p) texelFetch(object_tex, p, 0)
+#else
+layout(binding = 2, rgba32f) uniform image2D object_img;
+#define LOAD_OBJECT(p) imageLoad(object_img, p)
+#endif
+
+layout(push_constant) uniform Constants {
+    mat4 reproject;    // column-major (GLSL): previous clip from current clip
+    vec2 size;         // pixels
+    vec2 jitter;       // this frame's viewport shift in render pixels (x right, y down)
+    uint mode;         // bit 0: object vectors valid; bit 1: write the debug mark back (lbp3 F103)
+    float object_y;    // 1 or -1: sign of the object vectors' y (LBP3_OBJ_MV_FLIPY)
+};
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= int(size.x) || pixel.y >= int(size.y)) {
+        return;
+    }
+    const float depth = texelFetch(depth_tex, pixel, 0).r;
+    const vec2 uv = (vec2(pixel) + 0.5) / size;
+    // Depth was rasterised through the shifted viewport: undo the shift so FSR gets the
+    // camera's motion alone (the jitter is passed to it separately).
+    const vec2 scene_uv = uv - jitter / size;
+    const vec4 clip = vec4(scene_uv.x * 2.0 - 1.0, 1.0 - scene_uv.y * 2.0, depth, 1.0);
+    const vec4 previous = reproject * clip;
+    vec2 motion = vec2(0.0);
+    if (previous.w > 1e-6) {
+        const vec2 prev_ndc = previous.xy / previous.w;
+        const vec2 prev_uv = vec2(prev_ndc.x * 0.5 + 0.5, 0.5 - prev_ndc.y * 0.5);
+        motion = (prev_uv - scene_uv) * size;
+    }
+    if ((mode & 1u) != 0u) {
+        const vec4 object_motion = LOAD_OBJECT(pixel);
+        // A later uninstrumented draw may have covered the pixel: its depth then differs.
+        const float threshold = max(1e-7, abs(depth) * 4e-7);
+        if (object_motion.b > 0.99 && abs(object_motion.a - depth) <= threshold &&
+            !any(isnan(object_motion.rg)) && !any(isinf(object_motion.rg))) {
+            const vec2 object = vec2(object_motion.r, object_motion.g * object_y);
+            const bool moving = object_motion.b > 1.75;
+            motion = object;
+            // lbp3 F103 MVSTORE: the mark is only for the debug view / dumps, whose test (b > 0.99)
+            // it does not change; without them it is not written (16 B per object pixel).
+#ifndef OBJ_TEX
+            if ((mode & 2u) != 0u) {
+                imageStore(object_img, pixel, vec4(object_motion.rg, moving ? 2.0 : 1.5, object_motion.a));
+            }
+#endif
+        }
+    }
+    if (any(isnan(motion)) || any(isinf(motion))) {
+        motion = vec2(0.0);
+    }
+    imageStore(motion_img, pixel, vec4(motion, 0.0, 0.0));
+}

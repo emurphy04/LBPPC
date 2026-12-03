@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
 #include "common/logging/log.h"
 #include "shader_recompiler/resource.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
@@ -15,13 +16,12 @@ namespace VideoCore {
 vk::ImageViewType ConvertImageViewType(AmdGpu::ImageType type) {
     switch (type) {
     case AmdGpu::ImageType::Color1D:
-        return vk::ImageViewType::e1D;
-    case AmdGpu::ImageType::Color1DArray:
-        return vk::ImageViewType::e1DArray;
     case AmdGpu::ImageType::Color2D:
     case AmdGpu::ImageType::Color2DMsaa:
         return vk::ImageViewType::e2D;
+    case AmdGpu::ImageType::Color1DArray:
     case AmdGpu::ImageType::Color2DArray:
+    case AmdGpu::ImageType::Cube:
         return vk::ImageViewType::e2DArray;
     case AmdGpu::ImageType::Color3D:
         return vk::ImageViewType::e3D;
@@ -34,12 +34,13 @@ bool IsViewTypeCompatible(AmdGpu::ImageType view_type, AmdGpu::ImageType image_t
     switch (view_type) {
     case AmdGpu::ImageType::Color1D:
     case AmdGpu::ImageType::Color1DArray:
-        return image_type == AmdGpu::ImageType::Color1D;
     case AmdGpu::ImageType::Color2D:
     case AmdGpu::ImageType::Color2DArray:
     case AmdGpu::ImageType::Color2DMsaa:
     case AmdGpu::ImageType::Color2DMsaaArray:
-        return image_type == AmdGpu::ImageType::Color2D || image_type == AmdGpu::ImageType::Color3D;
+    case AmdGpu::ImageType::Cube:
+        return image_type == AmdGpu::ImageType::Color1D ||
+               image_type == AmdGpu::ImageType::Color2D || image_type == AmdGpu::ImageType::Color3D;
     case AmdGpu::ImageType::Color3D:
         return image_type == AmdGpu::ImageType::Color3D;
     default:
@@ -89,7 +90,15 @@ ImageViewInfo::ImageViewInfo(const AmdGpu::DepthBuffer& depth_buffer, AmdGpu::De
     type = range.extent.layers > 1 ? AmdGpu::ImageType::Color2DArray : AmdGpu::ImageType::Color2D;
 }
 
+// The module's load address, for return addresses as offsets: the PE image base, or on Linux the ELF header the
+// linker places at the start of libbbgpu.so.
+#ifdef _WIN32
 extern "C" char __ImageBase;
+#define BB_MODULE_BASE (&__ImageBase)
+#else
+extern "C" char __ehdr_start;
+#define BB_MODULE_BASE (&__ehdr_start)
+#endif
 ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info_,
                      const Image& image)
     : info{info_} {
@@ -132,11 +141,37 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
             std::printf("lbppc: colour view %d of depth image %d at %#llx (storage %d), from %p %p %p\n",
                         int(format), int(image.info.pixel_format),
                         (unsigned long long)image.info.guest_address, int(info.is_storage),
-                        (void*)((char*)__builtin_return_address(0) - (char*)&__ImageBase), nullptr, nullptr);
+                        (void*)((char*)__builtin_return_address(0) - (char*)BB_MODULE_BASE), nullptr, nullptr);
         }
     }
 
-    // bbport: storage writes never convert to sRGB and sRGB formats cannot be storage images
+    // lbp3 (sgdc3 553bcf9): LBP3 binds its D32S8 depth/stencil surface through a plain color
+    // T# (RGBA8) to read the packed depth/stencil word. Vulkan cannot alias a color view onto a
+    // depth/stencil image: the format matches neither aspect and the view keeps DEPTH|STENCIL,
+    // which is invalid for sampling; NVIDIA hangs the GPU (TDR) or loses the device on it. Views
+    // in the image's own format (the depth-target attachments) stay untouched; a true color
+    // alias becomes a depth-only view swizzled to zero (neutral for the masks it carries).
+    vk::ComponentMapping components = info.mapping;
+    if ((aspect & vk::ImageAspectFlagBits::eDepth) &&
+        (aspect & vk::ImageAspectFlagBits::eStencil) && format != image.info.pixel_format) {
+        static std::atomic<u32> reported{0};
+        if (reported.fetch_add(1, std::memory_order_relaxed) < 4) {
+            LOG_WARNING(Render_Vulkan,
+                        "Coercing incompatible view format {} on depth/stencil image {:#x} to a "
+                        "zeroed depth view",
+                        vk::to_string(format), image.info.guest_address);
+        }
+        format = image.info.pixel_format;
+        aspect = vk::ImageAspectFlagBits::eDepth;
+        components = vk::ComponentMapping{
+            .r = vk::ComponentSwizzle::eZero,
+            .g = vk::ComponentSwizzle::eZero,
+            .b = vk::ComponentSwizzle::eZero,
+            .a = vk::ComponentSwizzle::eZero,
+        };
+    }
+
+    // lbp3: storage writes never convert to sRGB and sRGB formats cannot be storage images
     // (AMD's driver loses the device on such a view; NVIDIA tolerates it): write through the
     // UNORM format, which stores the same bytes.
     if (info.is_storage) {
@@ -166,7 +201,7 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
         .image = image.GetImage(),
         .viewType = ConvertImageViewType(info.type),
         .format = instance.GetSupportedFormat(format, image.format_features),
-        .components = info.mapping,
+        .components = components,
         .subresourceRange{
             .aspectMask = aspect,
             .baseMipLevel = info.range.base.level,

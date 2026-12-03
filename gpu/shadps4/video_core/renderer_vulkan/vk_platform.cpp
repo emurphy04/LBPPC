@@ -66,8 +66,10 @@ vk::SurfaceKHR CreateSurface(vk::Instance instance, const Frontend::WindowSDL& e
 
 #if defined(VK_USE_PLATFORM_WIN32_KHR)
     if (window_info.type == Frontend::WindowSystemType::Windows) {
+        // lbppc: the module's handle, as Vulkan requires (VUID-VkWin32SurfaceCreateInfoKHR-
+        // hinstance-01307): a null one is ignored by some drivers, not by every one.
         const vk::Win32SurfaceCreateInfoKHR win32_ci = {
-            .hinstance = nullptr,
+            .hinstance = GetModuleHandleW(nullptr),
             .hwnd = static_cast<HWND>(window_info.render_surface),
         };
 
@@ -288,9 +290,10 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
 
     const auto layers = GetInstanceLayers(enable_validation, enable_crash_diagnostic);
     auto extensions = GetLayerExtensions(GetInstanceExtensions(window_type, true), layers);
-    // bbport: DLSS (optional bridge DLL) needs its own instance extensions.
-    if (Dlss* dlss = Dlss::Get()) {
-        dlss->AppendInstanceExtensions(extensions);
+    // lbp3: DLSS (optional bridge DLL) needs its own instance extensions. (Their XeSS bridge comes
+    // with step G3; LBPPC's vk_dlss has no XeSS instance.)
+    if (Dlss* vendor = Dlss::Get()) {
+        vendor->AppendInstanceExtensions(extensions);
     }
 
     const vk::ApplicationInfo application_info = {

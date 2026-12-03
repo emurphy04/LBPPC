@@ -399,3 +399,82 @@
 397|Opdateringen læses fra sin egen mappe: dine spil- og opdateringsmapper forbliver, som de er
 398|{folder} er DLC til den {region} version af LittleBigPlanet 3 ({id}). LBPPC skal bruge den amerikanske eller europæiske version ({ids}) og dens DLC.
 399|Den opdatering er til {update}, men spillet er {game}. Vælg opdateringen til samme udgave.
+400|Nyt gemt spil...
+401|Omdøb eller slet {name}
+402|Nyt gemt spil
+403|Dets fremskridt ligger i sin egen mappe. Når det slettes, gemmes en kopi i user\save_backups, så det kan hentes tilbage.
+404|Et nyt gemt spil starter LittleBigPlanet 3 forfra. Dine andre gemte spil forbliver, som de er. Indstillinger, DLC og din onlinekonto deles.
+405|Navn
+406|Gemt spil
+407|Omdøb / slet
+408|Gemt spil: {name}
+409|1 til 24 bogstaver, tal, mellemrum, - eller _.
+410|Omdøb
+411|Opret
+412|Slet
+413|Tryk på Slet igen for at slette {name}. En kopi gemmes i user\save_backups.
+414|Separate fremskridt. Indstillinger, DLC og din onlinekonto deles.
+415|Hoved
+416|Luk spillet, før du skifter gemt spil
+417|Det gemte spil kunne ikke skiftes: {error}
+418|Denne mappe indeholder kun en pakkes systemfiler ({size} MB: param.sfo, npbind.dat og lignende) og ingen af dens spilfiler. En komplet mappe med opdatering 1.28 fylder omkring 1,3 GB, med eboot.bin og patch_001.farc i.
+419|Dens deltainfo-filer markerer den som en deltaopdatering: den indeholder kun ændringerne fra versionen før, som en PS4 anvender ved installationen, så den kan ikke bruges alene. LBPPC skal bruge den komplette opdatering 1.28.
+420|Filerne fra opdatering 1.28 er ikke i dit spil (mangler: {count}, blandt andet patch_001.farc, 1,2 GB). Vælg den komplette mappe med opdatering 1.28: omkring 1,3 GB, med eboot.bin og patch_001.farc i.
+421|Din kopi har {have} GB af de {want} GB, LittleBigPlanet 3 1.28 fylder (mangler: {count}, for eksempel {file}). Udpakningen stoppede halvvejs eller sprang filer over: pak spillet ud igen, og tjek, at der er nok ledig plads.
+422|Et navn på et gemt spil har 1 til 24 bogstaver, tal, mellemrum, - eller _, og starter med et bogstav eller et tal.
+423|Windows tillader ikke det navn. Vælg et andet.
+424|Der findes allerede et gemt spil med navnet {name}.
+425|Det gemte spil Hoved kan ikke omdøbes.
+426|Det gemte spil Hoved kan ikke slettes.
+427|Der er intet gemt spil med navnet {name}.
+428|Genvej på skrivebordet oprettet: den starter spillet uden launcheren
+429|Genvej
+430|Genvejen kunne ikke oprettes: {error}
+431|Downloaden er ikke et LBPPC-AppImage: ikke installeret.
+432|LBPPC kunne ikke erstatte {name} ({error}). Hent den nye version fra udgivelsessiden i stedet.
+433|Log ind med lbppc.com
+434|Afslut login i din browser...
+435|Logget ud.
+436|Logget ind via lbppc.com som {name}.
+437|Log ud
+438|8 tegn eller flere. Andre enheder, der er logget ind på kontoen, skal logge ind igen.
+439|Skriv først din nuværende adgangskode i feltet Adgangskode, eller nulstil den via e-mail.
+440|Skift adgangskode
+441|Glemt den? Nulstil via e-mail
+442|En ny adgangskode til {name}. Det er den, du skal bruge overalt: her, i spillet og på lbppc.com.
+443|Ny adgangskode
+444|Ny adgangskode igen
+445|Onlinekonto
+446|Skifter adgangskode...
+447|Vis
+448|Ryd shader-cachen
+449|De to nye adgangskoder er ikke ens.
+450|Skriv dit onlinenavn først.
+451|Adgangskoden er skiftet. Brug den nye i launcheren, i spillet og på lbppc.com.
+452|Slet shader-cachen?\n\nSpillet bygger den igen, næste gang det starter: forvent lidt hakken de første minutter. Dine gemte spil røres ikke.
+453|Shader-cachen er ryddet. Den bygges igen, næste gang du trykker på Spil.
+454|Adgangskoden kunne ikke skiftes: {error}
+455|Adgangskoden kunne ikke skiftes.
+456|Skjul
+457|Luk spillet, før du rydder shader-cachen.
+458|Shader-cachen er allerede tom.
+459|Shader-cachen kunne ikke ryddes: {error}
+460|{count} stemmefiler ({languages}) mangler eller er anderledes: kun nødvendige for at spille på det sprog (hvor en mangler, bruges den engelske stemme).
+461|{file} er anderledes end i 1.28 (beskadiget eller ændret)
+462|Spilfiler: {problems}. For eksempel: {example}. {what}
+463|{count} sprog
+464|{file} mangler
+465|{file} hedder {found} i din kopi (Linux skelner mellem store og små bogstaver: omdøb den)
+466|{file} er {found} byte, i 1.28 er den {expected}
+467|{file} kunne ikke læses (en fejl i disken, netværksdrevet eller antivirusprogrammet)
+468|Pak den ud igen fra samme kilde, eller tjek drevet.
+469|Også {count} andre filer: for eksempel {file}.
+470|eboot.bin er stadig krypteret, som i en pakke direkte fra PlayStation Store: den kan ikke køre på en pc. LBPPC skal bruge dit spil og dets opdatering 1.28 dumpet fra din egen PS4, hvor de bliver dekrypteret.
+471|eboot.bin er ikke den fra LittleBigPlanet 3 1.28 (det er en anden version). Vælg mappen med opdatering 1.28, og tjek, at dens eboot.bin fulgte med.
+472|eboot.bin er fra 1.28, men ændret nogle steder (af en patch, et mod eller et værktøj, der byggede pakken om). LBPPC's rettelser er lavet til den uændrede fil, og ændrede filer er gået ned ved start: brug eboot.bin fra en uændret opdatering 1.28.
+473|eboot.bin kan ikke læses som et PS4-program: den er beskadiget eller afkortet. Pak opdatering 1.28 ud igen.
+474|{count} kunne ikke læses
+475|{count} med andre store/små bogstaver
+476|Omdøb dem, som spillet kalder dem, eller pak ud med et værktøj, der bevarer navnene.
+477|Pak spillet og opdatering 1.28 ud igen.
+478|Ingen eboot.bin i denne mappe. "{name}" er en del af en download, som Google Drive har delt op i flere zip-filer: pak alle dele ud i den samme mappe, og vælg så mappen med eboot.bin i.

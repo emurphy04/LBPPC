@@ -216,6 +216,49 @@ void runtime_file_configure(const char *app0,const char *user) {
         runtime_file_mount(guest,path);
     }
 }
+/* lbppc (#52): the PS4 finds game files whatever their capital letters (/app0/Chunk1_001.farc is chunk1_001.farc);
+ * Linux file systems tell them apart, and some extraction tools change them. A game file path that doesn't exist as
+ * written is looked up again one part at a time, each part that isn't there replaced by the directory entry that
+ * differs from it only in case (the same length, so in place). The first `keep` bytes (the mount's host folder) are
+ * left as they are. Returns 1 when the path exists afterwards; on Windows (no case) 0 without looking. */
+#ifdef _WIN32
+static int fold_case(char *path,size_t keep) { (void)path; (void)keep; return 0; }
+#else
+#include <strings.h>
+static int fold_case(char *path,size_t keep) {
+    size_t n=strlen(path);
+    if (keep>n) return 0;
+    HostStat s;
+    for (size_t at=keep;at<n;) {
+        while (path[at]=='/') ++at;
+        if (at>=n) break;
+        size_t end=at;
+        while (end<n && path[end]!='/') ++end;
+        const char saved=path[end];
+        path[end]=0;
+        int found=!host_stat(path,&s);
+        if (!found) {
+            /* the parent: everything before this part */
+            char parent[1024];
+            if (at>=sizeof(parent)) { path[end]=saved; return 0; }
+            memcpy(parent,path,at); parent[at]=0;
+            if (!at) snprintf(parent,sizeof(parent),".");
+            DIR *dir=opendir(parent);
+            struct dirent *entry;
+            while (dir && !found && (entry=readdir(dir)))
+                if (strlen(entry->d_name)==end-at && !strcasecmp(entry->d_name,path+at)) {
+                    memcpy(path+at,entry->d_name,end-at);
+                    found=1;
+                }
+            if (dir) closedir(dir);
+        }
+        path[end]=saved;
+        if (!found) return 0;
+        at=end;
+    }
+    return !host_stat(path,&s);
+}
+#endif
 /* Resolve a guest path to a host path; returns 0 or a host errno. */
 static int translate_path(const char *guest,char *out,size_t size,int overlay) {
     if (!guest || !*guest) return ENOENT;
@@ -231,14 +274,26 @@ static int translate_path(const char *guest,char *out,size_t size,int overlay) {
         if (!strncmp(buffer,mounts[i].guest,n) && (buffer[n]=='/' || !buffer[n]) && n>best) { best=n; m=&mounts[i]; }
     }
     int result=0, app0=0;
+    size_t host_length=0;
     if (!m) result=ENOENT;
     else if ((size_t)snprintf(out,size,"%s%s",m->host,buffer+best)>=size) result=ENAMETOOLONG;
-    else app0=!strcmp(m->guest,"/app0") || !strcmp(m->guest,"/hostapp");
+    else {
+        app0=!strcmp(m->guest,"/app0") || !strcmp(m->guest,"/hostapp");
+        host_length=strlen(m->host);
+    }
     pthread_mutex_unlock(&lock);
+    int found=0;
     if (!result && app0 && overlay && update_root[0]) {
         char candidate[1024]; HostStat file;
         if ((size_t)snprintf(candidate,sizeof(candidate),"%s%s",update_root,buffer+best)<sizeof(candidate) &&
-            !host_stat(candidate,&file) && (size_t)snprintf(out,size,"%s",candidate)>=size) result=ENAMETOOLONG;
+            (!host_stat(candidate,&file) || fold_case(candidate,strlen(update_root)))) {
+            found=1;
+            if ((size_t)snprintf(out,size,"%s",candidate)>=size) result=ENAMETOOLONG;
+        }
+    }
+    if (!result && app0 && !found) {
+        HostStat file;
+        if (host_stat(out,&file)) fold_case(out,host_length);
     }
     if (!result && strstr(out,"/dvdroot_ps4/")) {
         const char *language=getenv("BB_LANGUAGE");
@@ -282,7 +337,44 @@ static int translate_path(const char *guest,char *out,size_t size,int overlay) {
     if (result==ENOENT) fprintf(stderr,"Runtime: no mount for guest path %s\n",guest);
     return result;
 }
-static int translate(const char *guest,char *out,size_t size) { return translate_path(guest,out,size,1); }
+/* LBP3's voices for a language the copy doesn't have (#35: the US copy carries only English and French story voices,
+ * so in Spanish, German and the rest the characters were silent): the English recording instead of nothing. Only
+ * paths that don't exist are changed:
+ *   /gamedata/audio/<language>/<bank>_<xxx>.fsb   -> /gamedata/audio/<bank>_eng.fsb
+ *   /gamedata/audio/<language>/<bank>.fsb         -> /gamedata/audio/<bank>.fsb
+ *   /gamedata/audio/dialogue/<language>/<rest>    -> /gamedata/audio/dialogue/<rest>  */
+static int english_voice(const char *guest,char *english,size_t size) {
+    static const char *languages[]={"arabic","braz_portuguese","danish","dutch","finnish","french","german","italian",
+        "latam_spanish","norwegian","polish","portuguese","russian","spanish","swedish"};
+    const char *audio=strstr(guest,"/gamedata/audio/");
+    if (!audio) return 0;
+    const char *rest=audio+strlen("/gamedata/audio/");
+    int dialogue=!strncmp(rest,"dialogue/",9);
+    const char *folder=dialogue ? rest+9 : rest;
+    for (size_t i=0;i<sizeof(languages)/sizeof(*languages);++i) {
+        size_t n=strlen(languages[i]);
+        if (strncmp(folder,languages[i],n) || folder[n]!='/') continue;
+        const char *file=folder+n+1;
+        if (!*file || (!dialogue && strchr(file,'/'))) return 0;
+        int keep=(int)(folder-guest); /* everything before the language folder */
+        size_t len=strlen(file);
+        if (!dialogue && len>8 && file[len-8]=='_' && !strcmp(file+len-4,".fsb"))
+            return (size_t)snprintf(english,size,"%.*s%.*s_eng.fsb",keep,guest,(int)(len-8),file)<size;
+        return (size_t)snprintf(english,size,"%.*s%s",keep,guest,file)<size;
+    }
+    return 0;
+}
+static int translate(const char *guest,char *out,size_t size) {
+    int result=translate_path(guest,out,size,1);
+    char english[1024], english_host[1024]; HostStat file;
+    if (!result && host_stat(out,&file) && english_voice(guest,english,sizeof(english)) &&
+        !translate_path(english,english_host,sizeof(english_host),1) && !host_stat(english_host,&file) &&
+        (size_t)snprintf(out,size,"%s",english_host)<size) {
+        static int told;
+        if (!told++) printf("Runtime: this copy has no voices for the language, English voices instead (%s)\n",guest);
+    }
+    return result;
+}
 static int game_path(const char *p);
 static Listing *list_directory(const char *path);
 static void free_listing(Listing *l);
@@ -572,7 +664,8 @@ static int64_t do_open(const char *guest,int flags,int mode) {
     snprintf(files[fd].path,sizeof(files[fd].path),"%s",guest);
     ++opens;
     pthread_mutex_unlock(&lock);
-    if (audio_trace() && strstr(guest,"sound/")) printf("Audio trace: open(%s) -> fd %d, %lld bytes\n",guest,fd,(long long)s.st_size);
+    if (audio_trace() && (strstr(guest,"sound/") || strstr(guest,"/audio/"))) /* Bloodborne's sound/, LBP3's audio/ */
+        printf("Audio trace: open(%s) -> fd %d, %lld bytes\n",guest,fd,(long long)s.st_size);
     const char *mod_trace=getenv("BB_MOD_TRACE"), *mod_root=getenv("BB_MODS_DIR");
     if (mod_trace && mod_trace[0]=='1' && mod_root) {
         char actual[PATH_MAX],root[PATH_MAX];
@@ -887,6 +980,25 @@ uintptr_t runtime_file_resolve(const char *name) { return RUNTIME_LOOKUP(exports
 /* Host-side helpers for other modules (e.g. SaveData, Fios). */
 int64_t runtime_file_open(const char *p,int f,int m) { return do_open(p,f,m); }
 int64_t runtime_file_close(int fd) { return do_close(fd); }
+/* From LittleBigPlanet 3 PC (merge step S1; their Discord status): the file name of an open Bink movie (.bik, not the
+ * placeholder empty_video.bik), i.e. a movie is playing; 0 when none is open. */
+int runtime_file_open_movie(char *name, size_t size) {
+    int found=0;
+    pthread_mutex_lock(&lock);
+    for (int i=0;i<MAX_FILES && !found;++i) {
+        const File *f=&files[i];
+        if (!f->used) continue;
+        const size_t n=strlen(f->path);
+        if (n<4 || strcasecmp(f->path+n-4,".bik")) continue;
+        const char *base=f->path+n;
+        while (base>f->path && base[-1]!='/' && base[-1]!='\\') --base;
+        if (!strcasecmp(base,"empty_video.bik")) continue;
+        if (name && size) snprintf(name,size,"%s",base);
+        found=1;
+    }
+    pthread_mutex_unlock(&lock);
+    return found;
+}
 int64_t runtime_file_read(int fd,void *b,uint64_t n) { return do_read(fd,b,n); }
 int64_t runtime_file_pread(int fd,void *b,uint64_t n,int64_t o) { return do_pread(fd,b,n,o); }
 int64_t runtime_file_write(int fd,const void *b,uint64_t n) { return do_write(fd,b,n); }

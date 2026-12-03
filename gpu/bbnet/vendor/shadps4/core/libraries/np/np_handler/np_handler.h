@@ -405,6 +405,11 @@ private:
     // Transparent reconnect after a network drop
     // false: online is off (nothing to reconnect to), the caller tells the game now.
     bool MarkForReconnect(s32 user_id);
+    // bbport: a sign-in refused as already signed in: tried again quietly (kAlreadyInQuiet).
+    // false: no more quiet retries, the caller reports the failure.
+    bool ScheduleAlreadyInRetry(s32 user_id);
+    // lbppc (#91): the start's sign-in failed: the game hears SignedOut, goes on offline.
+    void TellGameOffline();
     void TryReconnect();
     // bbport: SignedOut for drops whose reconnect missed kSignedOutGrace. Its own thread: a
     // reconnect attempt holds the worker for up to a minute and more.
@@ -533,6 +538,10 @@ private:
         // game_told once it has (then the reconnect brings SignedIn).
         std::chrono::steady_clock::time_point tell_game_at{};
         bool game_told = false;
+        // bbport: LoginAlreadyLoggedIn retried quietly until then (ScheduleAlreadyInRetry);
+        // already_in_only: the entry was made for that (a sign-in, not a drop).
+        std::chrono::steady_clock::time_point already_in_until{};
+        bool already_in_only = false;
     };
     std::unordered_map<s32, ReconnectState> m_reconnect;
 

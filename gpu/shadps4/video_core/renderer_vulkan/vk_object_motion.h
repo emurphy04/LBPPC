@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// bbport: object motion vectors for temporal upscaling (docs/ROADMAP.md, step 1).
+// lbp3: object motion vectors for temporal upscaling.
 //
 // G-buffer shaders preserve clip positions for the exact indexed range of each draw.
 // Matching includes vertex streams, index contents and base offsets. A missing match falls
@@ -30,7 +30,8 @@ public:
     }
 
     using DrawInfo = Motion::Draw;
-    u32 PrepareDraw(const DrawInfo& draw);
+    /// `moving`: the draw's vertex data changed since last frame (debug view only).
+    u32 PrepareDraw(const DrawInfo& draw, bool moving = false);
     /// Small skeletons: whether the bone palette changed (Motion::History::Moving).
     bool Moving(const Motion::History::GateKey& key, u64 palette) {
         return history.Moving(key, palette);
@@ -44,6 +45,12 @@ public:
 
     /// Rendering of a motion pipeline: the motion attachment (render-target size).
     void Attach(RenderState& state, u32 width, u32 height);
+    /// lbp3 LBP3: a motion pipeline drawing outside the scene targets (bakes, render-to-texture)
+    /// still needs an attachment in slot 7: a scratch image of that size, never read.
+    void AttachScratch(RenderState& state, u32 width, u32 height);
+    /// lbp3 LBP3: per-draw diagnostics (LBP3_OBJ_MV_LOG), last PrepareDraw's history result.
+    [[nodiscard]] u32 LastFlags() const noexcept { return last_flags; }
+    [[nodiscard]] u64 Frame() const noexcept { return frame; }
 
     /// Start of a frame (display pass).
     void OnFrameStart();
@@ -89,6 +96,15 @@ private:
     vk::UniqueImageView view;
     u32 image_width = 0, image_height = 0;
     bool written = false; ///< this frame's vectors are in the image
+    u32 last_flags = 0;
+    struct Scratch {
+        VideoCore::UniqueImage image;
+        vk::UniqueImageView view;
+        u32 width = 0, height = 0;
+        bool initialized = false;
+    };
+    std::array<Scratch, 4> scratch_targets;
+    u32 scratch_next = 0;
     vk::ImageLayout image_layout = vk::ImageLayout::eUndefined;
     // Keep alternate render-target sizes resident; at most four images including the active one.
     struct CachedImage {
