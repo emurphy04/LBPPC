@@ -1,5 +1,7 @@
 /* lbppc: the game process's sandbox (Windows; on Linux the list of the game's places, for bubblewrap in
  * runtime_container.c, and the check that it runs inside). */
+/* Linux: realpath, readlink, lstat, strdup, syscall, O_CLOEXEC under the build's -std=c11 */
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

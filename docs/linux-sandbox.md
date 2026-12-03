@@ -217,3 +217,13 @@ nothing, when the main thread is attached:
    `0` and no variable play outside. The launcher's Linux page itself not yet seen on a Linux desktop.
 5. The rest of the test plan; the limits above decided one by one (network namespace, microphone, Discord started
    later, hot-plugged `hidraw`).
+   First run of the real game, in WSL (Debian 13, kernel 6.18, WSLg; built with `build.sh` there, with Vulkan headers
+   newer than Debian's 1.4.309 and robin-map in `~/.local`), `LBPPC_APPCONTAINER=1`: it starts in the sandbox with
+   seccomp and Landlock, opens its window through Wayland, renders with llvmpipe (WSL offers Vulkan on the GPU only
+   through Mesa's dzn, which is Vulkan 1.2; the game needs 1.3), plays sound, and reaches the menus at up to 30 fps
+   (their limit). A DualSense passed to WSL over USB (usbipd-win) works: SDL opens it as a PS5 controller with its
+   motion sensors, through the `hidraw` and `/dev/input` given at the start. The build itself had failed before:
+   `runtime_container.c` and `runtime_sandbox.c` need `_GNU_SOURCE` under the game's `-std=c11` (`realpath`,
+   `syscall`, `O_CLOEXEC`...); the stand-in programs had been built without `-std=c11`. Then the game stops at
+   `STOP: fibers are implemented on Windows only` (`runtime_extra.c`, `sceFiberInitialize`): the Linux runtime has no
+   fibers yet, unrelated to the sandbox; nothing past that point has run on Linux. Nothing was refused in the log.

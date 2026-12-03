@@ -14,6 +14,8 @@
  * game does not start: it would otherwise run able to read all of the user's files, and only the log would say so.
  * It ends with CONTAINER_EXIT_CODE and a "STOP: Game isolation" line saying why; the launcher shows that line and
  * how to play without isolation (run.py passes the code on). */
+/* Linux: realpath, readlink, lstat, strdup, syscall, O_CLOEXEC under the build's -std=c11 */
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
