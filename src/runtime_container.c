@@ -179,6 +179,45 @@ static const char *bind_arguments(void) {
     return user;
 }
 
+/* The libraries of the Vulkan layers listed in folder (implicit_layer.d, explicit_layer.d): read only, when they are
+   outside the system (Steam's overlay in Steam's folder, a layer in the home folder). Only the "library_path" line is
+   read; a relative one is beside its list, which is bound already. */
+static void bind_layer_libraries(const char *folder) {
+    static const char *const kinds[] = {"implicit_layer.d", "explicit_layer.d"};
+    for (size_t k = 0; k < sizeof(kinds) / sizeof(*kinds); ++k) {
+        char dir_path[PATH_MAX];
+        snprintf(dir_path, sizeof(dir_path), "%s/%s", folder, kinds[k]);
+        DIR *d = opendir(dir_path);
+        if (!d) continue;
+        struct dirent *e;
+        while ((e = readdir(d))) {
+            const size_t n = strlen(e->d_name);
+            if (n < 6 || strcmp(e->d_name + n - 5, ".json")) continue;
+            char json[PATH_MAX + 300];
+            snprintf(json, sizeof(json), "%s/%s", dir_path, e->d_name);
+            FILE *f = fopen(json, "r");
+            if (!f) continue;
+            char line[PATH_MAX + 64];
+            while (fgets(line, sizeof(line), f)) {
+                const char *key = strstr(line, "\"library_path\"");
+                const char *colon = key ? strchr(key + 14, ':') : NULL;
+                const char *start = colon ? strchr(colon, '"') : NULL;
+                const char *end = start ? strchr(start + 1, '"') : NULL;
+                if (!end || start[1] != '/') continue;
+                char library[PATH_MAX];
+                snprintf(library, sizeof(library), "%.*s", (int)(end - start - 1), start + 1);
+                char *slash = strrchr(library, '/');
+                if (slash && slash != library && strncmp(library, "/usr/", 5)) {
+                    *slash = 0;
+                    bind_same("--ro-bind", library);
+                }
+            }
+            fclose(f);
+        }
+        closedir(d);
+    }
+}
+
 /* $XDG_RUNTIME_DIR inside: new and empty but for the Wayland, sound and Discord sockets. 1 when Wayland is there. */
 static int bind_sockets(void) {
     const char *runtime = getenv("XDG_RUNTIME_DIR");
@@ -274,27 +313,47 @@ void runtime_container_start(void) {
     const char *user = bind_arguments();
     add("--setenv"); add("LBPPC_SANDBOX_USER"); add(user); /* Landlock's list inside (runtime_sandbox.c) */
     if (!runtime_sandbox_prepare(user, bind_prepared)) give_up("the game's folders could not be made");
-    /* Vulkan layers the player installed (MangoHud, OBS's capture), read only. */
+    /* Vulkan layers the player installed (MangoHud, OBS's capture, Steam's overlay), read only, with their libraries;
+       the system's (/usr/share/vulkan, /etc/vulkan) are there already. */
     const char *home = getenv("HOME");
     char path[PATH_MAX + 32];
-    if (home && *home) {
-        snprintf(path, sizeof(path), "%s/.local/share/vulkan", home);
+    const char *data_home = getenv("XDG_DATA_HOME");
+    if (data_home && *data_home) snprintf(path, sizeof(path), "%s/vulkan", data_home);
+    else if (home && *home) snprintf(path, sizeof(path), "%s/.local/share/vulkan", home);
+    else path[0] = 0;
+    if (*path && is_dir(path)) {
         bind_same("--ro-bind", path);
+        bind_layer_libraries(path);
     }
+    bind_layer_libraries("/usr/share/vulkan");
+    bind_layer_libraries("/etc/vulkan");
     /* The GPU drivers' own shader caches go in the game's cache folder (the home's .cache is not there). */
     char cache[PATH_MAX];
     snprintf(path, sizeof(path), "%s/cache/host", user);
     mkdir(path, 0755);
     if (realpath(path, cache)) { add("--setenv"); add("XDG_CACHE_HOME"); add(cache); }
     const int wayland = bind_sockets();
-    if (wayland) { /* no X11 at all: DISPLAY gone, /tmp/.X11-unix not there */
+    /* X11 asked for (gamescope, the Steam Deck's Game Mode, sets SDL_VIDEODRIVER=x11): kept. */
+    const char *asked = getenv("SDL_VIDEO_DRIVER");
+    if (!asked || !*asked) asked = getenv("SDL_VIDEODRIVER");
+    const int x11_asked = asked && !strncmp(asked, "x11", 3);
+    if (wayland && !x11_asked) { /* no X11 at all: DISPLAY gone, /tmp/.X11-unix not there */
         add("--unsetenv"); add("DISPLAY");
         add("--setenv"); add("SDL_VIDEO_DRIVER"); add("wayland");
     } else if (getenv("DISPLAY")) {
         add3("--ro-bind-try", "/tmp/.X11-unix", "/tmp/.X11-unix");
-        bind_same("--ro-bind", getenv("XAUTHORITY"));
-        fputs("Container: no Wayland, so the game gets the X11 display: isolation is weaker (an X11 program can see "
-              "and send the other windows' key presses)\n", stderr);
+        const char *xauthority = getenv("XAUTHORITY");
+        static char default_xauthority[PATH_MAX];
+        if ((!xauthority || !*xauthority) && home && *home) {
+            snprintf(default_xauthority, sizeof(default_xauthority), "%s/.Xauthority", home);
+            if (exists(default_xauthority)) {
+                xauthority = default_xauthority;
+                add("--setenv"); add("XAUTHORITY"); add(default_xauthority);
+            }
+        }
+        bind_same("--ro-bind", xauthority);
+        fprintf(stderr, "Container: the game gets the X11 display (%s): isolation is weaker there (an X11 program can "
+                        "see and send the other windows' key presses)\n", x11_asked ? "asked for" : "no Wayland");
     }
     add("--unsetenv"); add("DBUS_SESSION_BUS_ADDRESS");
     add("--setenv"); add("LBPPC_CONTAINER"); add("1");

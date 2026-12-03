@@ -1,6 +1,6 @@
 # Running the game in a sandbox on Linux (design)
 
-The Linux counterpart of `docs/appcontainer-broker.md`. Steps 1 and 2 of the work below are built, behind a development
+The Linux counterpart of `docs/appcontainer-broker.md`. Steps 1 to 3 of the work below are built, behind a development
 switch
 (`LBPPC_LINUX_SANDBOX=1`) until the launcher's Game isolation switch covers Linux (step 4).
 
@@ -76,7 +76,7 @@ Everything not listed does not exist inside. `DATA` is `LBPPC_DATA_DIR` (`~/.loc
 | `DATA/user/<each folder runtime_sandbox_prepare lists to write>` (`savedata`, `saves`, `cache`, `shader`, `log`, `temp0`, ...), `DATA/user/trophies.log`, `DATA/lbppc.ini`, `DATA/input.ini` | the player | read and write |
 | `DATA/user/<each folder it lists to read>` (`sys_modules`, `patches`, `cheats`, `custom_*`, `fonts`, `addcont`), `toggles.txt` | the player | read only |
 | `~/.cache/mesa_shader_cache*`, `~/.cache/nvidia`, `~/.cache/radv_builtin_shaders*` | the player | read and write, made first (the driver's own shader caches) |
-| `~/.local/share/vulkan`, `/usr/share/vulkan` | the player, the system | read only (Vulkan layers: MangoHud, OBS's capture, Steam's overlay) |
+| `~/.local/share/vulkan` (or `$XDG_DATA_HOME/vulkan`), `/usr/share/vulkan`, and the folder of each layer library they name outside `/usr` | the player, the system | read only (Vulkan layers: MangoHud, OBS's capture, Steam's overlay in Steam's folder) |
 
 Not there: `DATA/user/launcher.json`, `DATA/keys.json` (the trophy key), `DATA/user/online_keys`, `DATA/beta.env`,
 the rest of `$HOME` (documents, `.ssh`, browsers, Discord's and Steam's data), other drives under `/media` and
@@ -95,8 +95,9 @@ the rest of `$HOME` (documents, `.ssh`, browsers, Discord's and Steam's data), o
 Not there: the D-Bus session bus (`bus`), `systemd/`, `gnupg/`, the keyring, `ssh-agent`, Docker's or Podman's
 socket, any other program's.
 
-X11 only when there is no Wayland (an X11 session, a Steam Deck in Game Mode where gamescope gives X11): that X server's
-socket and the `XAUTHORITY` file. The log and the launcher say isolation is weaker there: an X11 client can read and
+X11 only when there is no Wayland (an X11 session) or when X11 is asked for (`SDL_VIDEO_DRIVER` or `SDL_VIDEODRIVER`
+starting with `x11`: gamescope, the Steam Deck's Game Mode, sets it): that X server's socket and the `XAUTHORITY` file
+(`~/.Xauthority` when the variable is not set). The log and the launcher say isolation is weaker there: an X11 client can read and
 send key presses to the other windows of that server.
 
 ## Devices
@@ -198,7 +199,14 @@ nothing, when the main thread is attached:
    same connect without Landlock's scope succeeds, checked apart), new files in `XDG_RUNTIME_DIR` and `/` (both
    writable tmpfs to bubblewrap, refused by Landlock); allowed new files in `user/temp` and `/tmp`, threads. Not yet
    run: the real game with the filter (a library that starts a program would now fail), older kernels' ABIs.
-3. Sockets and devices as above; the X11 case. Test plan 2, 3.
+3. Done: sockets and devices as above (most were in step 1); Vulkan layers' libraries outside `/usr`; X11 when asked
+   for. Tested in WSL (WSLg) with a stand-in program using SDL2 and Vulkan (WSL's Debian has no SDL3; not kept in the
+   tree), through `runtime_container_start` with seccomp and Landlock on: with Wayland, the Wayland video driver, a
+   window, a Vulkan instance, a Vulkan surface on the window and a device (llvmpipe: WSL's GPU is not offered to
+   Vulkan there), PulseAudio sound played (WSLg's `PULSE_SERVER` socket); with `SDL_VIDEODRIVER=x11`, the same through
+   X11 and the log's weaker-isolation line. PulseAudio's "no cookie file" note is harmless there (WSLg's server needs
+   none; a desktop's server takes the same user's socket credentials). Not testable in WSL: controllers (none can be
+   plugged in), Discord, a real GPU (NVIDIA, AMD), Steam's overlay, gamescope itself.
 4. Launcher: the Game isolation switch on Linux, its texts, `bwrap`'s message in the error box.
 5. The rest of the test plan; the limits above decided one by one (network namespace, microphone, Discord started
    later, hot-plugged `hidraw`).
