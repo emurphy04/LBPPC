@@ -21,6 +21,39 @@
 #include <string.h>
 #include "runtime.h"
 
+/* The environment the game gets inside: what it, SDL, the Vulkan loader, the GPU drivers, overlays and the C library
+   read; not the rest of the user's (tokens and keys other programs keep there), and not the two LBPPC values that
+   only run.py and the launcher use: the player's trophy key and the friends' names the log leaves out. */
+#ifdef _WIN32
+#define NAME_COMPARE _strnicmp /* Windows' names: any case */
+#else
+#define NAME_COMPARE strncmp
+#endif
+static int env_allowed(const char *name, size_t length) {
+    static const char *const denied[] = {"LBPPC_TROPHY_KEY", "LBP3_TROPHY_KEY", "LBPPC_LOG_NAMES"};
+    for (size_t i = 0; i < sizeof(denied) / sizeof(*denied); ++i)
+        if (strlen(denied[i]) == length && !NAME_COMPARE(name, denied[i], length)) return 0;
+    static const char *const prefixes[] = {
+        "LBPPC_", "BB_", "LBP3_", "SHADPS4_", "SDL_", "VK_", "DISABLE_VK", "ENABLE_VK", "VKD3D_", "DXVK_", "MESA_",
+        "RADV_", "AMD_", "ANV_", "INTEL_", "NVIDIA_", "__GL_", "__NV_", "__VK_", "MANGOHUD", "VKBASALT", "ENABLE_VKBASALT",
+        "OBS_", "STEAM", "Steam", "GAMESCOPE", "PROTON_", "WINE", "LC_", "XDG_", "PULSE_", "PIPEWIRE_", "LD_",
+        "PROCESSOR_", "ProgramFiles", "CommonProgramFiles", "="};
+    for (size_t i = 0; i < sizeof(prefixes) / sizeof(*prefixes); ++i) {
+        const size_t n = strlen(prefixes[i]);
+        if (length >= n && !NAME_COMPARE(name, prefixes[i], n)) return 1;
+    }
+    static const char *const names[] = {
+        "PATH", "HOME", "USER", "LOGNAME", "LANG", "LANGUAGE", "TZ", "TERM", "TMPDIR", "TEMP", "TMP", "APPDIR",
+        "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "SNAP", "PYTHONUNBUFFERED",
+        "SystemRoot", "SYSTEMROOT", "windir", "WINDIR", "SystemDrive", "SYSTEMDRIVE", "PATHEXT", "ComSpec", "COMSPEC",
+        "OS", "NUMBER_OF_PROCESSORS", "COMPUTERNAME", "USERNAME", "USERDOMAIN", "USERPROFILE", "LOCALAPPDATA",
+        "APPDATA", "ProgramData", "PROGRAMDATA", "ProgramW6432", "ALLUSERSPROFILE", "PUBLIC", "HOMEDRIVE", "HOMEPATH",
+        "DriverData", "Path"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i)
+        if (strlen(names[i]) == length && !NAME_COMPARE(name, names[i], length)) return 1;
+    return 0;
+}
+
 #ifndef _WIN32
 /* lbppc: Linux (docs/linux-sandbox.md): the same command line again inside bubblewrap, which shows the game only the
  * system (read only), the program, its own places (runtime_sandbox_prepare's list), its devices and the Wayland,
@@ -406,7 +439,18 @@ void runtime_container_start(void) {
         fcntl(status_pipe[1], F_SETFD, 0); /* bwrap writes to it */
         fcntl(ready_pipe[1], F_SETFD, 0);  /* passed through bwrap to the game */
         dup2(error_pipe[1], STDERR_FILENO);
-        execv(bwrap, args);
+        /* bwrap passes its environment on, with the --setenv/--unsetenv above: only the allowed part. */
+        extern char **environ;
+        size_t count = 0;
+        while (environ[count]) ++count;
+        char **kept = calloc(count + 1, sizeof(*kept));
+        if (!kept) _exit(127);
+        size_t used = 0;
+        for (size_t i = 0; i < count; ++i) {
+            const char *equals = strchr(environ[i], '=');
+            if (equals && env_allowed(environ[i], (size_t)(equals - environ[i]))) kept[used++] = environ[i];
+        }
+        execve(bwrap, args, kept);
         fprintf(stderr, "bwrap: %s\n", strerror(errno));
         _exit(127);
     }
@@ -840,6 +884,36 @@ static void give_up(const char *why) {
     ExitProcess(CONTAINER_EXIT_CODE);
 }
 
+/* This process's environment as it is now (with LBPPC_CONTAINER and the broker's values), only its allowed part: the
+   block CreateProcessW takes. */
+static wchar_t *allowed_environment(void) {
+    wchar_t *all = GetEnvironmentStringsW();
+    if (!all) return NULL;
+    size_t total = 0;
+    for (const wchar_t *p = all; *p; p += wcslen(p) + 1) total += wcslen(p) + 1;
+    wchar_t *block = malloc((total + 2) * sizeof(wchar_t));
+    if (!block) { FreeEnvironmentStringsW(all); return NULL; }
+    wchar_t *out = block;
+    for (const wchar_t *p = all; *p; p += wcslen(p) + 1) {
+        /* Names are ASCII; "=C:=C:\..." (each drive's folder) starts with '=' and keeps its first one. */
+        const wchar_t *equals = wcschr(p + 1, L'=');
+        if (!equals) continue;
+        char name[128];
+        size_t length = (size_t)(equals - p);
+        if (length >= sizeof(name)) continue;
+        for (size_t i = 0; i < length; ++i) name[i] = p[i] < 128 ? (char)p[i] : '?';
+        name[length] = 0;
+        if (!env_allowed(name, length)) continue;
+        const size_t n = wcslen(p) + 1;
+        memcpy(out, p, n * sizeof(wchar_t));
+        out += n;
+    }
+    *out++ = 0;
+    if (out == block + 1) *out++ = 0; /* an empty block is two NULs */
+    FreeEnvironmentStringsW(all);
+    return block;
+}
+
 void runtime_container_start(void) {
     const char *setting = getenv("LBPPC_APPCONTAINER");
     if (setting && setting[0] == '0') {
@@ -941,15 +1015,18 @@ void runtime_container_start(void) {
     }
     SetEnvironmentVariableW(L"LBPPC_CONTAINER", L"1");
     runtime_broker_child_environment(1);
+    wchar_t *environment = allowed_environment();
     wchar_t *command = _wcsdup(GetCommandLineW());
     PROCESS_INFORMATION pi;
     fflush(stdout);
     fflush(stderr);
-    const BOOL created = command && CreateProcessW(NULL, command, NULL, NULL, TRUE,
-                                                   EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED, NULL, NULL,
-                                                   &si.StartupInfo, &pi);
-    const DWORD create_error = GetLastError();
+    const BOOL created = command && environment &&
+                         CreateProcessW(NULL, command, NULL, NULL, TRUE,
+                                        EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+                                        environment, NULL, &si.StartupInfo, &pi);
+    const DWORD create_error = environment ? GetLastError() : ERROR_NOT_ENOUGH_MEMORY;
     free(command);
+    free(environment);
     SetEnvironmentVariableW(L"LBPPC_CONTAINER", NULL);
     runtime_broker_child_environment(0);
     DeleteProcThreadAttributeList(si.lpAttributeList);

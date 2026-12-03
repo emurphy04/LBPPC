@@ -47,7 +47,11 @@ run.py ──starts──> LBPPC-Game.exe (outer: the broker, the user's own rig
   and a line in the log is easy to miss. It ends with exit code 22 and a `STOP: Game isolation could not start: <why>`
   line; `run.py` passes the code on, and the launcher shows the reason and how to play without isolation. Only the
   outer process says 22: the game inside never needs to, so a 22 from it becomes 1 (a game taken over that printed
-  the same line could otherwise talk the player into turning isolation off). When it is
+  the same line could otherwise talk the player into turning isolation off).
+- The game gets only part of the environment (`env_allowed`, `runtime_container.c`): its own and LittleBigPlanet 3
+  PC's switches, SDL, Vulkan, the GPU drivers, overlays, and what Windows and the C library need. Not the rest of the
+  user's (tokens other programs keep there), nor the trophy key (`LBPPC_TROPHY_KEY`) and the friends' names
+  (`LBPPC_LOG_NAMES`), which only run.py and the launcher use. When it is
   off, the grants are taken back (`take_back`): Windows
   denies a low-integrity process (the sandbox without the container) anything whose DACL names a specific package
   SID, even with Everyone allowed, so the game could no longer read its saves, lbppc.ini or its own files (an

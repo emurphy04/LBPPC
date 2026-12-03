@@ -156,6 +156,9 @@ nothing, when the main thread is attached:
   another Flatpak or Snap. The message names it.
 - The checks inside fail (`LBPPC_CONTAINER=1` but not in a namespace), or its own limits (seccomp) can't be set.
 
+The game gets only part of the environment (`env_allowed`, `runtime_container.c`, as on Windows): not the rest of the
+user's, nor the trophy key and the friends' names, which only run.py and the launcher use.
+
 Only these say 22. Once its limits are set, before any game code, the game writes one byte on a pipe of its own
 (`LBPPC_READY_FD`); after that a 22 from it becomes 1, so a game taken over can't print the same line and talk the
 player into turning isolation off.
