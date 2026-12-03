@@ -224,6 +224,7 @@ nothing, when the main thread is attached:
    (their limit). A DualSense passed to WSL over USB (usbipd-win) works: SDL opens it as a PS5 controller with its
    motion sensors, through the `hidraw` and `/dev/input` given at the start. The build itself had failed before:
    `runtime_container.c` and `runtime_sandbox.c` need `_GNU_SOURCE` under the game's `-std=c11` (`realpath`,
-   `syscall`, `O_CLOEXEC`...); the stand-in programs had been built without `-std=c11`. Then the game stops at
-   `STOP: fibers are implemented on Windows only` (`runtime_extra.c`, `sceFiberInitialize`): the Linux runtime has no
-   fibers yet, unrelated to the sandbox; nothing past that point has run on Linux. Nothing was refused in the log.
+   `syscall`, `O_CLOEXEC`...); the stand-in programs had been built without `-std=c11`. The first run stopped
+   entering the Pod (`STOP: fibers are implemented on Windows only`, `sceFiberInitialize`): the Linux runtime had no
+   fibers, unrelated to the sandbox. With fibers on Linux (`runtime_extra.c`, glibc's ucontext) the game reaches and
+   plays in the Pod, still in the sandbox. Nothing was refused in the log.
