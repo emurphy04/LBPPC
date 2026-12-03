@@ -186,6 +186,155 @@ int runtime_sandbox_in_container(void) {
     return !strncmp(comm,"bwrap",5);
 #endif
 }
+#if !defined(_WIN32) && defined(__linux__) && defined(__x86_64__)
+/* ---- Linux: the limits inside bubblewrap ---------------------------------------------------------------------- */
+#include <errno.h>
+#include <fcntl.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/ioctl.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <linux/sched.h>
+#ifndef O_PATH /* <fcntl.h> has it only with _GNU_SOURCE */
+#define O_PATH 010000000
+#endif
+
+/* Threads that exist now would keep running without Landlock (it applies to the calling thread and what it starts). */
+static void linux_check_threads(void) {
+    FILE *f=fopen("/proc/self/status","r");
+    char line[128];
+    while (f && fgets(line,sizeof(line),f)) {
+        int threads=0;
+        if (sscanf(line,"Threads: %d",&threads)==1 && threads>1)
+            fprintf(stderr,"Sandbox: %d threads already run when the limits are set: only this one and what it starts "
+                           "get Landlock's\n",threads);
+    }
+    if (f) fclose(f);
+}
+
+/* Landlock, defined here: the build machine's headers may be older than the kernel the player runs. */
+#define LL_CREATE_RULESET 444
+#define LL_ADD_RULE 445
+#define LL_RESTRICT_SELF 446
+#define LL_VERSION 1u
+#define LL_RULE_PATH_BENEATH 1
+enum {
+    LL_EXECUTE=1<<0, LL_WRITE_FILE=1<<1, LL_READ_FILE=1<<2, LL_READ_DIR=1<<3, LL_REMOVE_DIR=1<<4, LL_REMOVE_FILE=1<<5,
+    LL_MAKE_CHAR=1<<6, LL_MAKE_DIR=1<<7, LL_MAKE_REG=1<<8, LL_MAKE_SOCK=1<<9, LL_MAKE_FIFO=1<<10, LL_MAKE_BLOCK=1<<11,
+    LL_MAKE_SYM=1<<12, LL_REFER=1<<13, LL_TRUNCATE=1<<14, LL_IOCTL_DEV=1<<15
+};
+#define LL_SCOPE_ABSTRACT_UNIX 1ull
+#define LL_SCOPE_SIGNAL 2ull
+struct ll_ruleset { uint64_t handled_fs, handled_net, scoped; };
+struct ll_path_beneath { uint64_t allowed; int32_t parent_fd; } __attribute__((packed));
+
+static uint64_t ll_handled; /* what this kernel's Landlock knows */
+static int ll_ruleset_fd=-1;
+#define LL_FILE_RIGHTS (LL_EXECUTE|LL_WRITE_FILE|LL_READ_FILE|LL_TRUNCATE|LL_IOCTL_DEV)
+
+static void ll_allow(const char *path, uint64_t rights) {
+    const int fd=open(path,O_PATH|O_CLOEXEC);
+    if (fd<0) return;
+    struct stat st;
+    if (!fstat(fd,&st) && !S_ISDIR(st.st_mode)) rights&=LL_FILE_RIGHTS; /* a file takes only these */
+    struct ll_path_beneath rule={rights&ll_handled,fd};
+    if (rule.allowed && syscall(LL_ADD_RULE,ll_ruleset_fd,LL_RULE_PATH_BENEATH,&rule,0))
+        fprintf(stderr,"Sandbox: Landlock rule for %s refused (%s)\n",path,strerror(errno));
+    close(fd);
+}
+#define LL_READ (LL_EXECUTE|LL_READ_FILE|LL_READ_DIR)
+#define LL_WRITE (LL_READ|LL_WRITE_FILE|LL_REMOVE_DIR|LL_REMOVE_FILE|LL_MAKE_DIR|LL_MAKE_REG|LL_MAKE_SYM|LL_REFER| \
+                  LL_TRUNCATE)
+static void ll_allow_prepared(const char *path, int dir, int writable) {
+    (void)dir;
+    ll_allow(path,writable ? LL_WRITE : LL_READ);
+}
+
+/* The Landlock ABI applied (0: none). Everything bubblewrap shows may be read; written only the game's places,
+   /tmp and /dev/shm; devices used only in /dev. On 6.12+ no abstract Unix sockets (X11's) or signals outside. */
+static int linux_landlock(void) {
+    const long abi=syscall(LL_CREATE_RULESET,NULL,0,LL_VERSION);
+    if (abi<=0) return 0;
+    ll_handled=(1ull<<13)-1;               /* ABI 1 */
+    if (abi>=2) ll_handled|=LL_REFER;
+    if (abi>=3) ll_handled|=LL_TRUNCATE;
+    if (abi>=5) ll_handled|=LL_IOCTL_DEV;
+    struct ll_ruleset attr={ll_handled,0,abi>=6 ? LL_SCOPE_ABSTRACT_UNIX|LL_SCOPE_SIGNAL : 0};
+    const size_t size=abi>=6 ? sizeof(attr) : abi>=4 ? offsetof(struct ll_ruleset,scoped) :
+                      offsetof(struct ll_ruleset,handled_net);
+    ll_ruleset_fd=(int)syscall(LL_CREATE_RULESET,&attr,size,0);
+    if (ll_ruleset_fd<0) {
+        fprintf(stderr,"Sandbox: no Landlock ruleset (%s)\n",strerror(errno));
+        return 0;
+    }
+    ll_allow("/",LL_READ);
+    ll_allow("/dev",LL_READ|LL_WRITE_FILE|LL_IOCTL_DEV);
+    ll_allow("/dev/shm",LL_WRITE);
+    ll_allow("/tmp",LL_WRITE|LL_MAKE_SOCK|LL_MAKE_FIFO);
+    ll_allow("/proc",LL_READ|LL_WRITE_FILE);
+    const char *user=getenv("LBPPC_SANDBOX_USER"); /* runtime_container.c: the --user folder */
+    runtime_sandbox_prepare(user && *user ? user : "user",ll_allow_prepared);
+    prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0);
+    const int ok=!syscall(LL_RESTRICT_SELF,ll_ruleset_fd,0);
+    if (!ok) fprintf(stderr,"Sandbox: Landlock not applied (%s)\n",strerror(errno));
+    close(ll_ruleset_fd);
+    return ok ? (int)abi : 0;
+}
+
+/* seccomp: no programs started, no debugging other processes, no namespaces or mounts, nothing for the kernel's
+   rarely used attack surface. Every thread (TSYNC). */
+static int linux_seccomp(void) {
+#define ARCH_OFF offsetof(struct seccomp_data,arch)
+#define NR_OFF offsetof(struct seccomp_data,nr)
+#define ARG_LO(n) (offsetof(struct seccomp_data,args)+8*(n))
+#define DENY(nr) BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,(nr),0,1), BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_ERRNO|EPERM)
+    const uint32_t namespaces=CLONE_NEWNS|CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET|CLONE_NEWIPC|CLONE_NEWUTS|
+                              CLONE_NEWCGROUP;
+    struct sock_filter filter[]={
+        BPF_STMT(BPF_LD|BPF_W|BPF_ABS,ARCH_OFF),
+        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,AUDIT_ARCH_X86_64,1,0),
+        BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_KILL_PROCESS),
+        BPF_STMT(BPF_LD|BPF_W|BPF_ABS,NR_OFF),
+        /* x32 system calls (same architecture number, high bit set) */
+        BPF_JUMP(BPF_JMP|BPF_JGE|BPF_K,0x40000000u,0,1),
+        BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_ERRNO|EPERM),
+        DENY(SYS_execve), DENY(SYS_execveat), DENY(SYS_ptrace), DENY(SYS_process_vm_readv),
+        DENY(SYS_process_vm_writev), DENY(SYS_mount), DENY(SYS_umount2), DENY(SYS_pivot_root), DENY(SYS_chroot),
+        DENY(SYS_unshare), DENY(SYS_setns), DENY(SYS_keyctl), DENY(SYS_add_key), DENY(SYS_request_key),
+        DENY(SYS_bpf), DENY(SYS_perf_event_open), DENY(SYS_userfaultfd), DENY(SYS_kexec_load),
+        DENY(SYS_kexec_file_load), DENY(SYS_init_module), DENY(SYS_finit_module), DENY(SYS_delete_module),
+        DENY(SYS_open_by_handle_at), DENY(SYS_name_to_handle_at), DENY(SYS_io_uring_setup),
+        DENY(SYS_io_uring_enter), DENY(SYS_io_uring_register), DENY(428 /* open_tree */), DENY(429 /* move_mount */),
+        DENY(430 /* fsopen */), DENY(431 /* fsconfig */), DENY(432 /* fsmount */), DENY(433 /* fspick */),
+        DENY(442 /* mount_setattr */), DENY(SYS_acct), DENY(SYS_swapon), DENY(SYS_swapoff), DENY(SYS_reboot),
+        /* clone3: its flags are in memory a filter can't read; ENOSYS sends the C library back to clone */
+        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,435 /* clone3 */,0,1),
+        BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_ERRNO|ENOSYS),
+        /* clone with a namespace flag */
+        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,SYS_clone,0,3),
+        BPF_STMT(BPF_LD|BPF_W|BPF_ABS,ARG_LO(0)),
+        BPF_JUMP(BPF_JMP|BPF_JSET|BPF_K,namespaces,0,1),
+        BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_ERRNO|EPERM),
+        /* ioctl that types into the terminal (TIOCSTI) or reaches the console (TIOCLINUX); nr reloaded for clone's
+           path, which falls through here only when allowed */
+        BPF_STMT(BPF_LD|BPF_W|BPF_ABS,NR_OFF),
+        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,SYS_ioctl,0,4),
+        BPF_STMT(BPF_LD|BPF_W|BPF_ABS,ARG_LO(1)),
+        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,TIOCSTI,1,0),
+        BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K,TIOCLINUX,0,1),
+        BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_ERRNO|EPERM),
+        BPF_STMT(BPF_RET|BPF_K,SECCOMP_RET_ALLOW),
+    };
+#undef DENY
+    struct sock_fprog program={(unsigned short)(sizeof(filter)/sizeof(*filter)),filter};
+    if (prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)) return 0;
+    return !syscall(SYS_seccomp,SECCOMP_SET_MODE_FILTER,SECCOMP_FILTER_FLAG_TSYNC,&program);
+}
+#endif
 void runtime_sandbox_install(void) {
 #ifdef _WIN32
     static int installed;
@@ -258,5 +407,28 @@ void runtime_sandbox_install(void) {
            local_dlls ? "DLLs from local files only" : "DLLs from anywhere",
            contained ? "AppContainer, reading and writing only what it was given" :
            low ? "low integrity, writing only to its own folders" : "normal integrity");
+#elif defined(__linux__) && defined(__x86_64__)
+    /* Linux, inside bubblewrap (runtime_container.c calls this first thing, before any thread; attaching the main
+       thread calls it again): the limits the game sets on itself (docs/linux-sandbox.md). */
+    static int installed;
+    if (installed || !runtime_sandbox_in_container()) return;
+    installed=1;
+    linux_check_threads();
+    const int landlock=linux_landlock();
+    const int seccomp=linux_seccomp();
+    if (!seccomp) {
+        /* The filter is what keeps it from starting programs: no game without it (runtime_container.c's exit). */
+        fprintf(stderr,"STOP: Game isolation could not start: its system call filter could not be set (%s). The game "
+                       "does not start without it; the launcher's Debug page, Game isolation off "
+                       "(LBPPC_APPCONTAINER=0), plays without it.\n",strerror(errno));
+        fflush(stderr);
+        _exit(22);
+    }
+    printf("Sandbox: no other programs (seccomp); %s\n",
+           landlock>=6 ? "Landlock: files, abstract sockets and signals limited" :
+           landlock>0 ? "Landlock: files limited (abstract sockets open: kernel older than 6.12)" :
+           "no Landlock (kernel older than 5.13, or off): the namespace alone limits files");
+    fflush(stdout);
 #endif
 }
+

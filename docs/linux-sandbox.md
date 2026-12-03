@@ -1,6 +1,7 @@
 # Running the game in a sandbox on Linux (design)
 
-The Linux counterpart of `docs/appcontainer-broker.md`. Step 1 of the work below is built, behind a development switch
+The Linux counterpart of `docs/appcontainer-broker.md`. Steps 1 and 2 of the work below are built, behind a development
+switch
 (`LBPPC_LINUX_SANDBOX=1`) until the launcher's Game isolation switch covers Linux (step 4).
 
 ## Why
@@ -117,7 +118,9 @@ and the Discord socket above.
 
 ## Limits the game sets on itself
 
-At `runtime_sandbox_install`, after the process may have started again for its memory range and before any game code:
+At `runtime_sandbox_install`, which `runtime_container_start` calls inside first thing in `main` (before any thread:
+Landlock applies to the calling thread and what it starts; a thread already running is reported), and again, doing
+nothing, when the main thread is attached:
 
 - `PR_SET_NO_NEW_PRIVS` (`bwrap` sets it too).
 - **seccomp** (x86-64 only; any other architecture number refused): `EPERM` for `execve`, `execveat`, `ptrace`,
@@ -183,9 +186,18 @@ At `runtime_sandbox_install`, after the process may have started again for its m
    `DBUS_SESSION_BUS_ADDRESS`, other processes; allowed `lbppc.ini`, `input.ini`, `upscalers.ini`, `user/savedata`,
    `user/saves`, `trophies.log`, the prepared game, the game folder, the system, the Wayland socket, the driver cache.
    Exit 22 with the reason when `bwrap` is missing, when user namespaces are refused (bwrap's own message), and when
-   started for the sandbox but outside it. Not yet run: the real game on Linux (test plan 1 to 5), abstract X11
-   sockets (open until step 2's Landlock scope), `execve` (still possible until step 2's seccomp).
-2. `runtime_sandbox_install`, Linux part: seccomp and Landlock. Test plan 6.
+   started for the sandbox but outside it. Not yet run: the real game on Linux (test plan 1 to 5).
+   On Linux `runtime_memory_reserve` never ran (Windows only in `main`): the start is called from `main` itself.
+2. Done: `runtime_sandbox_install`, Linux part (x86-64): seccomp as above, with `SECCOMP_FILTER_FLAG_TSYNC`; a filter
+   that can't be set stops the game (exit 22). Landlock from the kernel's ABI (constants defined in the source, as a
+   build machine's headers may be older than the player's kernel): everything shown may be read, written only
+   `runtime_sandbox_prepare`'s places (`LBPPC_SANDBOX_USER` names the user folder inside), `/tmp` and `/dev/shm`;
+   devices in `/dev`; abstract sockets and signals scoped on ABI 6. The log says which.
+   Tested in WSL (kernel 6.18) with the stand-in program, on top of step 1's checks: refused `execve`,
+   `unshare(CLONE_NEWUSER)`, `ptrace`, connecting to an abstract socket made outside (`EPERM` from Landlock; the
+   same connect without Landlock's scope succeeds, checked apart), new files in `XDG_RUNTIME_DIR` and `/` (both
+   writable tmpfs to bubblewrap, refused by Landlock); allowed new files in `user/temp` and `/tmp`, threads. Not yet
+   run: the real game with the filter (a library that starts a program would now fail), older kernels' ABIs.
 3. Sockets and devices as above; the X11 case. Test plan 2, 3.
 4. Launcher: the Game isolation switch on Linux, its texts, `bwrap`'s message in the error box.
 5. The rest of the test plan; the limits above decided one by one (network namespace, microphone, Discord started

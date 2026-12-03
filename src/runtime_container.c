@@ -217,7 +217,7 @@ void runtime_container_start(void) {
     const char *wanted = getenv("LBPPC_LINUX_SANDBOX"); /* development only, until the launcher's switch covers Linux */
     if (!wanted || wanted[0] != '1') return;
     if (runtime_sandbox_in_container()) {
-        puts("Container: the game runs in its bubblewrap sandbox");
+        runtime_sandbox_install(); /* seccomp and Landlock, before any thread */
         return;
     }
     const char *inside = getenv("LBPPC_CONTAINER");
@@ -272,6 +272,7 @@ void runtime_container_start(void) {
             if (is_dir(part) && strncmp(part, "/usr/", 5)) bind_same("--ro-bind", part);
     }
     const char *user = bind_arguments();
+    add("--setenv"); add("LBPPC_SANDBOX_USER"); add(user); /* Landlock's list inside (runtime_sandbox.c) */
     if (!runtime_sandbox_prepare(user, bind_prepared)) give_up("the game's folders could not be made");
     /* Vulkan layers the player installed (MangoHud, OBS's capture), read only. */
     const char *home = getenv("HOME");

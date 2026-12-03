@@ -375,9 +375,7 @@ static int pool(void) {
     backing_base=view;
     return 0;
 }
-/* lbppc: Linux, with LBPPC_LINUX_SANDBOX=1 for now: the game runs again inside bubblewrap and this process waits for it
-   (runtime_container.c). */
-void runtime_memory_reserve(void) { runtime_container_start(); }
+void runtime_memory_reserve(void) {}
 static int host_map(uintptr_t address, uint64_t size, int prot, int reserved, uint64_t phys) {
     void *mapped = !reserved
         ? mmap((void *)address,size,prot,MAP_SHARED|MAP_FIXED,pool_fd,(off_t)phys)
