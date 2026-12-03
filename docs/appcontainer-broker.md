@@ -88,7 +88,7 @@ odd, writes, makes it even; the reader retries while it is odd or changed).
 typedef struct {
     uint32_t magic;            /* 'LBRK' */
     uint32_t version, size;
-    uint64_t broker_heartbeat; /* the broker's tick count, every loop */
+    uint32_t game_pid;         /* game: its process (a restart inside for the memory range makes another) */
 
     struct BrokerPad {         /* broker -> game, one per physical pad (up to 8) */
         uint32_t seq;
@@ -131,7 +131,8 @@ typedef struct {
 
 The game can write the whole section, not only `out[]`. The broker treats `out[]` as untrusted (effect size checked,
 values passed to SDL as plain numbers) and reads nothing else back from the game except `gpu_wanted_ms`, a time, and
-`discord` (two strings cut at their size, escaped for JSON by the Discord client, sent at most every 4 s): a
+`discord` (two strings cut at their size, escaped for JSON by the Discord client, sent at most every 4 s) and
+`game_pid` (used for GPU usage and Discord only, and only when that process is in the game's job): a
 pad's layout (touchpad fingers, sensors) and last motion sample are kept in the broker's own memory and written over
 the section whole each time.
 
@@ -186,6 +187,13 @@ outer process; lowering the integrity is skipped (an AppContainer token is alrea
 - DLSS frame generation, overlays injected into the game (Steam, OBS hook capture) and online play are untested
   inside.
 - Windows 10 1809 or later (the mitigation policy flags and `DeleteAppContainerProfile`).
+- High-entropy and bottom-up ASLR are off for the game (an AppContainer forces them on, and they put the first
+  thread's stack inside the PS4 range): an exploit finds the game's DLLs at more predictable addresses than in other
+  AppContainer apps. The container is what limits it, not ASLR.
+- The in-game Discord status: a game taken over could set what the status says (up to 128 characters, at most every
+  4 s) while it runs. Accepted: the broker cannot tell the game's in-game menu setting from a forged one.
+- A read of the section that never settles (the other side preempted mid-write) is skipped, and the last value
+  kept: not taken as a pad unplugged or a request to stop.
 
 ## Test plan
 

@@ -17,7 +17,7 @@
 #ifndef _WIN32
 void *runtime_broker_create(void) { return NULL; }
 void runtime_broker_child_environment(int set) { (void)set; }
-void runtime_broker_run(void *process) { (void)process; }
+void runtime_broker_run(void *process, void *job) { (void)process; (void)job; }
 void runtime_broker_attach(void) {}
 int runtime_broker_discord_publish(int enabled, const char *details, const char *state) {
     (void)enabled; (void)details; (void)state;
@@ -29,7 +29,7 @@ int runtime_broker_discord_publish(int enabled, const char *details, const char 
 #include "gpu/bbgpu.h"
 
 #define BROKER_MAGIC 0x4b52424cu /* 'LBRK' */
-#define BROKER_VERSION 4u
+#define BROKER_VERSION 5u
 #define BROKER_PADS 8
 #define BROKER_EFFECT 64
 
@@ -64,7 +64,8 @@ typedef struct { /* game -> broker: the only part the game writes */
 
 typedef struct {
     uint32_t magic, version, size, unused;
-    volatile LONG64 heartbeat;
+    volatile LONG game_pid; /* game: the process running it (a restart inside makes another; runtime_memory.c) */
+    uint32_t unused2;
     BrokerPad pad[BROKER_PADS];
     BrokerOut out[BROKER_PADS];
     volatile LONG64 gpu_wanted_ms; /* game: when the overlay last asked for GPU usage (the broker measures only then) */
@@ -81,17 +82,18 @@ static BrokerShared *shared;
 
 static void write_begin(volatile LONG *seq) { InterlockedIncrement(seq); } /* odd: being written */
 static void write_end(volatile LONG *seq) { InterlockedIncrement(seq); }   /* even again, after a full barrier */
-/* A consistent copy of what the other side writes under seq. */
-static void read_copy(volatile LONG *seq, const volatile void *from, void *to, size_t size) {
+/* A consistent copy of what the other side writes under seq: 0 when it never settled (the writer preempted mid-write,
+   or the game holding it odd), and then to is not to be used: the caller keeps what it had. */
+static int read_copy(volatile LONG *seq, const volatile void *from, void *to, size_t size) {
     for (int tries = 0; tries < 1000; ++tries) {
         const LONG before = *seq;
         MemoryBarrier();
         if (before & 1) { YieldProcessor(); continue; }
         memcpy(to, (const void *)from, size);
         MemoryBarrier();
-        if (*seq == before) return;
+        if (*seq == before) return 1;
     }
-    memset(to, 0, size); /* never settled: as if nothing were there */
+    return 0;
 }
 
 /* ---- outside: the broker -------------------------------------------------------------------------------------- */
@@ -148,33 +150,40 @@ typedef struct {
 
 static uint32_t generations;
 
+/* Everything asked of SDL first: the slot is odd (being written) only for plain stores, so the game's reads settle. */
 static void publish_open(BrokerSlot *slot, int index) {
     BrokerPad *p = &shared->pad[index];
     SDL_Gamepad *g = slot->gamepad;
-    write_begin(&p->seq);
-    p->generation = ++generations;
-    p->connected = 1;
-    p->vendor = SDL_GetGamepadVendor(g);
-    p->product = SDL_GetGamepadProduct(g);
-    const char *name = SDL_GetGamepadName(g);
-    snprintf(p->name, sizeof(p->name), "%s", name ? name : "Controller");
+    const uint16_t vendor = SDL_GetGamepadVendor(g), product = SDL_GetGamepadProduct(g);
+    const char *sdl_name = SDL_GetGamepadName(g);
+    char name[sizeof(p->name)];
+    snprintf(name, sizeof(name), "%s", sdl_name ? sdl_name : "Controller");
     slot->has_accel = SDL_GamepadHasSensor(g, SDL_SENSOR_ACCEL) && SDL_SetGamepadSensorEnabled(g, SDL_SENSOR_ACCEL, true);
     slot->has_gyro = SDL_GamepadHasSensor(g, SDL_SENSOR_GYRO) && SDL_SetGamepadSensorEnabled(g, SDL_SENSOR_GYRO, true);
-    p->has_accel = (uint8_t)slot->has_accel;
-    p->has_gyro = (uint8_t)slot->has_gyro;
-    p->accel_rate = slot->has_accel ? SDL_GetGamepadSensorDataRate(g, SDL_SENSOR_ACCEL) : 0.0f;
-    p->gyro_rate = slot->has_gyro ? SDL_GetGamepadSensorDataRate(g, SDL_SENSOR_GYRO) : 0.0f;
+    const float accel_rate = slot->has_accel ? SDL_GetGamepadSensorDataRate(g, SDL_SENSOR_ACCEL) : 0.0f;
+    const float gyro_rate = slot->has_gyro ? SDL_GetGamepadSensorDataRate(g, SDL_SENSOR_GYRO) : 0.0f;
     const int fingers = SDL_GetNumGamepadTouchpads(g) > 0 ? SDL_GetNumGamepadTouchpadFingers(g, 0) : 0;
     slot->fingers = fingers > 2 ? 2 : fingers < 0 ? 0 : fingers;
-    p->fingers = (uint8_t)slot->fingers;
     memset(slot->accel, 0, sizeof(slot->accel));
     memset(slot->gyro, 0, sizeof(slot->gyro));
     slot->sensor_seq = 0;
+    write_begin(&p->seq);
+    p->generation = ++generations;
+    p->connected = 1;
+    p->vendor = vendor;
+    p->product = product;
+    memcpy(p->name, name, sizeof(name));
+    p->has_accel = (uint8_t)slot->has_accel;
+    p->has_gyro = (uint8_t)slot->has_gyro;
+    p->accel_rate = accel_rate;
+    p->gyro_rate = gyro_rate;
+    p->fingers = (uint8_t)slot->fingers;
     p->sensor_seq = 0;
     write_end(&p->seq);
     memset(&slot->applied, 0, sizeof(slot->applied));
     read_copy(&shared->out[index].seq, &shared->out[index], &slot->applied, sizeof(slot->applied));
-    printf("Broker: %s in slot %d (motion sensors: %s)\n", p->name, index, p->has_gyro ? "yes" : "no");
+    /* The broker's own copy of the name: the section is the game's to scribble on. */
+    printf("Broker: %s in slot %d (motion sensors: %s)\n", name, index, slot->has_gyro ? "yes" : "no");
     fflush(stdout);
 }
 
@@ -184,24 +193,34 @@ static void publish_state(BrokerSlot *slot, int index) {
     float accel[3] = {0}, gyro[3] = {0};
     const int new_accel = slot->has_accel && SDL_GetGamepadSensorData(g, SDL_SENSOR_ACCEL, accel, 3);
     const int new_gyro = slot->has_gyro && SDL_GetGamepadSensorData(g, SDL_SENSOR_GYRO, gyro, 3);
-    write_begin(&p->seq);
-    for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; ++a) p->axes[a] = SDL_GetGamepadAxis(g, (SDL_GamepadAxis)a);
+    int16_t axes[SDL_GAMEPAD_AXIS_COUNT];
+    for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; ++a) axes[a] = SDL_GetGamepadAxis(g, (SDL_GamepadAxis)a);
     uint32_t buttons = 0;
     for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT && b < 32; ++b)
         if (SDL_GetGamepadButton(g, (SDL_GamepadButton)b)) buttons |= 1u << b;
-    p->buttons = buttons;
+    BrokerFinger finger[2];
+    memset(finger, 0, sizeof(finger));
     for (int f = 0; f < slot->fingers; ++f) {
         bool down = false;
         float x = 0, y = 0, pressure = 0;
         SDL_GetGamepadTouchpadFinger(g, 0, f, &down, &x, &y, &pressure);
-        p->finger[f] = (BrokerFinger){x, y, pressure, (uint8_t)down, {0}};
+        finger[f] = (BrokerFinger){x, y, pressure, (uint8_t)down, {0}};
     }
-    if ((new_accel && memcmp(accel, slot->accel, sizeof(accel))) || (new_gyro && memcmp(gyro, slot->gyro, sizeof(gyro)))) {
+    const int new_sample =
+        (new_accel && memcmp(accel, slot->accel, sizeof(accel))) || (new_gyro && memcmp(gyro, slot->gyro, sizeof(gyro)));
+    if (new_sample) {
         if (new_accel) memcpy(slot->accel, accel, sizeof(accel));
         if (new_gyro) memcpy(slot->gyro, gyro, sizeof(gyro));
-        p->sensor_timestamp_ns = SDL_GetTicksNS();
-        p->sensor_seq = ++slot->sensor_seq;
+        ++slot->sensor_seq;
     }
+    const uint64_t now_ns = new_sample ? SDL_GetTicksNS() : 0;
+    /* Plain stores only while odd (see publish_open). */
+    write_begin(&p->seq);
+    memcpy(p->axes, axes, sizeof(axes));
+    p->buttons = buttons;
+    memcpy(p->finger, finger, sizeof(finger));
+    if (new_sample) p->sensor_timestamp_ns = now_ns;
+    p->sensor_seq = slot->sensor_seq;
     /* Written whole each time: what the game may have put there is never read. */
     memcpy(p->accel, slot->accel, sizeof(slot->accel));
     memcpy(p->gyro, slot->gyro, sizeof(slot->gyro));
@@ -219,7 +238,7 @@ static void publish_closed(int index) {
    rumble stops after its duration; the game's stop arrives as zeros). */
 static void apply_requests(BrokerSlot *slot, int index) {
     BrokerOut want;
-    read_copy(&shared->out[index].seq, &shared->out[index], &want, sizeof(want));
+    if (!read_copy(&shared->out[index].seq, &shared->out[index], &want, sizeof(want))) return; /* next time */
     SDL_Gamepad *g = slot->gamepad;
     const uint64_t now = SDL_GetTicks();
     BrokerOut *had = &slot->applied;
@@ -240,15 +259,31 @@ static void apply_requests(BrokerSlot *slot, int index) {
     *had = want;
 }
 
+static HANDLE game_process, game_job;
+
+/* The process running the game: the one started, or the one it started again inside for its memory range
+   (runtime_memory.c), which says so in game_pid. The game writes that, so it counts only for a process of the
+   game's own job (one of the game's processes). For GPU usage and Discord's status only. */
+static DWORD game_pid(void) {
+    const DWORD started = GetProcessId(game_process);
+    const DWORD said = (DWORD)InterlockedCompareExchange(&shared->game_pid, 0, 0);
+    if (!said || said == started || !game_job) return started;
+    HANDLE other = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, said);
+    BOOL in_job = FALSE;
+    const int ok = other && IsProcessInJob(other, game_job, &in_job) && in_job;
+    if (other) CloseHandle(other);
+    return ok ? said : started;
+}
+static long discord_pid(void) { return (long)game_pid(); }
+
 /* GPU usage of the game's process, once a second while the overlay shows it: Windows' counters take a few
    milliseconds, so on a thread of its own, never in the controller loop. */
 static DWORD WINAPI measure_gpu(void *process) {
-    const DWORD pid = GetProcessId(process);
     while (WaitForSingleObject(process, 1000) == WAIT_TIMEOUT) {
         /* The overlay asks about once a second while it shows GPU usage: not asked lately, not measured. */
         const LONG64 asked = InterlockedCompareExchange64(&shared->gpu_wanted_ms, 0, 0);
         if (!asked || GetTickCount64() - (ULONGLONG)asked > 3000) continue;
-        const float usage = bbgpu_gpu_load_for_process(pid);
+        const float usage = bbgpu_gpu_load_for_process(game_pid());
         static int said;
         if (!said && usage >= 0.0f) { /* the first collection has no rate yet (-1) */
             said = 1;
@@ -270,8 +305,7 @@ static int broker_discord_read(int *enabled, char *details, size_t details_size,
         uint8_t enabled, unused[3];
         char details[128], state[128];
     } copy;
-    read_copy(&shared->discord.seq, &shared->discord, &copy, sizeof(copy));
-    if (!copy.seq) return 0;
+    if (!read_copy(&shared->discord.seq, &shared->discord, &copy, sizeof(copy)) || !copy.seq) return 0;
     copy.details[sizeof(copy.details) - 1] = 0;
     copy.state[sizeof(copy.state) - 1] = 0;
     *enabled = copy.enabled != 0;
@@ -280,17 +314,21 @@ static int broker_discord_read(int *enabled, char *details, size_t details_size,
     return 1;
 }
 
-void runtime_broker_run(void *process) {
+void runtime_broker_run(void *process, void *job) {
+    game_process = process;
+    game_job = job;
+    if (shared) {
+        HANDLE gpu = CreateThread(NULL, 0, measure_gpu, process, 0, NULL);
+        if (gpu) CloseHandle(gpu);
+        /* The game's Discord status: the container can't reach Discord's pipe (runtime_discord.c). */
+        runtime_discord_serve(broker_discord_read, discord_pid);
+    }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1"); /* no window here, never focused */
     if (!shared || !SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
         fprintf(stderr, "Broker: no controllers for the game (%s)\n", shared ? SDL_GetError() : "no shared memory");
         WaitForSingleObject(process, INFINITE);
         return;
     }
-    HANDLE gpu = CreateThread(NULL, 0, measure_gpu, process, 0, NULL);
-    if (gpu) CloseHandle(gpu);
-    /* The game's Discord status: the container can't reach Discord's pipe (runtime_discord.c). */
-    runtime_discord_serve(broker_discord_read, (long)GetProcessId(process));
     HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     if (!timer) timer = CreateWaitableTimerW(NULL, FALSE, NULL);
     BrokerSlot slots[BROKER_PADS];
@@ -339,7 +377,6 @@ void runtime_broker_run(void *process) {
             publish_state(&slots[i], i);
             apply_requests(&slots[i], i);
         }
-        InterlockedExchange64(&shared->heartbeat, (LONG64)SDL_GetTicks());
     }
     for (int i = 0; i < BROKER_PADS; ++i)
         if (slots[i].gamepad) SDL_CloseGamepad(slots[i].gamepad);
@@ -356,7 +393,7 @@ static uint32_t virtual_sensor_seq[BROKER_PADS];
 static void SDLCALL virtual_update(void *userdata) {
     const int index = (int)(intptr_t)userdata;
     BrokerPad p;
-    read_copy(&shared->pad[index].seq, &shared->pad[index], &p, sizeof(p));
+    if (!read_copy(&shared->pad[index].seq, &shared->pad[index], &p, sizeof(p))) return; /* as it was */
     SDL_Joystick *joystick = SDL_GetJoystickFromID(virtual_id[index]);
     if (!joystick || !p.connected) return;
     for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; ++a) {
@@ -461,7 +498,7 @@ static DWORD WINAPI follow_slots(void *unused) {
         if (!SDL_WasInit(SDL_INIT_JOYSTICK)) continue; /* the game's SDL isn't up yet */
         for (int i = 0; i < BROKER_PADS; ++i) {
             BrokerPad p;
-            read_copy(&shared->pad[i].seq, &shared->pad[i], &p, sizeof(p));
+            if (!read_copy(&shared->pad[i].seq, &shared->pad[i], &p, sizeof(p))) continue; /* not a disconnect */
             if (virtual_id[i] && (!p.connected || p.generation != virtual_generation[i])) {
                 SDL_DetachVirtualJoystick(virtual_id[i]);
                 virtual_id[i] = 0;
@@ -475,9 +512,10 @@ static DWORD WINAPI follow_slots(void *unused) {
 /* The overlay's GPU usage inside: the broker's measurement of this process. */
 static float broker_gpu_load(void) {
     InterlockedExchange64(&shared->gpu_wanted_ms, (LONG64)GetTickCount64());
+    static float last = -1.0f;
     struct { float usage; } copy;
-    read_copy(&shared->gpu_seq, &shared->gpu_usage, &copy, sizeof(copy));
-    return shared->gpu_seq ? copy.usage : -1.0f;
+    if (shared->gpu_seq && read_copy(&shared->gpu_seq, &shared->gpu_usage, &copy, sizeof(copy))) last = copy.usage;
+    return last;
 }
 
 static int attached; /* this is the game, inside, with the broker's section */
@@ -504,6 +542,7 @@ void runtime_broker_attach(void) {
     }
     shared = view;
     attached = 1;
+    InterlockedExchange(&shared->game_pid, (LONG)GetCurrentProcessId()); /* the last one to attach runs the game */
     bbgpu_set_gpu_load_source(broker_gpu_load);
     HANDLE thread = CreateThread(NULL, 0, follow_slots, NULL, 0, NULL);
     if (thread) CloseHandle(thread);

@@ -362,13 +362,13 @@ if (WIN32)
     target_link_libraries(LBPPC-Game PRIVATE bbgpu atrac9 onecore bcrypt ws2_32 userenv shell32 -pthread)
     add_executable(fsr411-compare EXCLUDE_FROM_ALL ../tests/test_fsr411_compare.cpp ${BB_RUNTIME} ../src/compat_win.c)
     target_include_directories(fsr411-compare PRIVATE .. ../src shim shadps4 third_party/gcn/include)
-    target_link_libraries(fsr411-compare PRIVATE bbgpu atrac9 onecore bcrypt ws2_32 -pthread)
+    target_link_libraries(fsr411-compare PRIVATE bbgpu atrac9 onecore bcrypt ws2_32 userenv shell32 -pthread)
     target_include_directories(fsr411-compare PRIVATE ${SHADER_INCLUDE})
     add_dependencies(fsr411-compare host_shaders)
     add_executable(object-motion-cache-test EXCLUDE_FROM_ALL ../tests/test_object_motion_cache.cpp
         ${BB_RUNTIME} ../src/compat_win.c ../tests/test_probe_stubs.c)
     target_include_directories(object-motion-cache-test PRIVATE .. ../src shim shadps4 third_party/gcn/include)
-    target_link_libraries(object-motion-cache-test PRIVATE bbgpu atrac9 onecore bcrypt ws2_32 -pthread)
+    target_link_libraries(object-motion-cache-test PRIVATE bbgpu atrac9 onecore bcrypt ws2_32 userenv shell32 -pthread)
     # lbppc (#66/#53): the driver compiler fault guard (GuardedCompile) and Windows sleeps (#63).
     add_executable(driver-fault-guard-test EXCLUDE_FROM_ALL ../tests/test_driver_fault_guard.cpp
         shim/bbport_write_log.cpp ../src/compat_win.c)
@@ -452,7 +452,7 @@ if (WIN32)
     add_executable(scene-resolution-test EXCLUDE_FROM_ALL ../tests/test_scene_resolution.cpp
         ${BB_RUNTIME} ../src/compat_win.c ../tests/test_probe_stubs.c)
     target_include_directories(scene-resolution-test PRIVATE .. ../src)
-    target_link_libraries(scene-resolution-test PRIVATE atrac9 onecore bcrypt ws2_32 -pthread)
+    target_link_libraries(scene-resolution-test PRIVATE atrac9 onecore bcrypt ws2_32 userenv shell32 -pthread)
 else()
     add_executable(scene-resolution-test EXCLUDE_FROM_ALL ../tests/test_scene_resolution.cpp
         ../tests/test_gpu_runtime_stubs.cpp)
@@ -609,7 +609,7 @@ if (WIN32)
     target_compile_definitions(shared-graphics-overlay-test PRIVATE IMGUI_IMPL_VULKAN_NO_PROTOTYPES
         BB_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf")
     target_compile_options(shared-graphics-overlay-test PRIVATE -UNDEBUG)
-    target_link_libraries(shared-graphics-overlay-test PRIVATE bbgpu atrac9 onecore bcrypt ws2_32 -pthread)
+    target_link_libraries(shared-graphics-overlay-test PRIVATE bbgpu atrac9 onecore bcrypt ws2_32 userenv shell32 -pthread)
 endif()
 
 add_executable(fsr4-bench EXCLUDE_FROM_ALL tools/fsr4_bench.cpp

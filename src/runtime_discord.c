@@ -152,7 +152,7 @@ static int discord_enabled(void) {
 typedef int (*DiscordRead)(int *enabled, char *details, size_t details_size, char *state, size_t state_size);
 typedef struct {
     DiscordRead read;
-    long pid;      /* the process Discord shows the status for */
+    long (*pid)(void); /* the process Discord shows the status for */
     int log_place; /* the game's own thread: the "Place:" line */
 } DiscordJob;
 static char app_id[32];
@@ -164,6 +164,14 @@ static int game_place(int *enabled, char *details, size_t details_size, char *st
     *enabled = discord_enabled();
     if (runtime_broker_discord_publish(*enabled, details, state)) *enabled = 0;
     return 1;
+}
+
+static long own_pid(void) {
+#ifdef _WIN32
+    return (long)GetCurrentProcessId();
+#else
+    return (long)getpid();
+#endif
 }
 
 static void *discord_thread(void *arg) {
@@ -228,7 +236,7 @@ static void *discord_thread(void *arg) {
                  "{\"cmd\":\"SET_ACTIVITY\",\"nonce\":\"%u\",\"args\":{\"pid\":%ld,\"activity\":{"
                  "%s%s%s%s%s%s\"timestamps\":{\"start\":%lld},\"assets\":{\"large_image\":\"lbppc\","
                  "\"large_text\":\"LittleBigPlanet 3 on LBPPC\"}}}}",
-                 ++updates, job->pid, d[0] ? "\"details\":\"" : "", d, d[0] ? "\"," : "", s[0] ? "\"state\":\"" : "", s, s[0] ? "\"," : "",
+                 ++updates, job->pid(), d[0] ? "\"details\":\"" : "", d, d[0] ? "\"," : "", s[0] ? "\"state\":\"" : "", s, s[0] ? "\"," : "",
                  started);
         if (!ipc_send(&ipc, 1, json) || !ipc_receive(&ipc, reply, sizeof(reply))) {
             printf("Discord: connection lost\n");
@@ -256,11 +264,7 @@ void runtime_discord_start(void) {
     snprintf(app_id, sizeof(app_id), "%s", id);
     static DiscordJob job;
     job.read = game_place;
-#ifdef _WIN32
-    job.pid = (long)GetCurrentProcessId();
-#else
-    job.pid = (long)getpid();
-#endif
+    job.pid = own_pid;
     job.log_place = 1;
     pthread_t thread;
     if (pthread_create(&thread, NULL, discord_thread, &job) == 0) pthread_detach(thread);
@@ -269,7 +273,7 @@ void runtime_discord_start(void) {
 /* The broker (runtime_broker.c): the status of the game in the AppContainer, from what it publishes. */
 void runtime_discord_serve(int (*read)(int *enabled, char *details, size_t details_size, char *state,
                                        size_t state_size),
-                           long pid) {
+                           long (*pid)(void)) {
     const char *id = getenv("LBPPC_DISCORD_APP_ID");
     if (!id || !*id) id = getenv("LBP3_DISCORD_APP_ID");
     if (!id || !*id) id = DISCORD_APP_ID;

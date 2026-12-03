@@ -62,7 +62,7 @@ void runtime_container_start(void);
  * that serves it until process ends. Inside: virtual gamepads fed from it. */
 void *runtime_broker_create(void);
 void runtime_broker_child_environment(int set);
-void runtime_broker_run(void *process);
+void runtime_broker_run(void *process, void *job); /* job: the game's (its processes, checked for game_pid) */
 void runtime_broker_attach(void);
 /* Inside the AppContainer: the Discord status (on, and the place) handed to the broker, which talks to Discord; 1 when
  * handed (runtime_discord.c then does not connect itself), 0 outside the container. */
@@ -70,7 +70,7 @@ int runtime_broker_discord_publish(int enabled, const char *details, const char 
 /* The broker: a Discord client for the game's process, fed by read (runtime_discord.c). */
 void runtime_discord_serve(int (*read)(int *enabled, char *details, size_t details_size, char *state,
                                        size_t state_size),
-                           long pid);
+                           long (*pid)(void));
 int32_t *runtime_errno(void);
 uintptr_t runtime_sema_resolve(const char *name);
 void runtime_sema_report(void);

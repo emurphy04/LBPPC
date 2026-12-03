@@ -43,7 +43,7 @@ static PSID container;
 static int grant_failures;
 /* The game runs without the container this time: what earlier runs gave it is taken back instead (take_back). */
 static int taking_back, taken_back;
-static void revoke_w(const wchar_t *path, int any);
+static int revoke_w(const wchar_t *path, int any);
 
 /* Every place given to the container this run (full paths), kept in <user>\container-grants.txt for the next one:
  * a place no longer given (another game folder, a DLL folder that came and went) is taken back from that record. */
@@ -85,9 +85,11 @@ static void read_record(void (*seen)(const wchar_t *path)) {
 static void revoke_stale(const wchar_t *path) {
     for (int i = 0; i < granted_count; ++i)
         if (!_wcsicmp(granted[i], path)) return;
-    revoke_w(path, 1);
+    if (!revoke_w(path, 1)) note_granted(path); /* still given: stays in the record */
 }
-static void revoke_recorded(const wchar_t *path) { revoke_w(path, 1); }
+static void revoke_recorded(const wchar_t *path) {
+    if (!revoke_w(path, 1)) note_granted(path);
+}
 
 static void write_record(void) {
     if (!*record_path) return;
@@ -121,13 +123,14 @@ static int has_grant(PACL dacl, DWORD mask, int dir) {
 /* One allow entry for the container, inherited by a folder's contents; nothing when it is there already. */
 static void grant_w(const wchar_t *path, DWORD mask, int dir) {
     if (taking_back) {
-        revoke_w(path, 1);
+        if (!revoke_w(path, 1)) note_granted(path); /* still given: stays in the record */
         return;
     }
     PACL dacl = NULL, updated = NULL;
     PSECURITY_DESCRIPTOR sd = NULL;
     DWORD error = GetNamedSecurityInfoW(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &dacl, NULL, &sd);
-    if (error == ERROR_SUCCESS && !has_grant(dacl, mask, dir)) {
+    /* No DACL at all: open to everyone, the container too. An ACL made from it would hold only the container. */
+    if (error == ERROR_SUCCESS && dacl && !has_grant(dacl, mask, dir)) {
         EXPLICIT_ACCESS_W access = {0};
         access.grfAccessPermissions = mask;
         access.grfAccessMode = GRANT_ACCESS;
@@ -159,12 +162,15 @@ static void grant_prepared(const char *path, int dir, int writable) {
 
 /* Takes back what this container was given on path itself (what it holds, through inheritance, goes with it): any
  * grant, or (any=0) only one its contents inherit (the whole folder, as earlier versions gave it). */
-static void revoke_w(const wchar_t *path, int any) {
+/* 0 when it may still be given (the place unreachable now, such as a drive not plugged in, or the change refused):
+ * kept in the record for the next time. */
+static int revoke_w(const wchar_t *path, int any) {
     PACL dacl = NULL, updated = NULL;
     PSECURITY_DESCRIPTOR sd = NULL;
-    if (GetNamedSecurityInfoW(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &dacl, NULL, &sd) !=
-        ERROR_SUCCESS)
-        return;
+    const DWORD error =
+        GetNamedSecurityInfoW(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &dacl, NULL, &sd);
+    if (error != ERROR_SUCCESS) return error == ERROR_FILE_NOT_FOUND; /* gone: its grant with it */
+    int ok = 1;
     int explicit_grant = 0;
     for (DWORD i = 0; dacl && i < dacl->AceCount; ++i) {
         ACE_HEADER *ace;
@@ -183,9 +189,12 @@ static void revoke_w(const wchar_t *path, int any) {
             SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, updated,
                                   NULL) == ERROR_SUCCESS)
             ++taken_back;
+        else
+            ok = 0;
     }
     if (updated) LocalFree(updated);
     if (sd) LocalFree(sd);
+    return ok;
 }
 
 /* The folder a file is in (or the folder itself), given to read. */
@@ -308,6 +317,7 @@ static void give_folders(void) {
     static char user_narrow[MAX_PATH];
     for (int i = 1; argv && i < argc; ++i) {
         if (!wcscmp(argv[i], L"--user") && i + 1 < argc) {
+            if (!taking_back) CreateDirectoryW(argv[i + 1], NULL); /* the first run: given before it is used */
             if (WideCharToMultiByte(CP_ACP, 0, argv[i + 1], -1, user_narrow, sizeof(user_narrow), NULL, NULL))
                 user = user_narrow;
             revoke_w(argv[i + 1], 0); /* given whole by earlier versions */
@@ -323,6 +333,7 @@ static void give_folders(void) {
     if (MultiByteToWideChar(CP_ACP, 0, user, -1, user_wide, MAX_PATH))
         _snwprintf(record_path, MAX_PATH, L"%ls\\container-grants.txt", user_wide);
     revoke_w(L"user", 0);
+    if (!taking_back) CreateDirectoryW(L"user", NULL); /* shadPS4's, made by runtime_sandbox_prepare after this */
     grant_w(L"user", USER_FOLDER_ACCESS, 0);
     if (!runtime_sandbox_prepare(user, grant_prepared)) ++grant_failures;
 }
@@ -338,7 +349,13 @@ static void take_back(void) {
     give_folders();
     taking_back = 0;
     read_record(revoke_recorded); /* also what earlier runs gave that this run's walk doesn't name */
-    if (*record_path) _wremove(record_path);
+    if (granted_count) { /* some could not be taken back now: tried again next time */
+        fprintf(stderr, "Container: %d places could not be taken back now (kept in the record, tried next time)\n",
+                granted_count);
+        write_record();
+    } else if (*record_path) {
+        _wremove(record_path);
+    }
     if (taken_back)
         printf("Container: what earlier runs gave AppContainer LBPPC.Game taken back (%d places, %llu ms)\n",
                taken_back, (unsigned long long)(GetTickCount64() - started));
@@ -408,7 +425,10 @@ void runtime_container_start(void) {
     static const wchar_t *const names[] = {L"S-1-15-3-1", L"S-1-15-3-2", L"S-1-15-3-3"};
     SID_AND_ATTRIBUTES capabilities[3];
     for (int i = 0; i < 3; ++i) {
-        ConvertStringSidToSidW(names[i], &capabilities[i].Sid);
+        if (!ConvertStringSidToSidW(names[i], &capabilities[i].Sid)) {
+            give_up("its network capabilities could not be made");
+            return;
+        }
         capabilities[i].Attributes = SE_GROUP_ENABLED;
     }
     SECURITY_CAPABILITIES security = {container, capabilities, 3, 0};
@@ -479,12 +499,22 @@ void runtime_container_start(void) {
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
     memset(&limits, 0, sizeof(limits));
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if (job && SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
-        AssignProcessToJobObject(job, pi.hProcess);
+    if (!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)) ||
+        !AssignProcessToJobObject(job, pi.hProcess)) {
+        /* Without it the game could outlive the broker and the launcher's Stop: not started. */
+        char why[64];
+        snprintf(why, sizeof(why), "the game's job could not be set up (error %lu)", GetLastError());
+        TerminateProcess(pi.hProcess, CONTAINER_EXIT_CODE);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        give_up(why);
+        return;
+    }
     printf("Container: the game runs in AppContainer LBPPC.Game; controllers through the broker\n");
     fflush(stdout);
     ResumeThread(pi.hThread);
-    runtime_broker_run(pi.hProcess); /* until the game ends */
+    runtime_broker_run(pi.hProcess, job); /* until the game ends */
+    WaitForSingleObject(pi.hProcess, INFINITE); /* its exit code, not STILL_ACTIVE, if the broker's wait failed */
     DWORD code = 21;
     GetExitCodeProcess(pi.hProcess, &code);
     ExitProcess(code);

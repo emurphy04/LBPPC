@@ -73,7 +73,8 @@ static int sandbox_writable(const char *base, const char *name, int dir) {
  * the AppContainer). */
 int runtime_sandbox_prepare(const char *user_dir, void (*visit)(const char *path, int dir, int writable)) {
 #ifdef _WIN32
-    static const char *const folders[]={"temp0","download0","data","savedata","cache","shader","log","dlss",
+    /* saves: the launcher's other save files (LBPPC_SAVE_DIR, <user>/saves/<name>/savedata; scripts/save_files.py). */
+    static const char *const folders[]={"temp0","download0","data","savedata","saves","cache","shader","log","dlss",
                                         "screenshots","captures","game_data","temp","home","download","trophy"};
     /* Read only. shadPS4 makes the first ones when first asked for a path, which may be later: made now. addcont
        holds the DLC (runtime_content.c). */
