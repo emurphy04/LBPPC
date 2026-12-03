@@ -45,7 +45,9 @@ run.py ──starts──> LBPPC-Game.exe (outer: the broker, the user's own rig
 - On by default; the launcher's Debug page switch "Game isolation" turns it off (`LBPPC_APPCONTAINER=0`). If any
   step of the setup fails, the game does not start: without the container it could read all of the player's files,
   and a line in the log is easy to miss. It ends with exit code 22 and a `STOP: Game isolation could not start: <why>`
-  line; `run.py` passes the code on, and the launcher shows the reason and how to play without isolation. When it is
+  line; `run.py` passes the code on, and the launcher shows the reason and how to play without isolation. Only the
+  outer process says 22: the game inside never needs to, so a 22 from it becomes 1 (a game taken over that printed
+  the same line could otherwise talk the player into turning isolation off). When it is
   off, the grants are taken back (`take_back`): Windows
   denies a low-integrity process (the sandbox without the container) anything whose DACL names a specific package
   SID, even with Everyone allowed, so the game could no longer read its saves, lbppc.ini or its own files (an

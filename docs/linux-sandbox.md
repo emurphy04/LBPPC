@@ -154,7 +154,11 @@ nothing, when the main thread is attached:
   `kernel.unprivileged_userns_clone=0`, an AppArmor setup without the `bwrap` profile).
 - Already inside a sandbox that forbids nested namespaces: LBPPC started from the Flatpak build of Steam, or inside
   another Flatpak or Snap. The message names it.
-- The checks inside fail (`LBPPC_CONTAINER=1` but not in a namespace).
+- The checks inside fail (`LBPPC_CONTAINER=1` but not in a namespace), or its own limits (seccomp) can't be set.
+
+Only these say 22. Once its limits are set, before any game code, the game writes one byte on a pipe of its own
+(`LBPPC_READY_FD`); after that a 22 from it becomes 1, so a game taken over can't print the same line and talk the
+player into turning isolation off.
 
 ## Test plan
 
