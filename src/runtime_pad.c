@@ -20,6 +20,7 @@
 #include "record_pad.h"  /* video recording input log (merge M-R7) */
 #include "runtime_input_config.h"
 #include "runtime_motion.h"
+#include "runtime_motion_linux.h" /* PC-03 on Linux: the PS3 pad's accelerometer, which SDL3 does not expose */
 #include "runtime_mouse_touch.h"
 #include <errno.h>
 #include <stdio.h>
@@ -110,6 +111,7 @@ static int pad_in_use(SDL_Gamepad *g) {
     }
     return 0;
 }
+static int sensors_wanted(SDL_Gamepad *g);
 static void use_gamepad(SDL_Gamepad *g) {
     if (!gamepad) ++connected_count; /* a connection for the game; switching pads is not one */
     gamepad=g;
@@ -117,12 +119,7 @@ static void use_gamepad(SDL_Gamepad *g) {
      * Switch Pro, ...), feed the pad data's motion fields (runtime_motion.c). */
     /* LBPPC_MOTION_SENSORS=0: the sensors are left off (the pad reads as held level and still), for
      * telling motion apart from other causes (#75: the pod's Earth). */
-    const char *sensors_env=getenv("LBPPC_MOTION_SENSORS");
-    motion_sensors=!(sensors_env && sensors_env[0]=='0') &&
-                   SDL_GamepadHasSensor(gamepad,SDL_SENSOR_ACCEL) &&
-                   SDL_GamepadHasSensor(gamepad,SDL_SENSOR_GYRO) &&
-                   SDL_SetGamepadSensorEnabled(gamepad,SDL_SENSOR_ACCEL,true) &&
-                   SDL_SetGamepadSensorEnabled(gamepad,SDL_SENSOR_GYRO,true);
+    motion_sensors=sensors_wanted(gamepad);
     motion_reset(&motion);
     if (p1_light_set) SDL_SetGamepadLED(gamepad,p1_light[0],p1_light[1],p1_light[2]); /* scePadSetLightBar */
     printf("Runtime: gamepad connected: %s (motion sensors: %s)\n",SDL_GetGamepadName(gamepad),
@@ -276,6 +273,7 @@ static SDL_Gamepad *current_gamepad(void) {
         if (SDL_GamepadConnected(pads[i])) { ++i; continue; }
         if (pads[i]==gamepad) { p1_gone(gamepad); gamepad=NULL; }
         local_player_forget(pads[i]);
+        runtime_motion_linux_close((uint32_t)SDL_GetGamepadID(pads[i]));
         SDL_CloseGamepad(pads[i]);
         pads[i]=pads[--pad_count];
     }
@@ -649,9 +647,36 @@ static int local_player_owns(SDL_Gamepad *g) {
 }
 static int sensors_wanted(SDL_Gamepad *g) {
     const char *sensors_env=getenv("LBPPC_MOTION_SENSORS");
-    return !(sensors_env && sensors_env[0]=='0') &&
-           SDL_GamepadHasSensor(g,SDL_SENSOR_ACCEL) && SDL_GamepadHasSensor(g,SDL_SENSOR_GYRO) &&
-           SDL_SetGamepadSensorEnabled(g,SDL_SENSOR_ACCEL,true) && SDL_SetGamepadSensorEnabled(g,SDL_SENSOR_GYRO,true);
+    if (sensors_env && sensors_env[0]=='0') return 0;
+    /* Linux: the PS3 SIXAXIS/DualShock 3 has an accelerometer the kernel exposes but SDL3 does not (and
+     * SDL's optional HIDAPI PS3 driver misreads some clones). Prefer the hidraw source when it opens. */
+    const uint16_t vendor=SDL_GetGamepadVendor(g), product=SDL_GetGamepadProduct(g);
+    if (runtime_motion_linux_wanted(vendor,product) &&
+        runtime_motion_linux_open((uint32_t)SDL_GetGamepadID(g),vendor,product,SDL_GetGamepadSerial(g))) return 1;
+    /* The accelerometer alone is enough: LBP3 follows acceleration (gravity), and the gyro only
+     * refines the orientation (the PS3 pad's one-axis gyro is not usable anyway). */
+    if (SDL_GamepadHasSensor(g,SDL_SENSOR_ACCEL)) {
+        if (!SDL_SetGamepadSensorEnabled(g,SDL_SENSOR_ACCEL,true)) return 0;
+        if (SDL_GamepadHasSensor(g,SDL_SENSOR_GYRO)) SDL_SetGamepadSensorEnabled(g,SDL_SENSOR_GYRO,true);
+        return 1;
+    }
+    return 0;
+}
+/* One motion sample from the host. The Linux PS3 accelerometer when that node is open, else SDL's sensors;
+ * the gyro stays zero when only acceleration is available. */
+static int motion_host_sample(SDL_Gamepad *g, float accel[3], float gyro[3]) {
+    accel[0]=accel[1]=accel[2]=0.0f;
+    gyro[0]=gyro[1]=gyro[2]=0.0f;
+    if (!g) return 0;
+    const uint16_t vendor=SDL_GetGamepadVendor(g), product=SDL_GetGamepadProduct(g);
+    if (runtime_motion_linux_wanted(vendor,product) &&
+        runtime_motion_linux_sample((uint32_t)SDL_GetGamepadID(g),accel,gyro)) return 1;
+    if (SDL_GamepadHasSensor(g,SDL_SENSOR_ACCEL)) {
+        if (!SDL_GetGamepadSensorData(g,SDL_SENSOR_ACCEL,accel,3)) return 0;
+        if (SDL_GamepadHasSensor(g,SDL_SENSOR_GYRO)) SDL_GetGamepadSensorData(g,SDL_SENSOR_GYRO,gyro,3);
+        return 1;
+    }
+    return 0;
 }
 /* A controller that went away (current_gamepad closes it). */
 static void local_player_forget(SDL_Gamepad *g) {
@@ -1378,7 +1403,7 @@ static void sample_host(PadData *d) {
     motion_last_us=d->timestamp;
     if (g && motion_sensors) {
         float accel[3], gyro[3];
-        if (SDL_GetGamepadSensorData(g,SDL_SENSOR_ACCEL,accel,3) && SDL_GetGamepadSensorData(g,SDL_SENSOR_GYRO,gyro,3)) {
+        if (motion_host_sample(g,accel,gyro)) {
             scale_gyro(gyro); /* merge M-R8: the Players page's motion sensitivity (1 = as read) */
             motion_sensor_sample(&motion,accel,gyro,dt);
         }
@@ -1620,7 +1645,7 @@ static void sample_local(PadData *d, LocalPlayer *lp) {
     lp->motion_last_us=d->timestamp;
     if (lp->pad && lp->motion_sensors) {
         float accel[3], gyro[3];
-        if (SDL_GetGamepadSensorData(lp->pad,SDL_SENSOR_ACCEL,accel,3) && SDL_GetGamepadSensorData(lp->pad,SDL_SENSOR_GYRO,gyro,3)) {
+        if (motion_host_sample(lp->pad,accel,gyro)) {
             scale_gyro(gyro); /* merge M-R8 */
             motion_sensor_sample(&lp->motion,accel,gyro,dt);
         }

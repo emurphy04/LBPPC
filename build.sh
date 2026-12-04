@@ -104,9 +104,9 @@ echo "Built $PWD/out/LBPPC-Game"
 # GPU check for run.sh (live_resolution=auto): links only the Vulkan loader.
 "$CC" -std=c11 -O2 -Wall -Wextra -Werror "${includes[@]}" tools/gpu_capabilities.c "${libraries[@]}" -o out/bb-gpu-capabilities
 if [[ ${1:-} == --test ]]; then
-    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_pad.c src/runtime_input_config.c src/runtime_motion.c src/runtime_mouse_touch.c -lm "${libraries[@]}" -o out/pad-test
+    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_pad.c src/runtime_input_config.c src/runtime_motion.c src/runtime_motion_linux.c src/runtime_mouse_touch.c -lm "${libraries[@]}" -o out/pad-test
     out/pad-test
-    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_pad_triggers.c src/runtime_input_config.c src/runtime_motion.c src/runtime_mouse_touch.c -lm "${libraries[@]}" -o out/pad-triggers-test
+    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_pad_triggers.c src/runtime_input_config.c src/runtime_motion.c src/runtime_motion_linux.c src/runtime_mouse_touch.c -lm "${libraries[@]}" -o out/pad-triggers-test
     out/pad-triggers-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_input_config.c src/runtime_input_config.c "${libraries[@]}" -o out/input-config-test
     out/input-config-test
