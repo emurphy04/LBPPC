@@ -1450,6 +1450,8 @@ static void stub_pool_report(void) {
         printf("Patches: no code memory reserved near the image (%d places tried, error %lu); the image at %p\n",
                stub_pool_tries,stub_pool_error,(void *)image);
 }
+#else /* Linux: no pool; the 60 fps hooks' alloc_near (runtime_lbp3_60fps.c) searches with mmap */
+void *runtime_hook_memory(size_t bytes) { (void)bytes; return NULL; }
 #endif
 /* Security: patch code is written once, while the game is set up, and is then made read-only and executable
  * (stub_memory_seal), so nothing can write code there later. A block whose stub keeps data it changes while the

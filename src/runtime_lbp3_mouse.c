@@ -1209,4 +1209,20 @@ ABI __m128 lbp3_mouse_vel_hook(uint64_t obj, uint32_t mask, int submode, int *ki
     return r;
 }
 void lbp3_mouse_init(unsigned char *image) { img = image; }
+#else /* !_WIN32: the create-mode mouse is Windows only. The 60 fps hooks still call these
+       * entry points, so they exist here: the cursor velocity hook calls the game's own
+       * function, the rest are no-ops (mouse stays off). */
+volatile uint32_t runtime_mouse_pad_buttons;
+volatile uint64_t lbp3_mouse_brush_ppos;
+volatile uint64_t lbp3_mouse_cursor_set;
+static unsigned char *linux_mouse_img;
+typedef __m128 (ABI *Lbp3MouseVelFn)(uint64_t obj, uint32_t mask, int submode, int *kind);
+ABI __m128 lbp3_mouse_vel_hook(uint64_t obj, uint32_t mask, int submode, int *kind) {
+    return ((Lbp3MouseVelFn)(uintptr_t)(linux_mouse_img + 0x4ba440))(obj, mask, submode, kind);
+}
+void lbp3_mouse_init(unsigned char *image) { linux_mouse_img = image; }
+void lbp3_mouse_before_sim(unsigned char *image, uint64_t game) { (void)image; (void)game; }
+void lbp3_mouse_real(int begin) { (void)begin; }
+void lbp3_mouse_extra(int begin) { (void)begin; }
+void lbp3_mouse_extra_shown(void) {}
 #endif /* _WIN32 */

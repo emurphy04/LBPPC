@@ -110,6 +110,7 @@
  * object matrices from that time), LBP3_60FPS_HOLDMASK=<bits> (T holds: 1 creature animation, 2 layer depth, 4 scene
  * clocks, 8 mesh times), LBP3_60FPS_SKEWFIX=0/1 (W: skewed bases blended linearly), LBP3_60FPS_CALLS=<sites> (call counts per
  * phase), LBP3_60FPS_PROBE=<s>[,file] (which memory the extra frame writes, and who). */
+#define _GNU_SOURCE
 #include "runtime.h"
 #include "gpu/lbp3gpu.h"
 #include "record_pad.h"
@@ -125,11 +126,13 @@
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
+#include "compat_posix.h"
+#include "compat_60fps_posix.h"
 #endif
 
-/* lbppc (merge step S1): Windows only for now. Their file uses Win32 in places throughout (files, page guards, threads);
- * the Linux build gets the stubs at the end (nothing installed, as mode 0). */
-#ifdef _WIN32
+/* lbppc: the same 60 fps implementation runs on Windows and Linux. A few diagnostics stay
+ * Windows-only (VEH single-stepping, thread suspend sampling, page guards); they are gated
+ * where they are defined. */
 
 /* ---- guest addresses (eboot vaddr = image offset) ---- */
 enum {
@@ -3714,6 +3717,7 @@ static ABI uint64_t lbp3_skinjob_hook(uint64_t a0, uint64_t a1, uint64_t a2, uin
 }
 /* lbp3: F49b PFBIS guard (diagnostics, no hardware watch): <dir>/guard "<hex addr>" -> PAGE_GUARD on that page at the next point A;
  * the first access (any thread) is recorded (rip, data address, registers, rbp chain) and printed as PFGUARD at the next pass. */
+#ifdef _WIN32 /* VEH single-stepping and PAGE_GUARD: Windows only */
 static volatile uintptr_t pg_page; static volatile LONG pg_hit; static CONTEXT pg_ctx; static uintptr_t pg_addr, pg_rw; static DWORD pg_tid;
 static uint64_t pg_chain[8];
 static volatile DWORD pg_step_tid; static uintptr_t pg_arm_page; static volatile LONG pg_reads;
@@ -3788,6 +3792,10 @@ static void pg_arm(uintptr_t a) {
     if (!VirtualProtect((void *)pg_page, 4096, mbi.Protect | PAGE_GUARD, &old)) { printf("PFGUARD %llx: protect failed%c", (unsigned long long)a, 10); pg_page = 0; }
     else printf("PFGUARD armed %llx (prot %lx) at pass %u%c", (unsigned long long)a, (unsigned long)mbi.Protect, pose_pass, 10);
 }
+#else
+static void pg_report(void) {}
+static void pg_arm(uintptr_t a) { (void)a; }
+#endif
 
 static uint64_t few_world; static int few_test = -1, few_mod; static uint32_t few_saved; /* F57 LBP3_60FPS_FEWTEST=1: frontend world frame +1 in the extra frame (diagnostic) */
 static void findv_print(char tag);
@@ -4996,7 +5004,6 @@ static int bonedump_left;
 static int mem_readable(uint64_t a, size_t len) {
     if (a < 0x10000 || (a & 7)) return 0;
     if (memq && runtime_memory_is_readable((uintptr_t)a, len)) { ++memq_fast; return 1; }
-#ifdef _WIN32
     const double t0 = log_stats ? now_ms() : 0.0;
     ++memq_slow;
     MEMORY_BASIC_INFORMATION mbi;
@@ -5005,10 +5012,6 @@ static int mem_readable(uint64_t a, size_t len) {
     if (!got) return 0;
     if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || !mbi.Protect) return 0;
     return a + len <= (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize;
-#else
-    (void)len;
-    return 0;
-#endif
 }
 static void dump_region(uint64_t a, uint32_t len) {
     if (!mem_readable(a, len)) return;
@@ -5668,12 +5671,14 @@ static unsigned b4h_want, b4h_have; static char b4h_kind[64];
 static struct { uint64_t a; size_t len; uint32_t *copy; } b4h_reg[64]; static unsigned b4h_nreg;
 static struct { uint64_t a; uint32_t last, step; uint8_t isf, ok; } *b4h_c; static size_t b4h_nc, b4h_capc;
 static void b4h_free(void) { for (unsigned i = 0; i < b4h_nreg; ++i) free(b4h_reg[i].copy); b4h_nreg = 0; free(b4h_c); b4h_c = NULL; b4h_nc = b4h_capc = 0; }
+#ifdef _WIN32 /* used by the B4HEAP region scan below, Windows only */
 static int b4h_stepf(uint32_t x0, uint32_t x1, uint32_t *step) {
     float f0, f1; memcpy(&f0, &x0, 4); memcpy(&f1, &x1, 4);
     const float d = f1 - f0;
     if (!isfinite(f0) || !isfinite(f1) || fabsf(f0) > 1e6f || fabsf(d) < 1e-4f || fabsf(d) > 2.0f) return 0;
     memcpy(step, &d, 4); return 1;
 }
+#endif
 static void b4b_heap_present(char kind) {
     if (!b4h_want) return;
 #ifdef _WIN32
@@ -5869,7 +5874,7 @@ static void run_mid(uint64_t game, float alpha, int objects, double t_start) {
     if (hide_cut && !f117_hide_pass && ++cut_hide_n <= 200) printf("LBP3 60fps: CUTHIDE: camera cut at %.1f: extra frame drawn, not shown%c", now_ms(), 10);
     if (extra_unshown || hide_cut) lbp3gpu_discard_next_flip(do_flip); /* G, I, J: submitted, never presented */
     else flip_rate_extra();
-    FlipState fs;
+    FlipState fs = {0};
     probe_at(EX_FLIP, 0);
     held_before(EX_FLIP);
     if (hide_flip) flip_state_save(&fs); /* G..S: the game does not see this flip */
@@ -9061,6 +9066,9 @@ static unsigned ui_comp_mid, ui_comp_words;
 static int comp_dbg; /* LBP3_60FPS_COMPDBG=1: log every component word lerped (COMPW lines) */
 typedef uint64_t (ABI *CompUpdateFn)(uint64_t comp, uint64_t node);
 static void ctr_watch_arm(uint64_t addr);
+#ifndef _WIN32
+__attribute__((unused)) static void ctr_watch_arm(uint64_t addr) { (void)addr; }
+#endif
 static double ctr_watch_at;
 static ABI uint64_t lbp3_comp_update_hook(uint64_t comp, uint64_t node) {
 #ifdef _WIN32
@@ -9797,9 +9805,7 @@ static int f115_install_mvp_log(unsigned char *stubs) { /* 48 bytes per site */
         emit_jump(c + 33, (const void *)lbp3_f115_mvp_hook);
         if (retarget_call(s, c)) ++n;
     }
-#ifdef _WIN32
     DWORD old; VirtualProtect(stubs, 0x1000, PAGE_EXECUTE_READ, &old); FlushInstructionCache(GetCurrentProcess(), stubs, 0x1000);
-#endif
     return n;
 }
 /* UIMENU, second part: overlay menus (the pause menu) are gooey layers of the UI manager update 0x52d720(*0x119a588)
@@ -9931,9 +9937,7 @@ static int b6_install_age(void) {
         c[k++] = 0xe9; { const int32_t r = (int32_t)back; memcpy(c + k, &r, 4); k += 4; }
     }
     unsigned char *hook = emit_jump(st + 0x100, (const void *)lbp3_cb_draw_hook);
-#ifdef _WIN32
     DWORD old; VirtualProtect(st, 0x1000, PAGE_EXECUTE_READ, &old); FlushInstructionCache(GetCurrentProcess(), st, 0x1000);
-#endif
     for (int i = 0; i < 3; ++i) {
         const int32_t r = (int32_t)((int64_t)(uintptr_t)(st + 64 * i) - (int64_t)(uintptr_t)(g + site[i] + 5));
         uint8_t j[5] = {0xe9}; memcpy(j + 1, &r, 4);
@@ -10194,7 +10198,8 @@ static ABI void lbp3_popit_draw_hook(uint64_t gooey) {
                 if (k == 0) { /* lbp3: B5-POPIT diagnostics */
                     if (!affine) ++b5_pp_aff; else if (!consecutive || !prevs[slot].valid[k]) ++b5_pp_nocons; else if (!memcmp(&prevs[slot].v[k], &v, sizeof(Mat16))) ++b5_pp_same;
                     else { const float *a0 = prevs[slot].v[k].m; const float d0[3] = {v.m[12] - a0[12], v.m[13] - a0[13], v.m[14] - a0[14]}; const float l0 = len3(d0);
-                           if (l0 >= cut_distance) ++b5_pp_far; if (l0 > b5_pp_max) b5_pp_max = l0;
+                           if (l0 >= cut_distance) ++b5_pp_far;
+                           if (l0 > b5_pp_max) b5_pp_max = l0;
                            if (b5_ppdbg) printf("B5PP p%u gooey %llx dV %.1f scale %.4f%c", pose_pass, (unsigned long long)gooey, l0, m->m[0], 10); }
                 }
                 if (affine && consecutive && prevs[slot].valid[k] && memcmp(&prevs[slot].v[k], &v, sizeof(Mat16))) {
@@ -10730,11 +10735,9 @@ static void tp_state_probe_install(void) {
     unsigned char *stub = alloc_near(4096);
     if (!stub) return;
     emit_jump(stub, (const void *)tp_state_probe);
-#ifdef _WIN32
     DWORD old;
     VirtualProtect(stub, 4096, PAGE_EXECUTE_READ, &old);
     FlushInstructionCache(GetCurrentProcess(), stub, 4096);
-#endif
     int n = 0;
     for (uint32_t i = 0x1000; i < 0xe00000; ++i) {
         if (g[i] != 0xe8) continue;
@@ -10770,11 +10773,9 @@ static void tp_guard_install(void) {
     unsigned char *stub = alloc_near(4096);
     if (!stub) return;
     emit_jump(stub, (const void *)tp_script_state_hook);
-#ifdef _WIN32
     DWORD old;
     VirtualProtect(stub, 4096, PAGE_EXECUTE_READ, &old);
     FlushInstructionCache(GetCurrentProcess(), stub, 4096);
-#endif
     if (retarget_call(TP_SCRIPT_STATE_CALL, stub)) {
         if (tp_guard_ms < 0) printf("LBP3: TELEPORT guard on: script kills of player 1 ignored after a teleport until the level changes\n");
         else printf("LBP3: TELEPORT guard on: script kills of player 1 ignored for %d ms after a teleport\n", tp_guard_ms);
@@ -11642,10 +11643,8 @@ void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
         printf("LBP3 60fps: hook out of range\n");
         exit(1);
     }
-#ifdef _WIN32
     DWORD old2;
     VirtualProtect(blk, 0x10000, PAGE_EXECUTE_READWRITE, &old2);
-#endif
     call_phase = blk;                                   /* +0: phase byte (1 = extra frame) */
     call_counts = (volatile uint64_t (*)[4])(blk + 64); /* +64: counters */
     /* Calls the extra frame skips, see extra_skip_calls: cmp byte [rip+phase], 1; je skip;
@@ -12617,17 +12616,3 @@ int runtime_lbp3_report_context(char *out, size_t size) {
                       fc.on, fc.pos[0], fc.pos[1], fc.pos[2], fc.yaw, fc.pitch);
     return n;
 }
-#else /* !_WIN32: lbppc (merge step S1) */
-void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
-    (void)image; (void)size;
-    if (getenv("LBP3_60FPS") || getenv("LBP3_FREECAM")) printf("LBP3 60fps: not in the Linux build yet (nothing installed)\n");
-}
-void runtime_lbp3_place(char *details, size_t details_size, char *state, size_t state_size) {
-    if (details && details_size) details[0] = 0;
-    if (state && state_size) state[0] = 0;
-}
-int runtime_lbp3_report_context(char *out, size_t size) {
-    if (out && size) out[0] = 0;
-    return 0;
-}
-#endif

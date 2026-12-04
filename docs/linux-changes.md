@@ -14,6 +14,7 @@ artifact hashes — are in [linux-testing.md](linux-testing.md).
 | Area | Change |
 |---|---|
 | Runtime | Guest fibers (`libSceFiber`) implemented on Linux with POSIX `ucontext`, replacing the Windows-only path that called `exit(21)`. Windows is unchanged. |
+| 60 fps | LittleBigPlanet 3 PC's 60 fps mode (`src/runtime_lbp3_60fps.c`) builds and installs its hooks on Linux: the same extra-frame/interpolation implementation runs on both systems. Diagnostics that need Windows (VEH single-stepping, thread-suspend sampling, page guards) and the Windows-only Create mouse stay gated; missing Win32 file/page/atomic calls are in `src/compat_60fps_posix.h`, and `alloc_near` finds hook memory with `mmap` because the Windows stub pool is not reserved on Linux. |
 | Game files | Read-only game paths resolve ignoring case when the exact spelling is missing, because the PS4 mounts are case-insensitive and Linux is not. Saves and writable paths keep exact names. |
 | File tracing | `LBPPC_FILE_TRACE=1` logs every open, stat and access with the PS4 path and the host file and folder; `reads` adds every read and pread. |
 | Linux launcher | New PySide6/Qt launcher (`launcher/lbppc_qt.py`), native Wayland with an X11 fallback, with the same settings, game check and options as the Windows launcher (0.2.0: Frame rate, the Upscaler with Quality/Sharpening, Extras, controllers and Discord modes). |
