@@ -117,6 +117,48 @@ static void bind_same(const char *option, const char *path) {
     if (path[0] == '/' && strcmp(path, real) && !lstat(path, &st) && S_ISLNK(st.st_mode)) add3("--symlink", real, path);
 }
 
+/* Folders shown entry by entry (bind_folder_contents), never again whole by a later read-only bind of the same place
+   (a library loaded from it, LD_LIBRARY_PATH). */
+static char contents_bound[8][PATH_MAX];
+static int contents_bound_count;
+
+static int is_contents_bound(const char *real) {
+    for (int i = 0; i < contents_bound_count; ++i)
+        if (!strcmp(contents_bound[i], real)) return 1;
+    return 0;
+}
+
+/* A folder to read: whole, unless it is one shown entry by entry. */
+static void bind_read(const char *path) {
+    char real[PATH_MAX];
+    if (!path || !*path || !realpath(path, real) || is_contents_bound(real)) return;
+    bind_same("--ro-bind", path);
+}
+
+/* The program's folder or the prepared game's (out/ in a checkout), to read: what it holds one by one, not the folder
+   whole, because the launcher keeps there what the game must not read: the bug reports (with its settings, beta.env,
+   lbppc.ini) and the earlier runs' logs. Links in it are not followed. (Landlock lets the game read all it sees: only
+   what is bound limits it.) */
+static void bind_folder_contents(const char *folder) {
+    char real[PATH_MAX];
+    if (!folder || !*folder || !realpath(folder, real) || is_contents_bound(real)) return;
+    if (contents_bound_count < (int)(sizeof(contents_bound) / sizeof(*contents_bound)))
+        snprintf(contents_bound[contents_bound_count++], PATH_MAX, "%s", real);
+    DIR *d = opendir(real);
+    if (!d) return;
+    struct dirent *e;
+    char path[PATH_MAX + 256];
+    while ((e = readdir(d))) {
+        const char *name = e->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, "..") || !strcmp(name, "reports") || !strcmp(name, "logs")) continue;
+        snprintf(path, sizeof(path), "%s/%s", real, name);
+        struct stat st;
+        if (lstat(path, &st) || S_ISLNK(st.st_mode)) continue;
+        add3("--ro-bind", path, path);
+    }
+    closedir(d);
+}
+
 /* /bin, /lib and the like: links into /usr on merged systems, folders elsewhere. */
 static void system_folder(const char *path) {
     char target[PATH_MAX];
@@ -241,18 +283,18 @@ static void bind_controllers(void) {
     if (d) closedir(d);
 }
 
-/* The folders of the program and of every library it has loaded that is not the system's (the AppImage's lib/, a
-   development build's dependencies), read only. */
+/* The program's folder (entry by entry: bind_folder_contents) and the folders of every library it has loaded that
+   is not the system's (the AppImage's lib/, a development build's dependencies), read only. */
 static void bind_program(void) {
     char exe[PATH_MAX];
     const ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
     if (n > 0) {
         exe[n] = 0;
         char *slash = strrchr(exe, '/');
-        if (slash) { *slash = 0; bind_same("--ro-bind", exe); }
+        if (slash) { *slash = 0; bind_folder_contents(exe); }
     }
     const char *appdir = getenv("APPDIR"); /* the AppImage's mount */
-    if (appdir && *appdir) bind_same("--ro-bind", appdir);
+    if (appdir && *appdir) bind_read(appdir);
     FILE *maps = fopen("/proc/self/maps", "r");
     if (!maps) return;
     char line[PATH_MAX + 128], last[PATH_MAX] = "";
@@ -269,13 +311,14 @@ static void bind_program(void) {
         int skip = 0;
         for (size_t i = 0; i < sizeof(system) / sizeof(*system); ++i)
             skip |= !strncmp(file, system[i], strlen(system[i]));
-        if (!skip) bind_same("--ro-bind", file);
+        if (!skip) bind_read(file);
     }
     fclose(maps);
 }
 
-/* Every file or folder named on the command line (the prepared game in out/, the game, its update): the folder, or
-   the file's folder, read only. --user is runtime_sandbox_prepare's. */
+/* Every file or folder named on the command line (the prepared game in out/, the game, its update), read only: a
+   folder whole; for a file, what its folder holds (bind_folder_contents), or the file alone when it is named without
+   a folder (its folder is then the working folder, which holds user/). --user is runtime_sandbox_prepare's. */
 static const char *bind_arguments(void) {
     static char user[PATH_MAX] = "user";
     FILE *f = fopen("/proc/self/cmdline", "rb");
@@ -294,13 +337,13 @@ static const char *bind_arguments(void) {
         }
         if (!exists(a)) continue;
         if (is_dir(a)) {
-            bind_same("--ro-bind", a);
+            bind_read(a);
         } else {
             char folder[PATH_MAX];
             snprintf(folder, sizeof(folder), "%s", a);
             char *slash = strrchr(folder, '/');
-            if (slash && slash != folder) { *slash = 0; bind_same("--ro-bind", folder); }
-            else if (!slash) bind_same("--ro-bind", ".");
+            if (slash && slash != folder) { *slash = 0; bind_folder_contents(folder); }
+            else if (!slash) bind_same("--ro-bind", a);
         }
     }
     return user;
@@ -336,7 +379,7 @@ static void bind_layer_libraries(const char *folder) {
                 char *slash = strrchr(library, '/');
                 if (slash && slash != library && strncmp(library, "/usr/", 5)) {
                     *slash = 0;
-                    bind_same("--ro-bind", library);
+                    bind_read(library);
                 }
             }
             fclose(f);
@@ -444,7 +487,7 @@ void runtime_container_start(void) {
         char copy[PATH_MAX * 4];
         snprintf(copy, sizeof(copy), "%s", library_path);
         for (char *part = strtok(copy, ":"); part; part = strtok(NULL, ":"))
-            if (is_dir(part) && strncmp(part, "/usr/", 5)) bind_same("--ro-bind", part);
+            if (is_dir(part) && strncmp(part, "/usr/", 5)) bind_read(part);
     }
     const char *user = bind_arguments();
     add("--setenv"); add("LBPPC_SANDBOX_USER"); add(user); /* Landlock's list inside (runtime_sandbox.c) */
@@ -602,7 +645,12 @@ void runtime_container_start(void) {
     while (waitpid(child, &code, 0) < 0 && errno == EINTR) {}
     if (!started) {
         char why[700];
-        snprintf(why, sizeof(why), "bubblewrap could not set up the sandbox (%s)", *last ? last : "no message");
+        /* An option it doesn't know (--perms, --json-status-fd, --dev-bind-try): a bubblewrap older than 0.5 (Debian 11,
+           Ubuntu 20.04). */
+        snprintf(why, sizeof(why), "bubblewrap could not set up the sandbox (%s)%s", *last ? last : "no message",
+                 strstr(last, "Unknown option") || strstr(last, "unrecognized option")
+                     ? "; it needs bubblewrap 0.5 or newer"
+                     : "");
         give_up(why);
     }
     /* Exit 22 says "isolation could not start", and the launcher then offers to turn it off. Only this process and

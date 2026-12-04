@@ -64,7 +64,7 @@ Everything not listed does not exist inside. `DATA` is `LBPPC_DATA_DIR` (`~/.loc
 | Inside | From | How |
 |---|---|---|
 | `/usr`, `/etc`, `/lib*`, `/bin`, `/sbin` (as links where the system merges them into `/usr`) | the system | read only |
-| the AppImage's mount (`$APPDIR`, `/tmp/.mount_*`) or the checkout's `out/` and `gpu/` | the program | read only |
+| the AppImage's mount (`$APPDIR`, `/tmp/.mount_*`) or the checkout's `out/` and `gpu/`; `out/` (the program's folder and the prepared game's) entry by entry, without `reports/` (the launcher's bug reports, with its settings), `logs/` and links | the program | read only |
 | `/proc` | new, for this PID namespace | |
 | `/sys` | the system | read only (Mesa, NVIDIA and SDL enumerate devices there) |
 | `/run/udev` | the system | read only (SDL's controller list) |
@@ -155,6 +155,8 @@ nothing, when the main thread is attached:
 
 - `bwrap` missing, or not allowed to make user namespaces (a hardened kernel with
   `kernel.unprivileged_userns_clone=0`, an AppArmor setup without the `bwrap` profile).
+- `bwrap` older than 0.5 (Debian 11, Ubuntu 20.04): it does not know `--perms`; the message says a newer one is
+  needed.
 - Already inside a sandbox that forbids nested namespaces: LBPPC started from the Flatpak build of Steam, or inside
   another Flatpak or Snap. The message names it.
 - The checks inside fail (`LBPPC_CONTAINER=1` but not in a namespace), or its own limits (seccomp) can't be set.
