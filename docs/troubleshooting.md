@@ -113,6 +113,12 @@ On a drive without Windows permissions (FAT32 or exFAT) the folders can't be lab
 skipped and the log says why. If something stops working that writes outside those folders, set `LBPPC_SANDBOX=0`
 to rule the sandbox out, and say so in the report.
 
+On Linux, Game isolation is off by default. Turned on, the game runs inside bubblewrap, which shows it only the
+system (read only), its own folders, its devices and the Wayland, sound and Discord sockets; inside, it limits
+itself with seccomp (no other programs) and Landlock (`docs/linux-sandbox.md`). The log says
+`Container: the game runs in a bubblewrap sandbox` and `Sandbox: no other programs (seccomp); Landlock: ...`. It
+needs the `bubblewrap` package, version 0.5 or newer, and does not work when LBPPC itself runs inside Flatpak or Snap.
+
 ## Debug page switches
 
 The launcher's Debug page has diagnostics that add to the log. Only switch one on when asked to: they make logs
@@ -126,7 +132,7 @@ larger.
 | Skip GPU readbacks (on) | Not a log: faster busy levels. Turn it off if something flickers or draws wrongly. |
 | Optimization switches | Reads `user/toggles.txt` while the game runs; each bit turns an optimization off. |
 | Friends menu log | `Friends (menu):` lines while online: what the game's Friends page holds. |
-| Game isolation (on) | Not a log: the game runs in an AppContainer (see The sandbox). Turn it off to rule it out when something stops working. |
+| Game isolation (on; off on Linux) | Not a log: the game runs in an AppContainer, on Linux in bubblewrap (see The sandbox). Turn it off to rule it out when something stops working. |
 
 ## Tips
 
