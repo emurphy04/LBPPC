@@ -3811,8 +3811,11 @@ bool KeyboardHasMouse(const SDL_Event& event) {
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_WHEEL:
         return KeyboardUp();
-    case SDL_EVENT_MOUSE_BUTTON_UP:
-        return KeyboardUp() || (event.button.button == SDL_BUTTON_LEFT && keyboard_click_out.exchange(false));
+    case SDL_EVENT_MOUSE_BUTTON_UP: {
+        // Taken at every left release, so it can't swallow a later one.
+        const bool closing_click = event.button.button == SDL_BUTTON_LEFT && keyboard_click_out.exchange(false);
+        return KeyboardUp() || closing_click;
+    }
     default:
         return false;
     }

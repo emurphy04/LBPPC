@@ -5,7 +5,7 @@
 //
 //   osk-test               the model (pages, moves, shift, limits, editing), the word list that ships, then the
 //                          overlay driven by a scripted pad, keys, the mouse and a fake clock
-//   osk-test --shot <dir>  PNGs of every page over a fake game frame, at 1280x720 and 1920x1080, rasterized on the
+//   osk-test --shot <dir>  PNGs of every page over a fake game frame, at 720p, 1080p and 4K, rasterized on the
 //                          CPU (tools/cpu_raster, as menu-preview draws the menu)
 #include <SDL3/SDL.h>
 
@@ -1086,6 +1086,10 @@ void PlaceChecks(SDL_Window* window, const Request& req) {
 }
 
 void OverlayChecks() {
+    // The keyboard's text font: what Inter lacks (Hebrew here) comes from DejaVu Sans behind it; the menu's Inter has
+    // none of it.
+    CHECK(Lbp3Ui::KeyboardText() && Lbp3Ui::KeyboardText()->IsGlyphInFont(0x05D0));
+    CHECK(!Lbp3Ui::Regular()->IsGlyphInFont(0x05D0));
     std::printf("overlay\n");
     SDL_Window* window = nullptr;  // events carry no window here
     g_display = {1280.f, 720.f};
@@ -1350,7 +1354,7 @@ int Shots(const char* dir) {
          }, u"Hello th"},
         {"corner", [](Keyboard& kb) { kb.Select(2, 4); }, u"I'm at the s", 0.f, 1.f},
     };
-    const int sizes[][2] = {{1280, 720}, {1920, 1080}};
+    const int sizes[][2] = {{1280, 720}, {1920, 1080}, {3840, 2160}};
     int written = 0;
     for (const auto& sz : sizes) {
         g_display = {float(sz[0]), float(sz[1])};
