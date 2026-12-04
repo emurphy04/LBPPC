@@ -149,6 +149,98 @@ static void bind_devices(const char *folder, const char *prefix) {
     closedir(d);
 }
 
+/* A file of /sys, whole (up to size bytes); its length, or -1. */
+static ssize_t read_sys(const char *path, unsigned char *buffer, size_t size) {
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    size_t got = 0;
+    ssize_t n;
+    while (got < size && (n = read(fd, buffer + got, size - got)) > 0) got += (size_t)n;
+    close(fd);
+    return (ssize_t)got;
+}
+
+/* Whether an input device's keys (/sys/class/input/<node>/device/capabilities/key: hex words, the highest first)
+   include a gamepad's or a joystick's buttons (BTN_GAMEPAD 0x130, BTN_JOYSTICK 0x120). */
+static int input_is_gamepad(const char *node) {
+    char path[PATH_MAX];
+    unsigned char text[1024];
+    snprintf(path, sizeof(path), "/sys/class/input/%s/device/capabilities/key", node);
+    const ssize_t n = read_sys(path, text, sizeof(text) - 1);
+    if (n <= 0) return 0;
+    text[n] = 0;
+    unsigned long words[32];
+    int count = 0;
+    for (char *word = strtok((char *)text, " \n"); word && count < 32; word = strtok(NULL, " \n"))
+        words[count++] = strtoul(word, NULL, 16);
+    const unsigned bits = 8 * sizeof(unsigned long);
+    static const unsigned buttons[] = {0x130, 0x120};
+    for (int i = 0; i < 2; ++i) {
+        const unsigned word = buttons[i] / bits;
+        if ((int)word < count && (words[count - 1 - word] >> (buttons[i] % bits) & 1)) return 1;
+    }
+    return 0;
+}
+
+/* Whether a HID device's report descriptor (/sys/class/hidraw/<node>/device/report_descriptor) opens an application
+   collection for a joystick, gamepad or multi-axis controller (Generic Desktop usages 4, 5, 8): a controller, not a
+   keyboard, mouse, security key or headset. */
+static int hidraw_is_gamepad(const char *node) {
+    char path[PATH_MAX];
+    unsigned char d[4096];
+    snprintf(path, sizeof(path), "/sys/class/hidraw/%s/device/report_descriptor", node);
+    const ssize_t n = read_sys(path, d, sizeof(d));
+    unsigned page = 0, usage = 0;
+    for (ssize_t i = 0; i < n;) {
+        const unsigned char prefix = d[i];
+        if (prefix == 0xfe) { /* a long item: its data size, then tag, then data */
+            if (i + 1 >= n) break;
+            i += 3 + d[i + 1];
+            continue;
+        }
+        const int size = (prefix & 3) == 3 ? 4 : (prefix & 3);
+        if (i + 1 + size > n) break;
+        unsigned value = 0;
+        for (int b = 0; b < size; ++b) value |= (unsigned)d[i + 1 + b] << (8 * b);
+        /* Usage Page; Usage (its own page in it when 4 bytes long); Collection (1: application); and the other main
+           items, which end the local usage. */
+        switch (prefix & 0xfc) {
+            case 0x04: page = value; break;
+            case 0x08: usage = size == 4 ? value : (page << 16) | value; break;
+            case 0xa0:
+                if (value == 1 && (usage == 0x10004 || usage == 0x10005 || usage == 0x10008)) return 1;
+                break;
+            case 0x80: case 0x90: case 0xb0: case 0xc0: usage = 0; break;
+        }
+        i += 1 + size;
+    }
+    return 0;
+}
+
+/* Controllers only, not every input device: the game never sees the keyboard (it would read every key typed in
+   other programs, passwords too), the mouse, a security key or a headset's buttons. Joysticks (js*), event devices
+   with gamepad or joystick buttons, and HID devices that describe themselves as one (SDL's DualSense, DualShock 4,
+   Switch drivers read those). One plugged in after the start is not seen until the next one. */
+static void bind_controllers(void) {
+    DIR *d = opendir("/dev/input");
+    struct dirent *e;
+    char path[PATH_MAX];
+    while (d && (e = readdir(d))) {
+        if (strncmp(e->d_name, "js", 2) && !(strncmp(e->d_name, "event", 5) == 0 && input_is_gamepad(e->d_name)))
+            continue;
+        snprintf(path, sizeof(path), "/dev/input/%s", e->d_name);
+        add3("--dev-bind", path, path);
+    }
+    if (d) closedir(d);
+    d = opendir("/dev");
+    while (d && (e = readdir(d))) {
+        if (strncmp(e->d_name, "hidraw", 6) || !hidraw_is_gamepad(e->d_name)) continue;
+        snprintf(path, sizeof(path), "/dev/%s", e->d_name);
+        add3("--dev-bind", path, path);
+    }
+    if (d) closedir(d);
+}
+
 /* The folders of the program and of every library it has loaded that is not the system's (the AppImage's lib/, a
    development build's dependencies), read only. */
 static void bind_program(void) {
@@ -341,8 +433,7 @@ void runtime_container_start(void) {
     add3("--dev-bind-try", "/dev/dri", "/dev/dri");
     add3("--dev-bind-try", "/dev/dxg", "/dev/dxg");
     bind_devices("/dev", "nvidia");
-    add3("--dev-bind-try", "/dev/input", "/dev/input");
-    bind_devices("/dev", "hidraw");
+    bind_controllers();
     add3("--dev-bind-try", "/dev/snd", "/dev/snd");
     /* WSL's graphics libraries and its own sockets folder (WSLg). */
     add3("--ro-bind-try", "/usr/lib/wsl", "/usr/lib/wsl");

@@ -69,7 +69,7 @@ Everything not listed does not exist inside. `DATA` is `LBPPC_DATA_DIR` (`~/.loc
 | `/sys` | the system | read only (Mesa, NVIDIA and SDL enumerate devices there) |
 | `/run/udev` | the system | read only (SDL's controller list) |
 | `/dev` | new: `null`, `zero`, `random`, `urandom`, `tty`, a private `/dev/shm` | |
-| `/dev/dri`, `/dev/nvidia*`, `/dev/input`, `/dev/hidraw*` present at start, `/dev/snd` | the system | devices |
+| `/dev/dri`, `/dev/nvidia*`, `/dev/snd`; controllers' `/dev/input/js*`, `event*` and `/dev/hidraw*` present at start | the system | devices |
 | `/tmp` | new, empty | |
 | `$HOME` | new, empty | then only the places below |
 | `DATA/out` (the prepared game), the game folder (`--app0`), the update (`--update`), DLC folders | the player | read only |
@@ -105,11 +105,14 @@ send key presses to the other windows of that server.
 No broker on Linux. Controllers are `/dev/input/event*` and `/dev/hidraw*`, which the player's session can already open
 (systemd-logind gives the active seat's user access); the game opens them itself, as today.
 
-- `/dev/input` is bound as a folder, so a controller plugged in later appears.
-- `/dev/hidraw*` sit directly in `/dev`: only the ones present at start are bound. A pad plugged in later works
-  through the kernel's driver (`/dev/input`, buttons, sticks, rumble, motion for DualSense and DualShock 4), without
-  what only HID gives (DualSense trigger effects). To check against what players use; a later step could bind the
-  whole `/dev` read path with Landlock limiting it.
+- Controllers only, node by node (`bind_controllers`), never the whole `/dev/input`: the keyboard's event device
+  would let the game read every key typed in any program, passwords included, and the mouse, security keys
+  (FIDO `hidraw`) and headset buttons are not its business either. Bound: every `js*`; an `event*` whose keys
+  (`/sys/class/input/eventN/device/capabilities/key`) include `BTN_GAMEPAD` or `BTN_JOYSTICK`; a `hidraw*` whose
+  HID report descriptor opens an application collection for a joystick, gamepad or multi-axis controller (Generic
+  Desktop 4, 5, 8). The descriptor, not the kernel driver: it holds without `hid-playstation` (WSL's usbip).
+- Only what is there at the start: a controller plugged in later is seen from the next start. The cost of not
+  giving `/dev/input` whole.
 - GPU: `/dev/dri` (Mesa, and NVIDIA's DRM node), `/dev/nvidia0`, `nvidiactl`, `nvidia-modeset`, `nvidia-uvm` when
   present.
 - `/dev/snd` for ALSA when there is neither PipeWire nor PulseAudio.
@@ -223,7 +226,7 @@ player into turning isolation off.
    Tested in WSL with the stand-in programs: steps 1 to 3's checks again with `LBPPC_APPCONTAINER=1` (0 unexpected);
    `0` and no variable play outside. The launcher's Linux page itself not yet seen on a Linux desktop.
 5. The rest of the test plan; the limits above decided one by one (network namespace, microphone, Discord started
-   later, hot-plugged `hidraw`).
+   later, hot-plugged controllers).
    First run of the real game, in WSL (Debian 13, kernel 6.18, WSLg; built with `build.sh` there, with Vulkan headers
    newer than Debian's 1.4.309 and robin-map in `~/.local`), `LBPPC_APPCONTAINER=1`: it starts in the sandbox with
    seccomp and Landlock, opens its window through Wayland, renders with llvmpipe (WSL offers Vulkan on the GPU only
