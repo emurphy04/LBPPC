@@ -83,7 +83,9 @@ The full guide is at [lbppc.com/getting-started](https://lbppc.com/getting-start
 - **Some effects or materials draw wrongly in some levels.**
 - **With a keyboard, the game shows PlayStation buttons.** The launcher's Controls page shows which key is which.
 - **Laptops and built-in graphics may not keep up at 60.** Choose Frame rate 30 (original) and a lower resolution.
-- **Linux is experimental:** the AppImage has had very little testing on real Linux PCs and the Steam Deck.
+- **Linux is experimental:** the AppImage has had very little testing on real Linux PCs and the Steam Deck. The
+  game runs isolated in bubblewrap (the `bubblewrap` package, 0.5 or newer); where it can't, the launcher says
+  why and how to play without it.
 - **An archived level's first load can be slow**, while the server fetches it for the first time.
 
 ## What's coming
