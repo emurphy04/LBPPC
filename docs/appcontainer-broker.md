@@ -19,7 +19,7 @@ players natively, this is the remaining way a parser bug could hurt the player.
 | Area | Inside an AppContainer |
 |---|---|
 | Memory range | AppContainer forces high-entropy ASLR, which put the first thread's stack inside the PS4 range (`0x10_0000_0000`–`0xfc_0000_0000`) every time, and the range could not be reserved. Fixed by creating the process with `PROCESS_CREATION_MITIGATION_POLICY_HIGH_ENTROPY_ASLR_ALWAYS_OFF \| BOTTOM_UP_ASLR_ALWAYS_OFF` (LBPPC-Game.exe is linked without high-entropy VA anyway). |
-| Files | Only what is granted to the container's SID: what the install folder holds (not the bug reports and logs kept there), the DLLs it loads (each file), the game and update folders (read), its folders in `user/` and three files (write; they also need the low label `runtime_sandbox.c` gives them). |
+| Files | Only what is granted to the container's SID: what the install folder holds (not the bug reports and logs kept there), the DLLs it loads (each file), the game and update folders (read), its folders in `user/` (some read only) and four files: `trophies.log`, `lbppc.ini`, `input.ini`, `upscalers.ini` (write; they also need the low label `runtime_sandbox.c` gives them). |
 | Vulkan, window, FSR, Reflex, audio, saves, caches | Work. |
 | Controllers | Not seen. SDL reads DualSense, DualShock 4 and Switch Pro through HID, which an AppContainer cannot open: neither device capabilities (`humanInterfaceDevice`, `lowLevelDevices`, `usb`, `bluetooth`) nor SDL's Windows.Gaming.Input backend helped. |
 | GPU usage (overlay) | Empty: it reads Windows' performance counters (PDH, `\GPU Engine(*)\Utilization Percentage`), which an AppContainer cannot query. |
@@ -66,7 +66,8 @@ run.py ──starts──> LBPPC-Game.exe (outer: the broker, the user's own rig
    exemption that needs administrator rights. If `LBPPC_SERVER` or shadNet names this PC (its host, resolved, is a
    loopback, unspecified or own address, `localhost`, or the computer's name), the game does not start (exit code 22,
    the launcher says why): never quietly outside the container. Game isolation off plays with such a server.
-3. **Grants** (one inheritable ACE for the container's SID, added only when missing):
+3. **Grants** (one ACE for the container's SID, inheritable on a granted folder and not on files, `out\` itself or
+   `user\`; added only when missing):
    - read and execute: what the install folder holds (and the prepared game's folder, `out\` in a checkout), entry by
      entry: not its `reports\` (the bug reports carry the launcher's settings, `beta.env`, `lbppc.ini`) nor its
      `logs\`, and no link in it. An explicit deny for the container on those two does not keep it out (tested: the
@@ -76,8 +77,8 @@ run.py ──starts──> LBPPC-Game.exe (outer: the broker, the user's own rig
    - a grant counts as there already only when it is the place's own entry, not one inherited from a folder: that
      folder's grant may be taken back later in the same run (a DLL folder given whole by an earlier version);
    - read: the game folder (`--app0`), the update folder (`--update`), the DLC folders;
-   - modify: the folders and files `runtime_sandbox.c` labels low. The list moves to `runtime.h` so both modules use
-     one copy.
+   - modify: the folders and files `runtime_sandbox.c` labels low, from one list both modules walk
+     (`runtime_sandbox_prepare`, declared in `runtime.h`).
    The grants stay between runs (they are permissions, not file changes; the files themselves are untouched). Every
    place given is listed in `<user>\container-grants.txt`: a place a later run no longer gives (another game folder,
    a DLL folder that came and went) is taken back from it. Turning the setting off in the launcher takes them all
@@ -87,9 +88,10 @@ run.py ──starts──> LBPPC-Game.exe (outer: the broker, the user's own rig
 5. **Start the game**: the same command line, `CreateProcessW` with `EXTENDED_STARTUPINFO_PRESENT` and three
    attributes: `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`, `PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY` (the ASLR
    flags above) and `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` (stdin/stdout/stderr and the section only). Environment: the
-   current one plus `LBPPC_CONTAINER=1`, `LBPPC_BROKER=<section handle>`, and SDL's hints turning off every real
-   joystick backend inside (`SDL_JOYSTICK_HIDAPI=0`, `SDL_JOYSTICK_RAWINPUT=0`, `SDL_JOYSTICK_XINPUT=0`,
-   `SDL_JOYSTICK_WGI=0`), so that an Xbox pad seen through XInput is not counted twice. The game goes into a job
+   allowed part of the current one (see above) plus `LBPPC_CONTAINER=1`, `LBPPC_BROKER=<section handle>`, and
+   SDL's hints turning off every real joystick backend inside (`SDL_JOYSTICK_HIDAPI=0`, `SDL_JOYSTICK_RAWINPUT=0`,
+   `SDL_JOYSTICK_XINPUT=0`, `SDL_JOYSTICK_DIRECTINPUT=0`, `SDL_JOYSTICK_WGI=0`, `SDL_JOYSTICK_GAMEINPUT=0`), so that
+   an Xbox pad seen through XInput is not counted twice. The game goes into a job
    with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so it ends with the broker (the launcher's Stop kills the tree).
 
 ## Shared memory
@@ -153,14 +155,15 @@ the section whole each time.
 
 - `SDL_InitSubSystem(SDL_INIT_GAMEPAD)` without video, with `SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1` (it has
   no window, so it never has focus).
-- Every 2 ms (`SDL_WaitEventTimeout` plus `SDL_UpdateGamepads`): open and close pads as SDL reports them, enable
-  their sensors, and publish each pad's state, touchpad fingers and latest accelerometer and gyro sample. 2 ms
-  keeps the state at most one DualSense report old; the pad thread inside reads at 83 Hz.
+- Every 2 ms (a high-resolution waitable timer and the game's process in one `WaitForMultipleObjects`, then
+  `SDL_PumpEvents`, `SDL_FlushEvents` and `SDL_UpdateGamepads`): open and close pads as SDL reports them (their
+  sensors turned on once, when opened, and kept on), and publish each pad's state, touchpad fingers and latest
+  accelerometer and gyro sample. 2 ms keeps the state at most one DualSense report old; the pad thread inside reads at 83 Hz.
 - Each loop, apply new `out[]` entries: `SDL_RumbleGamepad`, `SDL_RumbleGamepadTriggers`, `SDL_SetGamepadLED`,
-  `SDL_SendGamepadEffect`, `SDL_SetGamepadSensorEnabled`.
+  `SDL_SendGamepadEffect`.
 - Once a second: GPU usage for the game's PID, with the overlay's PDH code moved to a shared helper and given the
   child's PID instead of its own.
-- `WaitForSingleObject` on the game's process handle ends the loop; the broker exits with its code.
+- The game's process ending (the same wait) ends the loop; the broker exits with its code.
 
 ## Inner process: virtual gamepads
 
@@ -174,8 +177,8 @@ the section whole each time.
 
 The virtual joystick's `Update` callback, which SDL calls from `SDL_UpdateGamepads()` (the pad thread already calls
 it before each read), copies the slot under its sequence lock into `SDL_SetJoystickVirtualAxis/Button/Touchpad` and,
-when `sensor_seq` moved, `SDL_SendJoystickVirtualSensorData`. `Rumble`, `RumbleTriggers`, `SetLED`, `SendEffect`
-and `SetSensorsEnabled` write the slot's `out` entry.
+when `sensor_seq` moved, `SDL_SendJoystickVirtualSensorData`. `Rumble`, `RumbleTriggers`, `SetLED` and `SendEffect`
+write the slot's `out` entry; `SetSensorsEnabled` only answers yes (the broker keeps the real pad's sensors on).
 
 `runtime_pad.c` is unchanged: it sees ordinary SDL gamepads. Keyboard and mouse stay as they are (the window is the
 game's).

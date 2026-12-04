@@ -3,11 +3,13 @@
  * Inside an AppContainer SDL can't open a DualSense, DualShock 4 or Switch Pro (HID). The process outside
  * (runtime_container.c) reads them with SDL and publishes each one in a shared memory section; inside, each becomes
  * an SDL virtual gamepad with the same name, type, IDs, touchpad and motion sensors, so runtime_pad.c sees ordinary
- * gamepads and is unchanged. Rumble, trigger rumble, the light bar and effects go back the same way.
+ * gamepads and is unchanged. Rumble, trigger rumble, the light bar and effects go back the same way; the overlay's GPU
+ * usage and the in-game Discord status go through the same section.
  *
  * The section is the only link: an unnamed mapping the game gets by handle inheritance. Each slot is written by one
  * side only, under a sequence lock (odd while being written). The broker checks what the game writes (sizes, the slot)
- * before any SDL call and reads nothing else from it. */
+ * before any SDL call; besides those it reads only the game's process ID (checked to be in the game's job), when the
+ * overlay last asked for GPU usage, and the Discord status (strings cut at their size). */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -46,13 +46,14 @@ void runtime_thread_report(void);
 void runtime_guest_fp_state(void);
 void runtime_set_main_tls(const void *data, uint64_t filesz, uint64_t memsz, uint64_t align);
 void runtime_thread_attach_main(void);
-/* The game process limits itself before its code runs (runtime_sandbox.c); runtime_thread_attach_main applies it. */
+/* The game process limits itself before its code runs (runtime_sandbox.c): runtime_thread_attach_main applies it on
+ * Windows; on Linux runtime_container_start does, first thing in main (it does nothing when called again). */
 void runtime_sandbox_install(void);
 /* The folders and files the game uses under user_dir (and shadPS4's "user"), made, and the written ones labelled for
  * low integrity; visit, if given, sees each one the game needs (dir 1 for a folder, writable 0 for read only).
  * 1 when every one could be labelled. */
 int runtime_sandbox_prepare(const char *user_dir, void (*visit)(const char *path, int dir, int writable));
-/* Whether this process runs inside an AppContainer. */
+/* Whether this process runs inside the game's container: the AppContainer on Windows, bubblewrap on Linux. */
 int runtime_sandbox_in_container(void);
 /* Windows, unless LBPPC_APPCONTAINER=0: starts the game again inside an AppContainer and waits for it (then exits
  * with its code), from runtime_memory_reserve before the PS4 range is reserved. Linux, only with LBPPC_APPCONTAINER=1:

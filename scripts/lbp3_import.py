@@ -42,8 +42,9 @@ def import_install(install, data_dir, user_dir, save_dir=None, now=None):
     data_dir, user_dir = Path(data_dir), Path(user_dir)
     save_dir = Path(save_dir) if save_dir else user_dir / 'savedata'
     done = []
-    # The save folder and user/trophy are the game's to write (from inside its sandbox): a link it left in them is
-    # replaced, never written through; the folders themselves may be the player's links (safe_paths.py).
+    # The save folder and user/trophy are the game's to write (from inside its sandbox): a link it left in savedata is
+    # replaced, one in trophy left as it is, never written through; the folders themselves may be the player's links
+    # (safe_paths.py).
     if found['savedata'] is not None:
         if not safe_paths.no_links(save_dir, user_dir):
             raise OSError(f'{save_dir} goes through a link: nothing imported')

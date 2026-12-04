@@ -93,10 +93,11 @@ A single long frame when a level starts is normal: the level's textures are uplo
 Before the game's code starts, the game process limits itself (`src/runtime_sandbox.c`). It cannot start other
 programs, it loads DLLs only from local files, and it runs at low integrity, like a browser's tab: it can still read
 everything, but it writes only to its own folders in `user/` (saves, caches, logs, `temp0`, `download0`, `data`
-and the like), `user/trophies.log`, `lbppc.ini` and `input.ini`. The launcher's settings, the modules
+and the like), `user/trophies.log`, `lbppc.ini`, `input.ini` and `upscalers.ini`. The launcher's settings, the modules
 and patches the game loads and LBPPC's program files stay out of its reach, so a level or a player that exploited the
 game could not stay on the PC. The log says
-`Sandbox: no other programs; DLLs from local files only; low integrity, writing only to its own folders`.
+`Sandbox: no other programs; DLLs from local files only; AppContainer, reading and writing only what it was given`
+(with Game isolation off: `...; low integrity, writing only to its own folders`).
 
 The game also runs inside an AppContainer, which reads only what LBPPC gives it (`docs/appcontainer-broker.md`):
 LBPPC adds a permission for it to its own folders and to the game's. Controllers and the overlay's GPU usage, which
@@ -109,8 +110,9 @@ keeps a low-integrity process away from anything whose permissions name an AppCo
 switching takes those permissions back (`Container: what earlier runs gave AppContainer LBPPC.Game taken back`) or
 gives them again: a few seconds, once.
 
-On a drive without Windows permissions (FAT32 or exFAT) the folders can't be labelled, so the low integrity part is
-skipped and the log says why. If something stops working that writes outside those folders, set `LBPPC_SANDBOX=0`
+On a drive without Windows permissions (FAT32 or exFAT) the folders can't be given to the AppContainer, so the game
+does not start ("the game's folders could not all be given to it"): play with Game isolation off, or move LBPPC to an
+NTFS drive. With isolation off, the low integrity part is skipped there and the log says why. If something stops working that writes outside those folders, set `LBPPC_SANDBOX=0`
 to rule the sandbox out, and say so in the report.
 
 On Linux, Game isolation is off by default. Turned on, the game runs inside bubblewrap, which shows it only the

@@ -49,9 +49,9 @@ place (`runtime_sandbox_prepare`) and the exit code path is the same:
    isolation switch; the name stays for both systems; on Windows the sandbox is on unless it is `0`), it makes the folders the game writes, builds the `bwrap`
    command from the same list, starts `bwrap ... -- <the same command line>` with `LBPPC_CONTAINER=1`, waits, and exits
    with the game's code. No broker: nothing has to be done from outside (see Devices).
-3. Inside (`LBPPC_CONTAINER=1`): the process checks it really is in the namespace (its `/home` is the empty one, PID
-   1 is `bwrap`'s), and at `runtime_thread_attach_main` (`runtime_sandbox_install`, Linux part) sets
-   `PR_SET_NO_NEW_PRIVS`, the Landlock rules and the seccomp filter, before any game code runs.
+3. Inside (`LBPPC_CONTAINER=1`): the process checks it really is in the namespace (process 1 is `bwrap`), and
+   `runtime_container_start`, first thing in `main` (`runtime_sandbox_install`, Linux part), sets
+   `PR_SET_NO_NEW_PRIVS`, the Landlock rules and the seccomp filter, before any thread or game code runs.
 4. `bwrap --json-status-fd` tells the outer process when the sandbox is up (`child-pid`). `bwrap` ending before that
    means it could not set it up: the game does not start, exit code 22, with `bwrap`'s own message on the `STOP:`
    line; the launcher shows it as on Windows. The same when `bwrap` is missing ("install bubblewrap, or turn Game
@@ -64,19 +64,21 @@ Everything not listed does not exist inside. `DATA` is `LBPPC_DATA_DIR` (`~/.loc
 | Inside | From | How |
 |---|---|---|
 | `/usr`, `/etc`, `/lib*`, `/bin`, `/sbin` (as links where the system merges them into `/usr`) | the system | read only |
+| `/run/systemd/resolve` (`/etc/resolv.conf`'s target), `/var/cache/fontconfig`, `/usr/lib/wsl` (WSL's graphics libraries), when present | the system | read only |
 | the AppImage's mount (`$APPDIR`, `/tmp/.mount_*`) or the checkout's `out/` and `gpu/`; `out/` (the program's folder and the prepared game's) entry by entry, without `reports/` (the launcher's bug reports, with its settings), `logs/` and links | the program | read only |
 | `/proc` | new, for this PID namespace | |
 | `/sys` | the system | read only (Mesa, NVIDIA and SDL enumerate devices there) |
 | `/run/udev` | the system | read only (SDL's controller list) |
 | `/dev` | new: `null`, `zero`, `random`, `urandom`, `tty`, a private `/dev/shm` | |
-| `/dev/dri`, `/dev/nvidia*`, `/dev/snd`; controllers' `/dev/input/js*`, `event*` and `/dev/hidraw*` present at start | the system | devices |
+| `/dev/dri`, `/dev/dxg` (WSL), `/dev/nvidia*`, `/dev/snd`; controllers' `/dev/input/js*`, `event*` and `/dev/hidraw*` present at start | the system | devices |
 | `/tmp` | new, empty | |
 | `$HOME` | new, empty | then only the places below |
 | `DATA/out` (the prepared game), the game folder (`--app0`), the update (`--update`), DLC folders | the player | read only |
-| `DATA/user/<each folder runtime_sandbox_prepare lists to write>` (`savedata`, `saves`, `cache`, `shader`, `log`, `temp0`, ...), `DATA/user/trophies.log`, `DATA/lbppc.ini`, `DATA/input.ini` | the player | read and write |
+| `DATA/user/<each folder runtime_sandbox_prepare lists to write>` (`savedata`, `saves`, `cache`, `shader`, `log`, `temp0`, ...), `DATA/user/trophies.log`, `DATA/lbppc.ini`, `DATA/input.ini`, `upscalers.ini` (working folder) | the player | read and write |
 | `DATA/user/<each folder it lists to read>` (`sys_modules`, `patches`, `cheats`, `custom_*`, `fonts`, `addcont`), `toggles.txt` | the player | read only |
-| `~/.cache/mesa_shader_cache*`, `~/.cache/nvidia`, `~/.cache/radv_builtin_shaders*` | the player | read and write, made first (the driver's own shader caches) |
-| `~/.local/share/vulkan` (or `$XDG_DATA_HOME/vulkan`), `/usr/share/vulkan`, and the folder of each layer library they name outside `/usr` | the player, the system | read only (Vulkan layers: MangoHud, OBS's capture, Steam's overlay in Steam's folder) |
+| `DATA/user/cache/host`, as `XDG_CACHE_HOME` (`~/.cache` itself is not there) | the player | read and write (the GPU drivers' own shader caches) |
+| the folders of libraries the program has loaded (`/proc/self/maps`) and of `LD_LIBRARY_PATH` outside `/usr` | the system, the player | read only |
+| `~/.local/share/vulkan` (or `$XDG_DATA_HOME/vulkan`), `/usr/share/vulkan`, `/etc/vulkan`, and the folder of each layer library they name outside `/usr` | the player, the system | read only (Vulkan layers: MangoHud, OBS's capture, Steam's overlay in Steam's folder) |
 
 Not there: `DATA/user/launcher.json`, `DATA/keys.json` (the trophy key), `DATA/user/online_keys`, `DATA/beta.env`,
 the rest of `$HOME` (documents, `.ssh`, browsers, Discord's and Steam's data), other drives under `/media` and
@@ -88,7 +90,8 @@ the rest of `$HOME` (documents, `.ssh`, browsers, Discord's and Steam's data), o
 
 - the Wayland socket (`$WAYLAND_DISPLAY`); with it the game uses Wayland (`SDL_VIDEO_DRIVER=wayland`) and gets no
   X11 at all: `DISPLAY` unset, `/tmp/.X11-unix` not there;
-- PipeWire (`pipewire-0`) and PulseAudio (`pulse/native`), for sound;
+- PipeWire (`pipewire-0`) and PulseAudio (`pulse/native`), for sound, and the socket `PULSE_SERVER` names
+  (`unix:...`, WSLg's) where it is;
 - Discord's `discord-ipc-N`, from wherever Discord made it (the plain, Flatpak or Snap Discord), under the name
   `runtime_discord.c` looks for.
 
@@ -115,7 +118,7 @@ No broker on Linux. Controllers are `/dev/input/event*` and `/dev/hidraw*`, whic
   giving `/dev/input` whole.
 - GPU: `/dev/dri` (Mesa, and NVIDIA's DRM node), `/dev/nvidia0`, `nvidiactl`, `nvidia-modeset`, `nvidia-uvm` when
   present.
-- `/dev/snd` for ALSA when there is neither PipeWire nor PulseAudio.
+- `/dev/snd` (ALSA), whenever it is there.
 
 GPU usage in the overlay and Discord need nothing from outside either: `/proc` and `/sys` of the game's own processes,
 and the Discord socket above.
@@ -127,15 +130,18 @@ Landlock applies to the calling thread and what it starts; a thread already runn
 nothing, when the main thread is attached:
 
 - `PR_SET_NO_NEW_PRIVS` (`bwrap` sets it too).
-- **seccomp** (x86-64 only; any other architecture number refused): `EPERM` for `execve`, `execveat`, `ptrace`,
-  `process_vm_readv`, `process_vm_writev`, `mount`, `umount2`, `pivot_root`, `unshare`, `setns`, `clone` and `clone3`
-  with namespace flags (`clone3` answered `ENOSYS` so the C library falls back to `clone`, whose flags a filter can
+- **seccomp** (x86-64 only; a system call with any other architecture number kills the process, x32 ones get
+  `EPERM`): `EPERM` for `execve`, `execveat`, `ptrace`, `process_vm_readv`, `process_vm_writev`, `mount`, `umount2`,
+  the new mount API (`open_tree`, `move_mount`, `fsopen`, `fsconfig`, `fsmount`, `fspick`, `mount_setattr`),
+  `pivot_root`, `chroot`, `unshare`, `setns`, `clone` and `clone3` with namespace flags (`clone3` answered `ENOSYS` so the C library falls back to `clone`, whose flags a filter can
   read), `keyctl`, `add_key`, `request_key`, `bpf`, `perf_event_open`, `userfaultfd`, `kexec_*`, module loading,
-  `io_uring_setup` (its operations would bypass this filter; the game doesn't use it), `ioctl` `TIOCSTI` and
+  `open_by_handle_at`, `name_to_handle_at`, `acct`, `swapon`, `swapoff`, `reboot`, `io_uring_setup`, `_enter` and
+  `_register` (its operations would bypass this filter; the game doesn't use it), `ioctl` `TIOCSTI` and
   `TIOCLINUX`. The game starts no program today (no `system`, `popen` or `exec` in `src/` or the shim).
-- **Landlock**, at the highest ABI the kernel has: read for the read-only places above, read and write for the
-  writable ones, device use (`IOCTL_DEV`, ABI 5) for the device folders, and on ABI 6 the abstract Unix socket and
-  signal scopes. Older kernels: what their ABI covers, said in the log; no Landlock at all (before 5.13, or turned
+- **Landlock**, at the highest ABI the kernel has: everything inside may be read (what the game can see is limited by
+  the mounts above); written only `runtime_sandbox_prepare`'s places, `/tmp` and `/dev/shm`, plus writing existing
+  files in `/proc` and `/dev`; device use (`IOCTL_DEV`, ABI 5) for the device folders, and on ABI 6 the abstract
+  Unix socket and signal scopes. Older kernels: what their ABI covers, said in the log; no Landlock at all (before 5.13, or turned
   off): the namespace alone, said in the log. Network rules are not used (the game needs the network).
 
 ## What stays possible for a game taken over
@@ -200,7 +206,7 @@ player into turning isolation off.
    `DBUS_SESSION_BUS_ADDRESS`, other processes; allowed `lbppc.ini`, `input.ini`, `upscalers.ini`, `user/savedata`,
    `user/saves`, `trophies.log`, the prepared game, the game folder, the system, the Wayland socket, the driver cache.
    Exit 22 with the reason when `bwrap` is missing, when user namespaces are refused (bwrap's own message), and when
-   started for the sandbox but outside it. Not yet run: the real game on Linux (test plan 1 to 5).
+   started for the sandbox but outside it. The real game: see step 5.
    On Linux `runtime_memory_reserve` never ran (Windows only in `main`): the start is called from `main` itself.
 2. Done: `runtime_sandbox_install`, Linux part (x86-64): seccomp as above, with `SECCOMP_FILTER_FLAG_TSYNC`; a filter
    that can't be set stops the game (exit 22). Landlock from the kernel's ABI (constants defined in the source, as a
@@ -211,7 +217,7 @@ player into turning isolation off.
    `unshare(CLONE_NEWUSER)`, `ptrace`, connecting to an abstract socket made outside (`EPERM` from Landlock; the
    same connect without Landlock's scope succeeds, checked apart), new files in `XDG_RUNTIME_DIR` and `/` (both
    writable tmpfs to bubblewrap, refused by Landlock); allowed new files in `user/temp` and `/tmp`, threads. Not yet
-   run: the real game with the filter (a library that starts a program would now fail), older kernels' ABIs.
+   run: older kernels' ABIs (the real game with the filter: step 5).
 3. Done: sockets and devices as above (most were in step 1); Vulkan layers' libraries outside `/usr`; X11 when asked
    for. Tested in WSL (WSLg) with a stand-in program using SDL2 and Vulkan (WSL's Debian has no SDL3; not kept in the
    tree), through `runtime_container_start` with seccomp and Landlock on: with Wayland, the Wayland video driver, a

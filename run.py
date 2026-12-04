@@ -278,8 +278,8 @@ def is_link(path):
 
 
 def clear_download_cache(user):
-    # temp0 is the game's to write (from inside its sandbox): a link it leaves there is removed, never written
-    # through or looked into.
+    # temp0 is the game's to write (from inside its sandbox): a link it leaves there (temp0 itself, a hdd folder, a
+    # title folder) is skipped, one at a cache file or the marker removed itself; never written through or looked into.
     marker = user / 'temp0' / 'lbppc-cache-epoch'
     if is_link(user / 'temp0'):
         return
