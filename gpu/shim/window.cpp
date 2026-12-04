@@ -388,7 +388,6 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title) : width{width_}
     SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
     SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_VULKAN_BOOLEAN, true);
     SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_FULLSCREEN_BOOLEAN, full);
-    base_title = title;
     window = SDL_CreateWindowWithProperties(props);
     SDL_DestroyProperties(props);
     ASSERT_MSG(window, "Failed to create window: {}", SDL_GetError());
@@ -466,54 +465,8 @@ WindowSDL::~WindowSDL() {
     SDL_DestroyWindow(window);
 }
 
-void WindowSDL::BeginTextInput(const std::string& initial, const std::string& prompt) {
-    std::scoped_lock lock{text_mutex};
-    text = initial;
-    text_prompt = prompt;
-    text_state = 0;
-    text_requested = true;
-}
-
-void WindowSDL::FinishTextInput(bool accept) {
-    std::scoped_lock lock{text_mutex};
-    if (!text_active && !text_requested) return;
-    text_requested = false;
-    text_state = accept ? 1 : 2;
-    text_stop_requested = true;
-}
-
-int WindowSDL::PollTextInput(std::string& out) {
-    std::scoped_lock lock{text_mutex};
-    out = text;
-    return text_state;
-}
-
-void WindowSDL::UpdateTextTitle() {
-    const std::string title = text_active ? base_title + " \u2014 " + text_prompt + ": " + text + "_  (Enter = OK, Esc = cancel)"
-                                          : base_title;
-    SDL_SetWindowTitle(window, title.c_str());
-    BbOverlay::SetTextEntry(text_active, text_prompt, text);
-}
-
 bool WindowSDL::PollEvents() {
-    {
-        std::scoped_lock lock{text_mutex};
-        if (text_requested) { // SDL text input must be toggled from the window thread
-            text_requested = false;
-            text_active = true;
-            SDL_StartTextInput(window);
-            UpdateTextTitle();
-        }
-        if (text_stop_requested) { // FinishTextInput from the pad reader
-            text_stop_requested = false;
-            text_active = false;
-            SDL_StopTextInput(window);
-            UpdateTextTitle();
-        }
-    }
-    if (!text_active) {
-        BbOverlay::UpdateTextInput(window);
-    }
+    BbOverlay::UpdateTextInput(window); // SDL text input: on while the on-screen keyboard or a menu field wants text
     PollMenuFile(window);   // lbp3 (merge M-R6)
     ApplyDisplay(window);
     { // lbp3 (merge M-R8): the Display page's monitor list, at the start and every 2 s (monitors come and go)
@@ -586,7 +539,11 @@ bool WindowSDL::PollEvents() {
         // must reload input.ini even with the menu open), so they are handled before anything
         // else gets a chance to consume the key event. Held-down repeats are ignored the same
         // way the menu's own Insert/Escape toggle already is (!event.key.repeat).
-        if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
+        // The on-screen keyboard on top types with every key that types (a hotkey bound to a letter included).
+        const bool keyboard_types = BbOverlay::KeyboardOnTop() && event.type == SDL_EVENT_KEY_DOWN &&
+                                    !(event.key.key & SDLK_SCANCODE_MASK) && event.key.key >= SDLK_SPACE &&
+                                    event.key.key != SDLK_DELETE;
+        if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && !keyboard_types) {
             const int32_t scancode = static_cast<int32_t>(event.key.scancode);
             if (scancode == toggle_scancode.load(std::memory_order_relaxed) &&
                 mouse_mode_available.load(std::memory_order_relaxed)) {
@@ -638,35 +595,9 @@ bool WindowSDL::PollEvents() {
                 else if (event.wheel.x < 0) g_wheel_expiry_ms[2] = expiry; // WHEEL_LEFT
             }
         }
-        if (text_active && (event.type == SDL_EVENT_TEXT_INPUT || event.type == SDL_EVENT_KEY_DOWN)) {
-            std::scoped_lock lock{text_mutex};
-            if (event.type == SDL_EVENT_TEXT_INPUT) {
-                text += event.text.text;
-            } else if (event.key.key == SDLK_BACKSPACE && !text.empty()) {
-                size_t cut = text.size() - 1; // drop one UTF-8 code point
-                while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
-                text.erase(cut);
-            } else if (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER || event.key.key == SDLK_ESCAPE) {
-                text_state = event.key.key == SDLK_ESCAPE ? 2 : 1;
-                text_active = false;
-                SDL_StopTextInput(window);
-            }
-            UpdateTextTitle();
-            continue;
-        }
-        // The controller finishes the text dialog too: Cross (A) accepts, Circle (B) cancels.
-        if (text_active && event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
-            (event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH ||
-             event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST)) {
-            std::scoped_lock lock{text_mutex};
-            text_state = event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH ? 1 : 2;
-            text_active = false;
-            SDL_StopTextInput(window);
-            UpdateTextTitle();
-            continue;
-        }
-        // An invitation on screen (bbport_invite.h): Cross (A) or Enter joins, Circle (B) or Esc does not.
-        if (BbInvite::BoxShown() && !text_active &&
+        // An invitation on screen (bbport_invite.h): Cross (A) or Enter joins, Circle (B) or Esc does not. While the
+        // on-screen keyboard is up it waits, unseen.
+        if (BbInvite::BoxShown() && !BbOverlay::KeyboardUp() &&
             ((event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat &&
               (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER || event.key.key == SDLK_ESCAPE)) ||
              (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
@@ -675,7 +606,9 @@ bool WindowSDL::PollEvents() {
                                                              : event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH);
             continue;
         }
-        Lbp3Mouse::HandleEvent(window, event); // lbp3 (merge M-R6): observes only
+        if (!BbOverlay::KeyboardHasMouse(event)) {
+            Lbp3Mouse::HandleEvent(window, event); // lbp3 (merge M-R6): observes only
+        }
         if (BbOverlay::HandleEvent(event)) {
             continue;
         }
@@ -741,7 +674,7 @@ bool WindowSDL::PollEvents() {
 
 bool WindowSDL::WantsMouseCapture() const {
     // MOU-003: all of mouse mode on, window focused, menu closed, text dialog inactive.
-    // BbOverlay::CapturesInput() already covers both the menu and the text entry box.
+    // BbOverlay::CapturesInput() already covers both the menu and the on-screen keyboard.
     // lbp3 (merge M-R6): the free camera, when flying, owns the mouse (right button looks).
     const auto& freecam = Lbp3Freecam::Get();
     return mouse_mode_on.load(std::memory_order_relaxed) && window_focused && !BbOverlay::CapturesInput() &&

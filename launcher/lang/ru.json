@@ -477,5 +477,6 @@
  "{count} named with other capital letters": "с другим регистром букв: {count}",
  "Rename them as the game names them, or extract with a tool that keeps the names.": "Переименуйте их так, как их называет игра, или распакуйте программой, которая сохраняет имена.",
  "Extract the game and the 1.28 update again.": "Распакуйте игру и обновление 1.28 заново.",
- "No eboot.bin in this folder. \"{name}\" is one part of a download that Google Drive split into several zip files: extract all the parts into the same folder, then choose the folder with eboot.bin inside.": "В этой папке нет eboot.bin. «{name}» — одна из частей загрузки, которую Google Drive разбил на несколько zip-файлов: распакуйте все части в одну папку, затем выберите папку, в которой лежит eboot.bin."
+ "No eboot.bin in this folder. \"{name}\" is one part of a download that Google Drive split into several zip files: extract all the parts into the same folder, then choose the folder with eboot.bin inside.": "В этой папке нет eboot.bin. «{name}» — одна из частей загрузки, которую Google Drive разбил на несколько zip-файлов: распакуйте все части в одну папку, затем выберите папку, в которой лежит eboot.bin.",
+ "Word suggestions": "Подсказки слов"
 }

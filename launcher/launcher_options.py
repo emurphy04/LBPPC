@@ -69,7 +69,9 @@ def menu_looks(values):
 # scripts/frame_rate_env.py create_mouse).
 CONTROLS = [('pad_background', N_('Controllers in the background'), True),
             ('mouse_create', N_('Mouse in Create mode'), True),
-            ('local_coop', N_('Local co-op'), True)]
+            ('local_coop', N_('Local co-op'), True),
+            # The on-screen keyboard's word suggestions (rexyness/LBPPC#11; the menu's Controls page too).
+            ('word_suggestions', N_('Word suggestions'), True)]
 GYRO_RANGE = (0.25, 4.0)  # the slider (log scale); the menu also allows 0 (motion off)
 # Local co-op (2026-12-01): no count to choose. Up to 4 players: a further controller joins in the game with
 # Options / Start (src/runtime_pad.c). The old "Players on this PC" box (#45) wrote lbppc.ini local_players; that line
@@ -103,6 +105,7 @@ IN_GAME_ONLY = {
     'player1_pad': 'needs the connected controllers (Insert > Controls)', 'player2_pad': 'as player1_pad',
     'player3_pad': 'as player1_pad', 'player4_pad': 'as player1_pad',
     'menu_tab': 'the menu\'s last page, not a setting',
+    'osk_place_x': 'the keyboard\'s last place, not a setting', 'osk_place_y': 'as osk_place_x',
     'bloom': 'a picture switch next to the upscaler (Insert > Display)',
     'async_shaders': 'a compiler switch from before 0.2.0; the Debug page has Background shader builds',
     'dlss_model': 'a DLSS detail (Insert > Display)',

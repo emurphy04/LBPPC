@@ -477,5 +477,6 @@
  "{count} named with other capital letters": "{count} eri kirjainkoolla",
  "Rename them as the game names them, or extract with a tool that keeps the names.": "Nimeä ne niin kuin peli ne nimeää, tai pura työkalulla, joka säilyttää nimet.",
  "Extract the game and the 1.28 update again.": "Pura peli ja päivitys 1.28 uudelleen.",
- "No eboot.bin in this folder. \"{name}\" is one part of a download that Google Drive split into several zip files: extract all the parts into the same folder, then choose the folder with eboot.bin inside.": "Tässä kansiossa ei ole eboot.bin-tiedostoa. \"{name}\" on yksi osa latauksesta, jonka Google Drive jakoi useaan zip-tiedostoon: pura kaikki osat samaan kansioon ja valitse sitten kansio, jossa eboot.bin on."
+ "No eboot.bin in this folder. \"{name}\" is one part of a download that Google Drive split into several zip files: extract all the parts into the same folder, then choose the folder with eboot.bin inside.": "Tässä kansiossa ei ole eboot.bin-tiedostoa. \"{name}\" on yksi osa latauksesta, jonka Google Drive jakoi useaan zip-tiedostoon: pura kaikki osat samaan kansioon ja valitse sitten kansio, jossa eboot.bin on.",
+ "Word suggestions": "Sanaehdotukset"
 }

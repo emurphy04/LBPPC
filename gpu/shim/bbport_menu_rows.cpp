@@ -225,6 +225,8 @@ const Row Rows[RowCount] = {
      "The mouse pointer also chooses entries in the Popit menus.", MouseCreateStatus},
     {MouseCreateSpeed, PageControls, "Cursor speed", "How fast the Popit cursor follows the mouse.",
      MouseCreateStatus},
+    {WordSuggestions, PageControls, "Word suggestions",
+     "The on-screen keyboard suggests words as you type: common English words and the ones you have used.", Live},
     // Counter
     {ShowFps, PageCounter, "FPS", "The pictures shown each second, in a corner of the screen.", CounterStatus},
     {ShowFrameTimes, PageCounter, "Frame times", "The time each frame takes, in milliseconds.", CounterStatus},

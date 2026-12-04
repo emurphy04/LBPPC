@@ -58,7 +58,7 @@ jobs:
                  ui-composition-sharp-test jpeg-test aliasing-test blend-rewrite-test depth-stencil-state-test
                  async-compiler-test warmup-inbox-test readback-queue-test readback-sources-test wait-diagnostics-test
                  page-state-test pad-use-test vram-warning-test upscaler-support-test lbp-upscaling-test shared-graphics-test
-                 settings-union-test input-map-test game-menu-test menu-rows-test menu-preview np-guest-test"
+                 settings-union-test input-map-test game-menu-test menu-rows-test menu-preview np-guest-test osk-test"
           failed=0
           for t in $tests; do
             ninja -C out/gpu -j4 "$t" > "out/ci-$t.log" 2>&1 || { echo "BUILD FAIL $t"; tail -20 "out/ci-$t.log"; failed=1; continue; }

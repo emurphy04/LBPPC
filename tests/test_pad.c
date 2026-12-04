@@ -27,9 +27,6 @@ static int stub_keyboard_player=1;
 int lbp3gpu_keyboard_player(void) { return stub_keyboard_player; }
 int lbp3gpu_player_pad(int player, char *out, uint64_t size) { (void)player; (void)out; (void)size; return 0; }
 unsigned lbp3gpu_player_pad_version(void) { return 0; }
-/* The text box (IME) dialog: never open in these tests (runtime_services.c, the game's window). */
-int runtime_ime_running(void) { return 0; }
-void bbgpu_text_input_finish(int accept) { (void)accept; }
 /* Local players' logins (runtime_services.c): the last state per user. */
 static int logged_in[5];
 void runtime_user_login(int32_t user, int login) { if (user>=0 && user<5) logged_in[user]=login; }
@@ -1138,6 +1135,26 @@ int main(void) {
     SDL_UpdateGamepads();
     assert(pad_read_state(2,&data)==0 && data.connected && (data.buttons & BTN_CROSS) && logged_in[2]);
     assert(pad_read_state(1,&data)==0 && !(data.buttons & BTN_CROSS)); /* player 1 does not follow player 2's pad */
+    /* The on-screen keyboard (rexyness/LBPPC#11): while the overlay holds the game's input, the typing player's
+     * controller still reads for it, and only its own; the game reads neutral. User 2's dialog is player 2's. */
+    capture=1;
+    Lbp3KeyboardPad typed;
+    assert(runtime_pad_keyboard_read(1,&typed)==1 && (typed.buttons & BTN_CROSS));
+    assert(runtime_pad_keyboard_read(0,&typed)==1 && !(typed.buttons & BTN_CROSS));
+    assert(runtime_pad_keyboard_read(2,&typed)==0 && typed.buttons==0 && typed.lx==128);
+    assert(pad_read_state(2,&data)==0 && !(data.buttons & BTN_CROSS));
+    assert(runtime_pad_typing_player(2)==1 && runtime_pad_typing_player(1)==0 && runtime_pad_typing_player(3)==0 &&
+           runtime_pad_typing_player(-1)==0);
+    inject(path,"r2 rx=255"); /* BB_PAD_FILE reaches player 1's keyboard, sticks too */
+    assert(runtime_pad_keyboard_read(0,&typed)==1 && (typed.buttons & BTN_R2) && typed.rx==255);
+    inject(path,"");
+    assert(runtime_pad_keyboard_read(0,&typed)==1 && !(typed.buttons & BTN_R2) && typed.rx==128);
+    capture=0;
+    assert(SDL_SetJoystickVirtualButton(joystick2,SDL_GAMEPAD_BUTTON_SOUTH,false));
+    SDL_UpdateJoysticks();
+    SDL_UpdateGamepads();
+    assert(pad_read_state(2,&data)==0 && data.buttons==0); /* let go: the hold after the overlay ends */
+    puts("PASS: on-screen keyboard: the typing player's controller under the overlay, BB_PAD_FILE for player 1");
     const uint8_t red[3]={255,0,0};
     assert(pad_light_bar(2,red)==0 && pad_light_bar(4,red)==ERR_INVALID_HANDLE);
     SDL_CloseJoystick(joystick2);

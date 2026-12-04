@@ -478,3 +478,4 @@
 476|Muda-lhes o nome para os nomes do jogo, ou extrai com uma ferramenta que mantenha os nomes.
 477|Extrai outra vez o jogo e a atualização 1.28.
 478|Não há eboot.bin nesta pasta. "{name}" é uma parte de uma transferência que o Google Drive dividiu em vários ficheiros zip: extrai todas as partes para a mesma pasta e depois escolhe a pasta que tem o eboot.bin.
+655|Sugestões de palavras

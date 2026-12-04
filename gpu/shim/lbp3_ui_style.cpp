@@ -39,6 +39,7 @@ ImFont* font_semibold = nullptr;
 ImFont* font_display = nullptr;
 ImFont* font_display_bold = nullptr;
 ImFont* font_hand = nullptr;
+ImFont* font_keyboard_text = nullptr;
 } // namespace
 
 // Dark, flat and rounded, with one accent colour: not ImGui's default debug look.
@@ -98,7 +99,7 @@ void ApplyTheme(ImGuiStyle& style) {
     c[ImGuiCol_ResizeGripActive] = ImVec4(0, 0, 0, 0);
 }
 
-void LoadFonts(ImGuiIO& io) {
+void LoadFonts(ImGuiIO& io, const unsigned char* fallback, int fallback_size) {
     // Inter for the text (regular; semibold for headings), each with Tabler's icons merged in.
     // ImGui 1.92 renders glyphs at any size on demand, so one font covers every text size.
     auto add_font = [&](const unsigned char* data, const unsigned char* end, bool icons = true) {
@@ -120,6 +121,14 @@ void LoadFonts(ImGuiIO& io) {
     font_display = add_font(lbp3_font_display, lbp3_font_display_end);
     font_display_bold = add_font(lbp3_font_display_bold, lbp3_font_display_bold_end);
     font_hand = add_font(lbp3_font_hand, lbp3_font_hand_end, false);
+    // The on-screen keyboard's text holds whatever is typed: what Inter lacks comes from the fallback (DejaVu Sans).
+    font_keyboard_text = add_font(lbp3_font_regular, lbp3_font_regular_end, false);
+    if (fallback && fallback_size > 0) {
+        ImFontConfig merge;
+        merge.FontDataOwnedByAtlas = false;
+        merge.MergeMode = true;
+        io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(fallback), fallback_size, BodySize, &merge);
+    }
 }
 
 ImFont* Regular() {
@@ -128,6 +137,9 @@ ImFont* Regular() {
 
 ImFont* Semibold() {
     return font_semibold;
+}
+ImFont* KeyboardText() {
+    return font_keyboard_text;
 }
 
 ImFont* Display() {

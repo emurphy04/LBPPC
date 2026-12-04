@@ -216,6 +216,12 @@ struct Values {
     std::atomic<bool> mouse_create_buttons{true};
     std::atomic<bool> mouse_create_menus{true};
     std::atomic<float> mouse_create_speed{1.0f};
+    /// lbppc (rexyness/LBPPC#11): the on-screen keyboard's word suggestions (osk_overlay.h), from the English word list
+    /// and the words the player has used (lbppc.ini word_suggestions; on by default). Its last place, as fractions of
+    /// the room it has to move in (lbppc.ini osk_place_x, osk_place_y; -1: never moved, centred), written when a moved
+    /// keyboard closes.
+    std::atomic<bool> word_suggestions{true};
+    std::atomic<float> osk_place_x{-1.0f}, osk_place_y{-1.0f};
     /// lbp3 (merge M-R6): trophies recorded (src/runtime_trophies.c; lbppc.ini trophies, LBPPC_TROPHIES=0 for a session).
     std::atomic<bool> trophies{true};
     /// lbp3 (merge M-R7): their video recording (lbp3_record.h; F9, the menu's Recording page). lbppc.ini recording,

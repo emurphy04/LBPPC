@@ -56,10 +56,12 @@ void ApplyTheme(ImGuiStyle& style);
 void ApplyCraftTheme(ImGuiStyle& style);
 
 // Adds Inter regular (the default font) and semibold, each with Tabler's icons merged in, then
-// Fredoka semibold and bold (icons merged too) and Patrick Hand for the craft look.
-void LoadFonts(ImGuiIO& io);
+// Fredoka semibold and bold (icons merged too) and Patrick Hand for the craft look. `fallback` (a TTF's bytes, kept by
+// the caller; may be null) goes behind a third Inter regular, the on-screen keyboard's text font, for other scripts.
+void LoadFonts(ImGuiIO& io, const unsigned char* fallback = nullptr, int fallback_size = 0);
 ImFont* Regular();
 ImFont* Semibold();
+ImFont* KeyboardText(); // the on-screen keyboard's text (osk_overlay): Inter regular with `fallback` behind it
 ImFont* Display();     // Fredoka SemiBold: tabs, section titles, stickers
 ImFont* DisplayBold(); // Fredoka Bold: big titles, PLAY
 ImFont* Hand();        // Patrick Hand: handwritten notes and tips

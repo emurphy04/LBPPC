@@ -478,3 +478,4 @@
 476|Hernoem ze zoals de game ze noemt, of pak uit met een tool die de namen behoudt.
 477|Pak de game en update 1.28 opnieuw uit.
 478|Geen eboot.bin in deze map. "{name}" is een deel van een download die Google Drive in meerdere zipbestanden heeft opgesplitst: pak alle delen uit in dezelfde map en kies dan de map met eboot.bin erin.
+655|Woordsuggesties

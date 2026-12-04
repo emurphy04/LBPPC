@@ -478,3 +478,4 @@
 476|Rinominali come li chiama il gioco, oppure estrai con uno strumento che mantiene i nomi.
 477|Estrai di nuovo il gioco e l'aggiornamento 1.28.
 478|Nessun eboot.bin in questa cartella. «{name}» è una parte di un download che Google Drive ha diviso in più file zip: estrai tutte le parti nella stessa cartella, poi scegli la cartella che contiene eboot.bin.
+655|Suggerimenti di parole

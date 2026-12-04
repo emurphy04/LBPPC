@@ -477,5 +477,6 @@
  "{count} named with other capital letters": "{count} met andere hoofdletters",
  "Rename them as the game names them, or extract with a tool that keeps the names.": "Hernoem ze zoals de game ze noemt, of pak uit met een tool die de namen behoudt.",
  "Extract the game and the 1.28 update again.": "Pak de game en update 1.28 opnieuw uit.",
- "No eboot.bin in this folder. \"{name}\" is one part of a download that Google Drive split into several zip files: extract all the parts into the same folder, then choose the folder with eboot.bin inside.": "Geen eboot.bin in deze map. \"{name}\" is een deel van een download die Google Drive in meerdere zipbestanden heeft opgesplitst: pak alle delen uit in dezelfde map en kies dan de map met eboot.bin erin."
+ "No eboot.bin in this folder. \"{name}\" is one part of a download that Google Drive split into several zip files: extract all the parts into the same folder, then choose the folder with eboot.bin inside.": "Geen eboot.bin in deze map. \"{name}\" is een deel van een download die Google Drive in meerdere zipbestanden heeft opgesplitst: pak alle delen uit in dezelfde map en kies dan de map met eboot.bin erin.",
+ "Word suggestions": "Woordsuggesties"
 }

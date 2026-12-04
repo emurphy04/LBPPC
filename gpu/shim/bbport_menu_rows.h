@@ -82,7 +82,7 @@ enum Id : int {
     FrameRate, CustomLimit, FrameGen, Multiplier, FitDisplay,
     DisplayMode, WindowSize, Monitor, ExclusiveMode, DrawnAt, Bloom,
     LocalCoop, PlayerController, KeyboardPlayer, PadBackground, MotionSensitivity, ButtonMapping, ResetMapping,
-    MouseCreate, MouseCreateButtons, MouseCreateMenus, MouseCreateSpeed,
+    MouseCreate, MouseCreateButtons, MouseCreateMenus, MouseCreateSpeed, WordSuggestions,
     ShowFps, ShowFrameTimes, ShowLatency, ShowVram, ShowGpu, ShowCpu, ShowRam, ShowGraph, ShowUpscaler,
     GraphGameFrames, ShowRamTotal, ShowVramDriver, ShowGpu3d, CounterColors,
     CounterCorner, CounterSize, CounterOpacity, CounterLayout,

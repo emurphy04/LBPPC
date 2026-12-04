@@ -3491,9 +3491,9 @@ int main(int argc, char **argv) {
         }
         gpu_enabled=1; /* page tracking starts while the rasterizer registers guest memory */
         if (bbgpu_init(&gpu)) fail("GPU initialization failed");
-        /* The in-game menu's Players / Trophies / Recording pages (merge M-R7). */
+        /* The in-game menu's Players / Trophies / Recording pages (merge M-R7), the on-screen keyboard's pad. */
         static const Lbp3RuntimeServices services={runtime_trophy_count,runtime_trophy_get,runtime_pad_player,
-                                                   runtime_file_user_dir};
+                                                   runtime_file_user_dir,runtime_pad_keyboard_read};
         lbp3gpu_set_runtime(&services);
         printf("GPU: window and Vulkan presenter ready; SDK 0x%08x, %u HLE symbols\n",(unsigned)sdk,bbgpu_symbol_count());
     }
