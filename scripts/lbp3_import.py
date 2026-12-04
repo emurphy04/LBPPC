@@ -42,8 +42,8 @@ def import_install(install, data_dir, user_dir, save_dir=None, now=None):
     data_dir, user_dir = Path(data_dir), Path(user_dir)
     save_dir = Path(save_dir) if save_dir else user_dir / 'savedata'
     done = []
-    # The save folder and user/trophy are the game's to write (from inside its sandbox): a link it left there is
-    # replaced, never written through (safe_paths.py).
+    # The save folder and user/trophy are the game's to write (from inside its sandbox): a link it left in them is
+    # replaced, never written through; the folders themselves may be the player's links (safe_paths.py).
     if found['savedata'] is not None:
         if not safe_paths.no_links(save_dir, user_dir):
             raise OSError(f'{save_dir} goes through a link: nothing imported')
@@ -67,8 +67,6 @@ def import_install(install, data_dir, user_dir, save_dir=None, now=None):
         done.append(f'settings: {len(added or [])} added from lbp3.ini')
     if found['trophy'] is not None:
         ours = user_dir / 'trophy'
-        if safe_paths.is_link(ours):
-            raise OSError(f'{ours} is a link: trophies not imported')
         ours.mkdir(parents=True, exist_ok=True)
         copied = 0
         for unlocks in found['trophy'].glob('*.txt'):

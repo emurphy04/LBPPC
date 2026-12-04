@@ -35,7 +35,8 @@ def folder(user_dir, name):
 
 
 def names(user_dir):
-    """Main first, then the others in alphabetical order."""
+    """Main first, then the others in alphabetical order. A link in saves/ is left out: the game writes saves/ and could
+    have made it (safe_paths.py); saves/ itself, or Main's savedata, may be the player's link."""
     others = []
     saves = Path(user_dir) / 'saves'
     try:
