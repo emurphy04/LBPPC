@@ -112,8 +112,11 @@ gives them again: a few seconds, once.
 
 On a drive without Windows permissions (FAT32 or exFAT) the folders can't be given to the AppContainer, so the game
 does not start ("the game's folders could not all be given to it"): play with Game isolation off, or move LBPPC to an
-NTFS drive. With isolation off, the low integrity part is skipped there and the log says why. If something stops working that writes outside those folders, set `LBPPC_SANDBOX=0`
-to rule the sandbox out, and say so in the report.
+NTFS drive. With isolation off, the low integrity part is skipped there and the log says why. If something stops
+working that writes outside those folders, set `LBPPC_SANDBOX=0` to rule the sandbox out, and say so in the report.
+
+When the game ends with an error while Game isolation is on, the launcher says to try it with isolation off: if the
+game then works, the sandbox kept it from something it needs. Say so in the bug report.
 
 On Linux, Game isolation is off by default. Turned on, the game runs inside bubblewrap, which shows it only the
 system (read only), its own folders, its devices and the Wayland, sound and Discord sockets; inside, it limits

@@ -2060,6 +2060,7 @@ class Launcher(tk.Tk):
         i18n.set_language(self.game_language())
         self.process = None
         self.isolation_failure = None  # why game isolation could not start (pump)
+        self.isolated = False  # this run's Game isolation switch (finished)
         self.card = None  # the notice, wizard or update card on screen
         # The launcher brought to the front (a dialog closing, its taskbar button) while a card is open: the card
         # over it again, or the launcher would sit on top of the card that has the input and look frozen.
@@ -3126,6 +3127,7 @@ class Launcher(tk.Tk):
                 env['BB_SHADNET_TLS'] = '1'
         for key, variable, _title, _hint, _on in DIAGNOSTICS:
             env[variable] = '1' if self.settings['diagnostics'].get(key) else '0'
+        self.isolated = env['LBPPC_APPCONTAINER'] == '1'
         env['PYTHONUNBUFFERED'] = '1'
         env['LBPPC_VERSION'] = VERSION
         # Other players' names the launcher knows, left out of the log (scripts/log_privacy.py, run.py).
@@ -3238,6 +3240,15 @@ class Launcher(tk.Tk):
                          'Debug page. The game still can\'t start programs or change files outside its folders, but it '
                          'can read your files.', reason=reason)
             messagebox.showerror(t('Game isolation'), text, parent=self)
+        elif self.isolated:
+            # Set up, then ended with an error: the sandbox may hide something the game needs (Linux especially).
+            self.set_state(t('Ended with an error: see the log, or try with Game isolation off'), ERROR)
+            self.append(['Launcher: ' + t('Game isolation was on. If the game works with it off (Debug page), say so '
+                                          'in the bug report.')])
+            if self.direct:
+                self.reveal()
+            if not self.log_shown:
+                self.toggle_log()
         else:
             self.set_state(t('Ended with an error: see the log'), ERROR)
             if self.direct:

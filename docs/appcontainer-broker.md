@@ -45,9 +45,10 @@ run.py ──starts──> LBPPC-Game.exe (outer: the broker, the user's own rig
 - On by default; the launcher's Debug page switch "Game isolation" turns it off (`LBPPC_APPCONTAINER=0`). If any
   step of the setup fails, the game does not start: without the container it could read all of the player's files,
   and a line in the log is easy to miss. It ends with exit code 22 and a `STOP: Game isolation could not start: <why>`
-  line; `run.py` passes the code on, and the launcher shows the reason and how to play without isolation. Only the
-  outer process says 22: the game inside never needs to, so a 22 from it becomes 1 (a game taken over that printed
-  the same line could otherwise talk the player into turning isolation off).
+  line; `run.py` passes the code on, and the launcher shows the reason and how to play without isolation. A 22 from
+  the game inside is passed on as it is: a game taken over could print the same line, but the dialog only says how
+  to turn isolation off, which the Debug page shows anyway (accepted). When the game ends with any other error while
+  isolation is on, the launcher's status and log say to try it with isolation off.
 - The game gets only part of the environment (`env_allowed`, `runtime_container.c`): its own and LittleBigPlanet 3
   PC's switches, SDL, Vulkan, the GPU drivers, overlays, and what Windows and the C library need. Not the rest of the
   user's (tokens other programs keep there), nor the trophy key (`LBPPC_TROPHY_KEY`) and the friends' names

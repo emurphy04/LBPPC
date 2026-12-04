@@ -660,5 +660,7 @@
  "see the log",
  "The game did not start: Windows could not run it in its AppContainer, which keeps it away from your files.\n\nReason: {reason}\n\nTo play anyway, turn off Game isolation on the Debug page. The game still can't start programs or change files outside its folders, but it can read your files.",
  "The game sees only its own files (a bubblewrap sandbox). Off if something stops working.",
- "The game did not start: its sandbox (bubblewrap), which keeps it away from your files, could not be set up.\n\nReason: {reason}\n\nTo play anyway, turn off Game isolation on the Debug page. Without it the game can read and change your files like any other program."
+ "The game did not start: its sandbox (bubblewrap), which keeps it away from your files, could not be set up.\n\nReason: {reason}\n\nTo play anyway, turn off Game isolation on the Debug page. Without it the game can read and change your files like any other program.",
+ "Ended with an error: see the log, or try with Game isolation off",
+ "Game isolation was on. If the game works with it off (Debug page), say so in the bug report."
 ]

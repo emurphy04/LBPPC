@@ -426,17 +426,6 @@ void runtime_container_start(void) {
     if (!setting || setting[0] != '1') return;
     if (runtime_sandbox_in_container()) {
         runtime_sandbox_install(); /* seccomp and Landlock, before any thread; stops with exit 22 if they fail */
-        /* Set up: from here a 22 is the game's, not isolation's (the outer process's exit, below). Before any game
-           code, so a game taken over can't take it back. */
-        const char *ready = getenv("LBPPC_READY_FD");
-        if (ready && *ready) {
-            const int fd = atoi(ready);
-            if (fd > 2) {
-                if (write(fd, "R", 1) != 1) perror("Container: ready");
-                close(fd);
-            }
-            unsetenv("LBPPC_READY_FD");
-        }
         return;
     }
     const char *inside = getenv("LBPPC_CONTAINER");
@@ -538,20 +527,15 @@ void runtime_container_start(void) {
     add("--setenv"); add("LBPPC_CONTAINER"); add("1");
     char cwd[PATH_MAX];
     if (getcwd(cwd, sizeof(cwd))) { add("--chdir"); add(cwd); }
-    int status_pipe[2], error_pipe[2], ready_pipe[2];
-    if (pipe(status_pipe) || pipe(error_pipe) || pipe(ready_pipe)) give_up("no pipe for bubblewrap");
+    int status_pipe[2], error_pipe[2];
+    if (pipe(status_pipe) || pipe(error_pipe)) give_up("no pipe for bubblewrap");
     for (int i = 0; i < 2; ++i) { /* only bwrap's copies stay open in it (below) */
         fcntl(status_pipe[i], F_SETFD, FD_CLOEXEC);
         fcntl(error_pipe[i], F_SETFD, FD_CLOEXEC);
-        fcntl(ready_pipe[i], F_SETFD, FD_CLOEXEC);
     }
     char fd[16];
     snprintf(fd, sizeof(fd), "%d", status_pipe[1]);
     add("--json-status-fd"); add(fd);
-    /* The game says on this one when its own limits are set (above), before any game code. */
-    static char ready_fd[16];
-    snprintf(ready_fd, sizeof(ready_fd), "%d", ready_pipe[1]);
-    add("--setenv"); add("LBPPC_READY_FD"); add(ready_fd);
     add("--");
     /* The same command line. */
     FILE *f = fopen("/proc/self/cmdline", "rb");
@@ -571,7 +555,6 @@ void runtime_container_start(void) {
     if (child < 0) give_up("bubblewrap could not be started");
     if (child == 0) {
         fcntl(status_pipe[1], F_SETFD, 0); /* bwrap writes to it */
-        fcntl(ready_pipe[1], F_SETFD, 0);  /* passed through bwrap to the game */
         dup2(error_pipe[1], STDERR_FILENO);
         /* bwrap passes its environment on, with the --setenv/--unsetenv above: only the allowed part. */
         extern char **environ;
@@ -590,7 +573,6 @@ void runtime_container_start(void) {
     }
     close(status_pipe[1]);
     close(error_pipe[1]);
-    close(ready_pipe[1]);
     /* bubblewrap's (and then the game's) error output passes through here: its last line before the game starts is
        the reason when it can't set the sandbox up. */
     int started = 0;
@@ -653,18 +635,7 @@ void runtime_container_start(void) {
                      : "");
         give_up(why);
     }
-    /* Exit 22 says "isolation could not start", and the launcher then offers to turn it off. Only this process and
-       the game's own set-up (before it said ready) may say so: a game taken over that prints the same line and exits
-       22 must not talk the player out of the sandbox. */
-    char ready = 0;
-    fcntl(ready_pipe[0], F_SETFL, O_NONBLOCK);
-    const int was_ready = read(ready_pipe[0], &ready, 1) == 1 && ready == 'R';
-    close(ready_pipe[0]);
-    int exit_code = WIFEXITED(code) ? WEXITSTATUS(code) : 128 + (WIFSIGNALED(code) ? WTERMSIG(code) : 0);
-    if (exit_code == CONTAINER_EXIT_CODE && was_ready) {
-        fputs("Container: the game ended with code 22 after its sandbox was set up: not an isolation failure\n", stderr);
-        exit_code = 1;
-    }
+    const int exit_code = WIFEXITED(code) ? WEXITSTATUS(code) : 128 + (WIFSIGNALED(code) ? WTERMSIG(code) : 0);
     fflush(stdout);
     fflush(stderr);
     _exit(exit_code);
@@ -1246,14 +1217,6 @@ void runtime_container_start(void) {
     WaitForSingleObject(pi.hProcess, INFINITE); /* its exit code, not STILL_ACTIVE, if the broker's wait failed */
     DWORD code = 21;
     GetExitCodeProcess(pi.hProcess, &code);
-    /* Exit 22 says "isolation could not start", and the launcher then offers to turn it off. Only this process may
-       say so (the game inside never needs to): a game taken over that prints the same line and exits 22 must not talk
-       the player out of the AppContainer. */
-    if (code == CONTAINER_EXIT_CODE) {
-        fputs("Container: the game ended with code 22 inside its AppContainer: not an isolation failure\n", stderr);
-        fflush(stderr);
-        code = 1;
-    }
     ExitProcess(code);
 }
 #endif
