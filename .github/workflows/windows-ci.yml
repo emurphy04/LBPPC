@@ -91,7 +91,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: windows-ci-logs
-          path: out/ci-*.log
+          path: |
+            out/ci-*.log
+            out/gpu-build.log
           if-no-files-found: ignore
           retention-days: 7
 
