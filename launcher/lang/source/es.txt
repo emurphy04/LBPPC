@@ -478,3 +478,4 @@
 476|Cámbiales el nombre como los llama el juego, o extrae con una herramienta que conserve los nombres.
 477|Vuelve a extraer el juego y la actualización 1.28.
 478|No hay eboot.bin en esta carpeta. «{name}» es una parte de una descarga que Google Drive dividió en varios archivos zip: extrae todas las partes en la misma carpeta y luego elige la carpeta que tiene eboot.bin dentro.
+655|Sugerencias de palabras

@@ -478,3 +478,4 @@
 476|Byt namn på dem så som spelet kallar dem, eller packa upp med ett verktyg som behåller namnen.
 477|Packa upp spelet och uppdatering 1.28 igen.
 478|Ingen eboot.bin i den här mappen. "{name}" är en del av en nedladdning som Google Drive delade upp i flera zip-filer: packa upp alla delar i samma mapp och välj sedan mappen med eboot.bin i.
+655|Ordförslag

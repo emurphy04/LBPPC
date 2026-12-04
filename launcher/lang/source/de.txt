@@ -478,3 +478,4 @@
 476|Benenne sie so um, wie das Spiel sie nennt, oder entpacke mit einem Tool, das die Namen beibehält.
 477|Entpacke das Spiel und das Update 1.28 erneut.
 478|Keine eboot.bin in diesem Ordner. „{name}“ ist ein Teil eines Downloads, den Google Drive in mehrere ZIP-Dateien aufgeteilt hat: Entpacke alle Teile in denselben Ordner und wähle dann den Ordner mit der eboot.bin darin.
+655|Wortvorschläge

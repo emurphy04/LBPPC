@@ -478,3 +478,4 @@
 476|Zmień ich nazwy na takie, jakich używa gra, albo rozpakuj narzędziem, które zachowuje nazwy.
 477|Rozpakuj ponownie grę i aktualizację 1.28.
 478|Brak pliku eboot.bin w tym folderze. „{name}” to jedna z części pobrania, które Dysk Google podzielił na kilka plików zip: wypakuj wszystkie części do tego samego folderu, a potem wybierz folder z plikiem eboot.bin.
+655|Podpowiedzi słów
