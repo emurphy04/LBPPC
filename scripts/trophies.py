@@ -132,6 +132,8 @@ def cbc_decrypt(key, iv, data):
 def read_trp(path):
     """{entry name: bytes} of a TRP file (big-endian header, 64-byte entries)."""
     data = path.read_bytes()
+    if len(data) < 24:
+        raise ValueError(f'{path}: not a trophy file')
     magic, _, _, count, entry_size = struct.unpack('>IIQII', data[:24])
     if magic != 0xDCA24D00 or entry_size != 64:
         raise ValueError(f'{path}: not a trophy file')
@@ -153,7 +155,8 @@ def np_comm_id(game):
     except OSError:
         return ''
     at = data.find(b'NPWR')
-    return data[at:at + 12].decode('ascii') if at >= 0 else ''
+    comm_id = data[at:at + 12].decode('ascii', 'replace') if at >= 0 else ''
+    return comm_id if re.fullmatch(r'NPWR\d{5}_\d{2}', comm_id) else ''  # a folder name and a trophies.txt field
 
 
 KEY_DIGITS = 32  # a trophy key is 16 bytes
@@ -296,22 +299,33 @@ def main():
     args = parser.parse_args()
     say = (lambda *a, **k: None) if args.quiet else print
     comm_id = np_comm_id(args.game)
-    trp = args.game / 'sce_sys' / 'trophy' / 'trophy00.trp'
+    game_trp = args.game / 'sce_sys' / 'trophy' / 'trophy00.trp'
     console = args.console_dir / comm_id / 'TROPHY.TRP' if args.console_dir and comm_id else None
-    if console and console.is_file():
-        trp = console
+    candidates = [path for path in (console, game_trp) if path and path.is_file()]
     out = args.out / 'trophy'
-    if not trp.is_file():
+    if not candidates:
         return 0
-    entries = read_trp(trp)
+    # A trophy file that can't be read (some copies' trophy00.trp has no TRP header) costs the pictures and names,
+    # not the game: trophies still unlock, kept under the NP comm ID (run.py stops on any script that fails).
+    entries = None
+    for trp in candidates:
+        try:
+            entries = read_trp(trp)
+            break
+        except (OSError, ValueError, struct.error) as error:
+            print(f'Trophies: {error}; trophies still unlock, without pictures or names', flush=True)
     out.mkdir(parents=True, exist_ok=True)
+    if entries is None:
+        (out / 'trophies.txt').write_text('\t'.join(('title', comm_id or '', '', '')) + '\n', encoding='utf-8')
+        return 0
     # Pictures of a previously used, larger set must not count as trophies of this one.
     names = {name.upper() for name in entries}
     for old in out.glob('*.PNG'):
         if old.name not in names:
             old.unlink()
     for name, data in entries.items():
-        if name.upper().endswith('.PNG'):
+        # Names come from the trophy file: a plain picture name only (no folder, no '..', no drive).
+        if re.fullmatch(r'[A-Za-z0-9_]+\.PNG', name, re.IGNORECASE):
             target = out / name.upper()
             if not target.is_file() or target.stat().st_size != len(data):
                 target.write_bytes(data)

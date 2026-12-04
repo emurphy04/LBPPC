@@ -25,7 +25,9 @@ typedef SOCKET HostSocket;
 #else
 #include <unistd.h>
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <sys/select.h>
+#include <ucontext.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -879,7 +881,8 @@ static ABI int32_t epoll_wait(int32_t epoll,EpollEvent *events,int32_t max,int32
  * exception dispatch needs (the GPU layer's page tracking faults on every thread; a stack outside those
  * bounds ends the process without a word). The fiber runs on a stack of its own with room for host code,
  * not on the game's context memory, which is only recorded. The game's OrbisFiber (256 bytes) keeps
- * upstream shadPS4's layout, with the host fiber where shadPS4 keeps its context pointer. */
+ * upstream shadPS4's layout, with the host fiber where shadPS4 keeps its context pointer. On Linux the same
+ * with glibc's ucontext (makecontext/swapcontext) on a stack of the same size, mapped with a guard page below. */
 #define FIBER_NULL ((int32_t)0x80590001)
 #define FIBER_ALIGNMENT ((int32_t)0x80590002)
 #define FIBER_RANGE ((int32_t)0x80590003)
@@ -914,8 +917,15 @@ typedef struct {
 } FiberInfo;
 struct HostFiber {
     GuestFiber *guest;
+#ifdef _WIN32
     void *native;      /* the Win32 fiber */
     void *return_to;   /* the thread's own fiber that ran it, for sceFiberReturnToThread */
+#else
+    ucontext_t context;   /* the fiber, while it is not running */
+    ucontext_t return_to; /* the thread that ran it, for sceFiberReturnToThread */
+    void *stack;          /* mapping: a guard page, then the stack */
+    size_t stack_size;    /* of the whole mapping */
+#endif
     uint64_t arg_on_run, arg_on_return;
 };
 static __thread HostFiber *current_fiber;
@@ -928,14 +938,43 @@ static ABI int32_t fiber_opt_init(uint32_t *opt) {
     *opt=FIBER_OPT_SIGNATURE;
     return ORBIS_OK;
 }
-#ifdef _WIN32
-static void WINAPI fiber_start(void *param) {
-    HostFiber *f=param;
-    f->guest->entry(f->guest->arg_on_initialize,f->arg_on_run);
+static void fiber_entry_returned(HostFiber *f) {
     /* An entry must end with sceFiberReturnToThread or a switch; returning has nowhere to go. */
     fprintf(stderr,"STOP: fiber '%s' returned from its entry function\n",f->guest->name);
     fflush(stderr);
     _Exit(23);
+}
+#ifdef _WIN32
+static void WINAPI fiber_start(void *param) {
+    HostFiber *f=param;
+    f->guest->entry(f->guest->arg_on_initialize,f->arg_on_run);
+    fiber_entry_returned(f);
+}
+#else
+static void fiber_start(void) {
+    /* First run: fiber_run set current_fiber on this thread before switching here. */
+    HostFiber *f=current_fiber;
+    f->guest->entry(f->guest->arg_on_initialize,f->arg_on_run);
+    fiber_entry_returned(f);
+}
+/* The fiber's stack and first context. As on Windows: the game's context size plus room for host code, rounded to
+   pages, with a guard page below that stops an overflow at once instead of writing over other memory. A function of
+   its own: getcontext returns twice, which must not happen in a function with the game's arguments in registers. */
+static __attribute__((noinline)) int fiber_make_context(HostFiber *host,size_t size_context) {
+    const size_t page=(size_t)sysconf(_SC_PAGESIZE);
+    const size_t stack=(size_context+2*1024*1024+page-1)&~(page-1);
+    host->stack_size=stack+page;
+    host->stack=mmap(NULL,host->stack_size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_STACK,-1,0);
+    if (host->stack==MAP_FAILED) return -1;
+    if (mprotect(host->stack,page,PROT_NONE) || getcontext(&host->context)) {
+        munmap(host->stack,host->stack_size);
+        return -1;
+    }
+    host->context.uc_stack.ss_sp=(uint8_t *)host->stack+page;
+    host->context.uc_stack.ss_size=stack;
+    host->context.uc_link=NULL;
+    makecontext(&host->context,fiber_start,0);
+    return 0;
 }
 #endif
 static ABI int32_t fiber_init(GuestFiber *fiber,const char *name,FiberEntry entry,uint64_t arg_on_initialize,
@@ -952,6 +991,12 @@ static ABI int32_t fiber_init(GuestFiber *fiber,const char *name,FiberEntry entr
     /* The game's context size plus room for host code (the runtime, the GPU layer, Windows). */
     host->native=CreateFiberEx(0,(SIZE_T)size_context+2*1024*1024,FIBER_FLAG_FLOAT_SWITCH,fiber_start,host);
     if (!host->native) { free(host); return FIBER_RANGE; }
+#else
+    HostFiber *host=calloc(1,sizeof(*host));
+    if (!host) return FIBER_RANGE;
+    host->guest=fiber;
+    if (fiber_make_context(host,(size_t)size_context)) { free(host); return FIBER_RANGE; }
+#endif
     memset(fiber,0,sizeof(*fiber));
     fiber->magic_start=FIBER_SIGNATURE0;
     fiber->magic_end=FIBER_SIGNATURE1;
@@ -965,11 +1010,6 @@ static ABI int32_t fiber_init(GuestFiber *fiber,const char *name,FiberEntry entr
     fiber->context_start=addr_context;
     fiber->context_end=addr_context ? (uint8_t *)addr_context+size_context : NULL;
     return ORBIS_OK;
-#else
-    (void)arg_on_initialize;
-    fputs("STOP: fibers are implemented on Windows only\n",stderr);
-    exit(21);
-#endif
 }
 static ABI int32_t fiber_finalize(GuestFiber *fiber) {
     if (!fiber) return FIBER_NULL;
@@ -978,6 +1018,8 @@ static ABI int32_t fiber_finalize(GuestFiber *fiber) {
     if (fiber->state!=FIBER_IDLE) return FIBER_STATE;
 #ifdef _WIN32
     DeleteFiber(fiber->host->native);
+#else
+    munmap(fiber->host->stack,fiber->host->stack_size);
 #endif
     free(fiber->host);
     fiber->host=NULL;
@@ -1007,8 +1049,20 @@ static ABI int32_t fiber_run(GuestFiber *fiber,uint64_t arg_on_run_to,uint64_t *
     if (arg_on_return) *arg_on_return=f->arg_on_return;
     return ORBIS_OK;
 #else
-    (void)arg_on_run_to; (void)arg_on_return;
-    return FIBER_PERMISSION;
+    HostFiber *f=fiber->host;
+    f->arg_on_run=arg_on_run_to;
+    fiber->state=FIBER_RUN;
+    current_fiber=f;
+    if (swapcontext(&f->return_to,&f->context)) {
+        current_fiber=NULL;
+        fiber->state=FIBER_IDLE;
+        return FIBER_PERMISSION;
+    }
+    /* Back from sceFiberReturnToThread. */
+    current_fiber=NULL;
+    fiber->state=FIBER_IDLE;
+    if (arg_on_return) *arg_on_return=f->arg_on_return;
+    return ORBIS_OK;
 #endif
 }
 /* From a fiber: back to the thread that ran it; returns when a thread runs the fiber again. */
@@ -1022,8 +1076,11 @@ static ABI int32_t fiber_return_to_thread(uint64_t arg_on_return,uint64_t *arg_o
     if (arg_on_run) *arg_on_run=f->arg_on_run;
     return ORBIS_OK;
 #else
-    (void)arg_on_return; (void)arg_on_run;
-    return FIBER_PERMISSION;
+    f->arg_on_return=arg_on_return;
+    swapcontext(&f->context,&f->return_to);
+    /* Run again, perhaps by another thread (fiber_run set current_fiber and the argument there). */
+    if (arg_on_run) *arg_on_run=f->arg_on_run;
+    return ORBIS_OK;
 #endif
 }
 static ABI int32_t fiber_get_self(GuestFiber **fiber) {

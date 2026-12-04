@@ -16,6 +16,9 @@
 
 #include "bbport_dlss_bridge.h" // Vulkan first: the NGX headers expect its types
 
+#include <windows.h>
+#include <objbase.h>
+
 #include <nvsdk_ngx_helpers.h>
 #include <nvsdk_ngx_vk.h>
 #include <nvsdk_ngx_helpers_vk.h>
@@ -106,7 +109,91 @@ void Merge(std::vector<VkExtensionProperties>& into, const VkExtensionProperties
     }
 }
 
+// Inside LBPPC's AppContainer (docs/appcontainer-broker.md) Windows refuses SHGetKnownFolderPath(ProgramData) with
+// E_ACCESSDENIED, and NGX's core (_nvngx.dll, in the driver's folder) then gives up on every DLSS feature
+// (0xbad00002). Its import is answered there with the real path, from the environment the game is given. Only that
+// folder and only in the container; outside nothing is changed. NGX then can't read its own model updates in
+// ProgramData\NVIDIA\NGX (not given to the container) and uses the DLSS files beside the game.
+using KnownFolderFn = HRESULT(WINAPI*)(REFGUID, DWORD, HANDLE, PWSTR*);
+KnownFolderFn real_known_folder{};
+
+HRESULT WINAPI ContainerKnownFolder(REFGUID id, DWORD flags, HANDLE token, PWSTR* path) {
+    const HRESULT result = real_known_folder(id, flags, token, path);
+    static const GUID program_data = {0x62AB5D82, 0xFDC1, 0x4DC3, {0xA9, 0xDD, 0x07, 0x0D, 0x1D, 0x49, 0x5D, 0x97}};
+    if (result != E_ACCESSDENIED || !path || !IsEqualGUID(id, program_data))
+        return result;
+    wchar_t value[MAX_PATH];
+    const DWORD length = GetEnvironmentVariableW(L"ProgramData", value, MAX_PATH);
+    if (!length || length >= MAX_PATH)
+        return result;
+    *path = static_cast<PWSTR>(CoTaskMemAlloc((length + 1) * sizeof(wchar_t)));
+    if (!*path)
+        return E_OUTOFMEMORY;
+    wcscpy_s(*path, length + 1, value);
+    return S_OK;
+}
+
+bool InAppContainer() {
+    HANDLE token{};
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return false;
+    DWORD contained{}, size{};
+    const bool ok = GetTokenInformation(token, TokenIsAppContainer, &contained, sizeof(contained), &size);
+    CloseHandle(token);
+    return ok && contained;
+}
+
+// Points _nvngx.dll's SHGetKnownFolderPath import at ContainerKnownFolder. Loads it first from where the driver says
+// it is (HKLM\SOFTWARE\NVIDIA Corporation\Global\NGXCore, FullPath): NGX then gets the same module.
+void PrepareCoreForContainer() {
+    static bool done = false;
+    if (done)
+        return;
+    done = true;
+    if (!InAppContainer())
+        return;
+    wchar_t folder[MAX_PATH]{};
+    DWORD size = sizeof(folder);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\NVIDIA Corporation\\Global\\NGXCore", L"FullPath",
+                     RRF_RT_REG_SZ, nullptr, folder, &size) != ERROR_SUCCESS)
+        return;
+    const std::wstring core_path = std::wstring(folder) + L"\\_nvngx.dll";
+    HMODULE core = LoadLibraryExW(core_path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (!core) {
+        Log(1, "NGX core not loaded for the AppContainer fix (error %lu)", GetLastError());
+        return;
+    }
+    auto* base = reinterpret_cast<BYTE*>(core);
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(
+        base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    const auto& imports = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!imports.VirtualAddress)
+        return;
+    for (auto* dll = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + imports.VirtualAddress); dll->Name; ++dll) {
+        if (_stricmp(reinterpret_cast<const char*>(base + dll->Name), "shell32.dll") || !dll->OriginalFirstThunk)
+            continue;
+        auto* names = reinterpret_cast<IMAGE_THUNK_DATA*>(base + dll->OriginalFirstThunk);
+        auto* slots = reinterpret_cast<IMAGE_THUNK_DATA*>(base + dll->FirstThunk);
+        for (; names->u1.AddressOfData; ++names, ++slots) {
+            if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal))
+                continue;
+            const auto* name = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData);
+            if (std::strcmp(reinterpret_cast<const char*>(name->Name), "SHGetKnownFolderPath"))
+                continue;
+            DWORD old{};
+            if (!VirtualProtect(&slots->u1.Function, sizeof(slots->u1.Function), PAGE_READWRITE, &old))
+                return;
+            real_known_folder = reinterpret_cast<KnownFolderFn>(slots->u1.Function);
+            slots->u1.Function = reinterpret_cast<ULONG_PTR>(&ContainerKnownFolder);
+            VirtualProtect(&slots->u1.Function, sizeof(slots->u1.Function), old, &old);
+            Log(0, "NGX: ProgramData answered from the environment inside the AppContainer");
+            return;
+        }
+    }
+}
+
 int32_t InstanceExtensions(uint32_t* count, const VkExtensionProperties** extensions) {
+    PrepareCoreForContainer();
     VkExtensionProperties* required{};
     uint32_t required_count{};
     if (!state.configured ||
@@ -129,6 +216,7 @@ int32_t DeviceExtensions(VkInstance instance, VkPhysicalDevice physical, uint32_
                          const VkExtensionProperties** extensions) {
     if (!state.configured)
         return 0;
+    PrepareCoreForContainer();
     NVSDK_NGX_FeatureRequirement support{};
     if (!Check("Feature requirement query",
                NVSDK_NGX_VULKAN_GetFeatureRequirements(instance, physical, &state.discovery,
@@ -171,6 +259,7 @@ int32_t Initialize(VkInstance instance, VkPhysicalDevice physical, VkDevice devi
                    PFN_vkGetDeviceProcAddr get_device_proc) {
     if (!state.configured || state.initialized)
         return 0;
+    PrepareCoreForContainer();
     if (!Check("NGX initialization",
                NVSDK_NGX_VULKAN_Init_with_ProjectID(
                    ProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM, EngineVersion,

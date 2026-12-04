@@ -41,12 +41,13 @@ jobs:
           msystem: CLANG64
           update: false # pinned: a full upgrade replaced the MSYS2 runtime mid-job in their CI
           install: git patch
+          # As in packaging/windows/README.md; magic_enum, miniz and xbyak come from gpu/third_party/
           pacboy: >-
             toolchain:p cmake:p ninja:p pkgconf:p python:p
             vulkan-headers:p vulkan-loader:p vulkan-memory-allocator:p glslang:p
             sdl3:p fmt:p boost:p robin-map:p xxhash:p ffmpeg:p zydis:p
             spirv-tools:p spirv-headers:p spirv-cross:p
-            protobuf:p nlohmann-json:p openssl:p zlib:p magic-enum:p
+            protobuf:p nlohmann-json:p openssl:p zlib:p miniupnpc:p
 
       - name: Build
         run: bash build.sh
@@ -90,7 +91,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: windows-ci-logs
-          path: out/ci-*.log
+          path: |
+            out/ci-*.log
+            out/gpu-build.log
           if-no-files-found: ignore
           retention-days: 7
 

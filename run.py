@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import stat
 import subprocess
 import sys
 import time
@@ -32,6 +33,7 @@ import lbp3_compat  # noqa: E402  (LittleBigPlanet 3 PC's LBP3_* names)
 SUPPORTED = {'CUSA00473': '01.28', 'CUSA00063': '01.28'}
 MSYS2_BIN = Path(r'C:\msys64\clang64\bin')  # development builds: SDL3 and the other CLANG64 DLLs
 RESTART_EXIT_CODE = 75  # the in-game menu's Apply and restart (probe.c runtime_restart)
+CONTAINER_EXIT_CODE = 22  # game isolation could not start (runtime_container.c): passed on to the launcher
 # Test switches for beta testers, who have no terminal: beta.env beside lbppc.ini, one NAME=value a line (# starts a
 # comment, an empty value means the default). Only LBPPC_ and BB_ names are taken; they win over the launcher's.
 # The log's header names every one of these that is set, from beta.env or elsewhere.
@@ -265,24 +267,48 @@ def key_labels(input_ini):
 CACHE_EPOCH = '1'  # 1: 0.1.0, downloads checked for their hash and type
 
 
-def clear_download_cache(user):
-    marker = user / 'temp0' / 'lbppc-cache-epoch'
+def is_link(path):
+    """A symbolic link, or on Windows a junction or other reparse point: never followed in the game's folders."""
     try:
-        if marker.read_text(encoding='ascii').strip() == CACHE_EPOCH:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_file_attributes', 0) &
+                                               getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0))
+
+
+def clear_download_cache(user):
+    # temp0 is the game's to write (from inside its sandbox): a link it leaves there (temp0 itself, a hdd folder, a
+    # title folder) is skipped, one at a cache file or the marker removed itself; never written through or looked into.
+    marker = user / 'temp0' / 'lbppc-cache-epoch'
+    if is_link(user / 'temp0'):
+        return
+    try:
+        if not is_link(marker) and marker.read_text(encoding='ascii').strip() == CACHE_EPOCH:
             return
     except OSError:
         pass
     for drive in ('hdd0', 'hdd1'):
+        if is_link(user / 'temp0' / drive):
+            continue
         for title in (user / 'temp0' / drive).glob('*'):
+            if is_link(title) or is_link(title / 'output'):
+                continue
             for name in ('dl_orbis', 'temp_orbis'):
                 cache = title / 'output' / name
                 try:
-                    cache.unlink(missing_ok=True)
+                    cache.unlink(missing_ok=True)  # a link itself, not what it points to
                 except OSError as error:  # in use or read-only: the next start tries again
                     print(f'LBPPC: could not clear {cache}: {error}', file=sys.stderr)
                     return
     marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text(CACHE_EPOCH, encoding='ascii')
+    try:
+        marker.unlink(missing_ok=True)
+        with open(marker, 'x', encoding='ascii') as f:  # made new: nothing put there in between is written through
+            f.write(CACHE_EPOCH)
+    except OSError as error:
+        print(f'LBPPC: could not write {marker}: {error}', file=sys.stderr)
+        return
     print('LBPPC: download cache cleared (downloads are checked again)')
 
 
@@ -585,7 +611,8 @@ def main(argv):
                 log.write(ended + '\n')
         except OSError:
             pass
-    return 0 if code == 0 else 1
+    # Game isolation could not start (runtime_container.c): the launcher says why and how to play without it.
+    return 0 if code == 0 else CONTAINER_EXIT_CODE if code == CONTAINER_EXIT_CODE else 1
 
 
 if __name__ == '__main__':

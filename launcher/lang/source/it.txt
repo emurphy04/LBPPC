@@ -478,3 +478,10 @@
 476|Rinominali come li chiama il gioco, oppure estrai con uno strumento che mantiene i nomi.
 477|Estrai di nuovo il gioco e l'aggiornamento 1.28.
 478|Nessun eboot.bin in questa cartella. «{name}» è una parte di un download che Google Drive ha diviso in più file zip: estrai tutte le parti nella stessa cartella, poi scegli la cartella che contiene eboot.bin.
+655|Isolamento del gioco
+656|Il gioco legge solo i propri file (un AppContainer di Windows). Disattivalo se qualcosa smette di funzionare.
+657|Impossibile avviare l'isolamento del gioco
+658|vedi il log
+659|Il gioco non è partito: Windows non è riuscito ad avviarlo nel suo AppContainer, che lo tiene lontano dai tuoi file.\n\nMotivo: {reason}\n\nPer giocare comunque, disattiva Isolamento del gioco nella pagina Debug. Il gioco continua a non poter avviare programmi né modificare file fuori dalle sue cartelle, ma potrà leggere i tuoi file.
+660|Il gioco vede solo i propri file (una sandbox bubblewrap). Disattivalo se qualcosa smette di funzionare.
+661|Il gioco non è partito: non è stato possibile preparare la sua sandbox (bubblewrap), che lo tiene lontano dai tuoi file.\n\nMotivo: {reason}\n\nPer giocare comunque, disattiva Isolamento del gioco nella pagina Debug. Senza, il gioco può leggere e modificare i tuoi file come qualsiasi altro programma.

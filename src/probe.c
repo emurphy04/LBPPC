@@ -3203,6 +3203,11 @@ int main(int argc, char **argv) {
 #endif
     check_cpu();
     runtime_env_compat_report(); /* LittleBigPlanet 3 PC's LBP3_* names, mapped before main (runtime_env_compat.c) */
+#ifndef _WIN32
+    /* lbppc: Linux, unless LBPPC_APPCONTAINER=0 (Game isolation off): the game again inside bubblewrap, this process waiting for it; inside,
+       its own limits set before any thread (runtime_container.c, runtime_sandbox.c). */
+    runtime_container_start();
+#endif
 #ifdef _WIN32
     /* The PS4 user range must stay free of host allocations (GPU driver, heaps), and the guest
      * TCB needs one of the 64 TEB TLS slots before DLLs (Vulkan drivers) take them. */

@@ -46,6 +46,33 @@ void runtime_thread_report(void);
 void runtime_guest_fp_state(void);
 void runtime_set_main_tls(const void *data, uint64_t filesz, uint64_t memsz, uint64_t align);
 void runtime_thread_attach_main(void);
+/* The game process limits itself before its code runs (runtime_sandbox.c): runtime_thread_attach_main applies it on
+ * Windows; on Linux runtime_container_start does, first thing in main (it does nothing when called again). */
+void runtime_sandbox_install(void);
+/* The folders and files the game uses under user_dir (and shadPS4's "user"), made, and the written ones labelled for
+ * low integrity; visit, if given, sees each one the game needs (dir 1 for a folder, writable 0 for read only).
+ * 1 when every one could be labelled. */
+int runtime_sandbox_prepare(const char *user_dir, void (*visit)(const char *path, int dir, int writable));
+/* Whether this process runs inside the game's container: the AppContainer on Windows, bubblewrap on Linux. */
+int runtime_sandbox_in_container(void);
+/* Windows, unless LBPPC_APPCONTAINER=0: starts the game again inside an AppContainer and waits for it (then exits
+ * with its code), from runtime_memory_reserve before the PS4 range is reserved. Linux, also unless LBPPC_APPCONTAINER=0:
+ * the same inside bubblewrap, from main. Returns when the game runs here. */
+void runtime_container_start(void);
+/* The controller broker for the game in an AppContainer (runtime_broker.c). Outside: the shared memory (its handle,
+ * to pass in; also named in LBPPC_BROKER), the game's environment (set before its start, cleared after), and the loop
+ * that serves it until process ends. Inside: virtual gamepads fed from it. */
+void *runtime_broker_create(void);
+void runtime_broker_child_environment(int set);
+void runtime_broker_run(void *process, void *job); /* job: the game's (its processes, checked for game_pid) */
+void runtime_broker_attach(void);
+/* Inside the AppContainer: the Discord status (on, and the place) handed to the broker, which talks to Discord; 1 when
+ * handed (runtime_discord.c then does not connect itself), 0 outside the container. */
+int runtime_broker_discord_publish(int enabled, const char *details, const char *state);
+/* The broker: a Discord client for the game's process, fed by read (runtime_discord.c). */
+void runtime_discord_serve(int (*read)(int *enabled, char *details, size_t details_size, char *state,
+                                       size_t state_size),
+                           long (*pid)(void));
 int32_t *runtime_errno(void);
 uintptr_t runtime_sema_resolve(const char *name);
 void runtime_sema_report(void);

@@ -14,9 +14,11 @@ Not these: user/save_backups/<time>, where an import (save_import.py) moves the 
 usage: python scripts/save_backup.py <savedata folder> [--list | --restore <name>]
 """
 import datetime
+import os
 from pathlib import Path
-import shutil
 import sys
+
+import safe_paths
 
 KEEP = 10
 STAMP = '%Y%m%d-%H%M%S'
@@ -27,19 +29,49 @@ def backups_dir(save_dir):
     return Path(save_dir).parent / 'savedata_backups'
 
 
+# The game writes its savedata folder (and, for the other save files, the folder its backups are in) from inside its
+# sandbox, so it can leave a link there (safe_paths.py): a link to the player's documents copied into a backup and
+# restored into savedata would hand those files to the game, and a link deleted as a backup must not take its target
+# with it. Main's savedata and savedata_backups sit directly in the user folder, where the game makes nothing: a link
+# there is the player's (saves on another drive, in a synced folder) and is followed. The other save files' folders
+# are in saves/, which the game writes: links there are not.
+_is_link = safe_paths.is_link
+_remove, _copy_tree = safe_paths.remove, safe_paths.copy_tree
+
+
+def _in_saves(save_dir):
+    """Another save file's folder (<user>/saves/<name>/savedata, save_files.py): inside the game's saves/."""
+    return Path(save_dir).parent.parent.name == 'saves'
+
+
+def _usable_dir(path, save_dir):
+    """A folder to work in: a real one, or for Main's save folder and its backups also a link the player made."""
+    return safe_paths.real_dir(path) or (not _in_saves(save_dir) and Path(path).is_dir())
+
+
+def _remove_quietly(path):
+    try:
+        _remove(path)
+    except OSError:
+        pass
+
+
 def list_backups(save_dir):
     """Backup names, newest first."""
     root = backups_dir(save_dir)
-    return sorted((p.name for p in root.iterdir() if p.is_dir()), reverse=True) if root.is_dir() else []
+    if not _usable_dir(root, save_dir):
+        return []
+    return sorted((p.name for p in root.iterdir() if safe_paths.real_dir(p)), reverse=True)
 
 
 def _has_saves(save_dir):
-    return save_dir.is_dir() and any(p.is_file() for p in save_dir.rglob('*'))
+    """A real file somewhere under it (links in it left out)."""
+    return _usable_dir(save_dir, save_dir) and next(safe_paths.walk_files(save_dir), None) is not None
 
 
 def _prune(save_dir, keep=KEEP):
     for name in list_backups(save_dir)[keep:]:
-        shutil.rmtree(backups_dir(save_dir) / name, ignore_errors=True)
+        _remove_quietly(backups_dir(save_dir) / name)
 
 
 def _copy(save_dir, now):
@@ -47,12 +79,14 @@ def _copy(save_dir, now):
     if not _has_saves(save_dir):
         return None
     root = backups_dir(save_dir)
+    if _is_link(root) and not _usable_dir(root, save_dir):
+        raise OSError(f'{root} is a link, not a folder: no backup made')
     root.mkdir(parents=True, exist_ok=True)
     base = (now or datetime.datetime.now()).strftime(STAMP)
     target, n = root / base, 2
-    while target.exists():
+    while os.path.lexists(target):
         target, n = root / f'{base}-{n}', n + 1
-    shutil.copytree(save_dir, target)
+    _copy_tree(save_dir, target)
     return target
 
 
@@ -72,11 +106,18 @@ def restore(save_dir, name, now=None):
     source = backups_dir(save_dir) / name
     # Pruning waits until the copy is done: the restored backup may be the oldest one.
     safety = _copy(save_dir, now)
-    staging = save_dir.with_name(save_dir.name + '.restoring')
-    shutil.rmtree(staging, ignore_errors=True)
-    shutil.copytree(source, staging)
-    shutil.rmtree(save_dir, ignore_errors=True)
-    staging.rename(save_dir)
+    if _is_link(save_dir) and _usable_dir(save_dir, save_dir):
+        # The player's link (Main's saves elsewhere): it stays, what it holds is replaced.
+        safe_paths.clear(save_dir)
+        _copy_tree(source, save_dir, target_trusted=True)
+    else:
+        staging = save_dir.with_name(save_dir.name + '.restoring')
+        if os.path.lexists(staging):
+            _remove_quietly(staging)
+        _copy_tree(source, staging)
+        if os.path.lexists(save_dir):
+            _remove_quietly(save_dir)
+        staging.rename(save_dir)
     _prune(save_dir)
     return safety
 

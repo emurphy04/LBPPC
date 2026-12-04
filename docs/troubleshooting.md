@@ -88,6 +88,42 @@ A single long frame when a level starts is normal: the level's textures are uplo
 | `Clear: target ... dropped (blended: check this one)` | Only appears with the image sync switched off for testing. If effects build up or leave trails, send a report. |
 | `Clear warning: shader ...` | The same: only worth a look if something draws wrongly. |
 
+## The sandbox
+
+Before the game's code starts, the game process limits itself (`src/runtime_sandbox.c`). It cannot start other
+programs, it loads DLLs only from local files, and it runs at low integrity, like a browser's tab: it can still read
+everything, but it writes only to its own folders in `user/` (saves, caches, logs, `temp0`, `download0`, `data`
+and the like), `user/trophies.log`, `lbppc.ini`, `input.ini` and `upscalers.ini`. The launcher's settings, the modules
+and patches the game loads and LBPPC's program files stay out of its reach, so a level or a player that exploited the
+game could not stay on the PC. The log says
+`Sandbox: no other programs; DLLs from local files only; AppContainer, reading and writing only what it was given`
+(with Game isolation off: `...; low integrity, writing only to its own folders`).
+
+The game also runs inside an AppContainer, which reads only what LBPPC gives it (`docs/appcontainer-broker.md`):
+LBPPC adds a permission for it to its own folders and to the game's. Controllers and the overlay's GPU usage, which
+an AppContainer can't read, come in through a broker outside it (`src/runtime_broker.c`). The log says
+`Container: the game runs in AppContainer LBPPC.Game; controllers through the broker`. When it can't be set up (a
+server on this PC, which an AppContainer can't reach; a folder whose permissions can't be changed) the game does not
+start: the launcher says why (`STOP: Game isolation could not start: ...` in the log). The Debug page's "Game
+isolation" turns it off, and the game then runs with the rest of the sandbox only. Windows
+keeps a low-integrity process away from anything whose permissions name an AppContainer, so the first run after
+switching takes those permissions back (`Container: what earlier runs gave AppContainer LBPPC.Game taken back`) or
+gives them again: a few seconds, once.
+
+On a drive without Windows permissions (FAT32 or exFAT) the folders can't be given to the AppContainer, so the game
+does not start ("the game's folders could not all be given to it"): play with Game isolation off, or move LBPPC to an
+NTFS drive. With isolation off, the low integrity part is skipped there and the log says why. If something stops
+working that writes outside those folders, set `LBPPC_SANDBOX=0` to rule the sandbox out, and say so in the report.
+
+When the game ends with an error while Game isolation is on, the launcher says to try it with isolation off: if the
+game then works, the sandbox kept it from something it needs. Say so in the bug report.
+
+On Linux, Game isolation is on too: the game runs inside bubblewrap, which shows it only the
+system (read only), its own folders, its devices and the Wayland, sound and Discord sockets; inside, it limits
+itself with seccomp (no other programs) and Landlock (`docs/linux-sandbox.md`). The log says
+`Container: the game runs in a bubblewrap sandbox` and `Sandbox: no other programs (seccomp); Landlock: ...`. It
+needs the `bubblewrap` package, version 0.5 or newer, and does not work when LBPPC itself runs inside Flatpak or Snap.
+
 ## Debug page switches
 
 The launcher's Debug page has diagnostics that add to the log. Only switch one on when asked to: they make logs
@@ -101,6 +137,7 @@ larger.
 | Skip GPU readbacks (on) | Not a log: faster busy levels. Turn it off if something flickers or draws wrongly. |
 | Optimization switches | Reads `user/toggles.txt` while the game runs; each bit turns an optimization off. |
 | Friends menu log | `Friends (menu):` lines while online: what the game's Friends page holds. |
+| Game isolation (on) | Not a log: the game runs in an AppContainer, on Linux in bubblewrap (see The sandbox). Turn it off to rule it out when something stops working. |
 
 ## Tips
 

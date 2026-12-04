@@ -35,7 +35,9 @@ no Python.
 DLSS (optional): `packaging/windows/import_dlss.py` puts `bbport_dlss.dll` (the bridge in
 `gpu/dlss_bridge`, the only code that uses the NVIDIA SDK) and NVIDIA's `nvngx_dlss.dll` /
 `nvngx_dlssg.dll` next to `out/LBPPC-Game.exe`; `build_dlss.sh` builds the bridge with MSVC 2022
-instead. `package.sh` ships them when present. `BB_DLSS=0` turns DLSS off.
+instead (`VS_GENERATOR="Visual Studio 18 2026"` for a newer one). `package.sh` ships them when present.
+`BB_DLSS=0` turns DLSS off. A bridge from before LBPPC's game isolation (a bbport release's) has no DLSS with
+isolation on (its ProgramData answer, `docs/appcontainer-broker.md`): build it from this tree for a release.
 
 ## What is different from Linux
 

@@ -169,6 +169,9 @@ def windows_language():
             0x14: '15', 0x15: '16'}.get(primary, '1')
 # The game's progress through the shader list at its start: 'Shaders: preparing 120 of 464'.
 SHADER_PROGRESS = re.compile(r'^Shaders: (preparing|building) (\d+) of (\d+)$')
+# Game isolation could not start (src/runtime_container.c): the game stops with this code and says why on this line.
+ISOLATION_EXIT_CODE = 22
+ISOLATION_STOP = 'STOP: Game isolation could not start: '
 # The Debug page's Diagnostics: (key, environment variable, title, hint, default). Each is passed to the game on
 # Play as 1 or 0.
 DIAGNOSTICS = [('frame_stats', 'BB_FRAME_STATS', N_('Frame log'), N_('Frame rate, pacing and every slow frame in the log.'),
@@ -184,13 +187,18 @@ DIAGNOSTICS = [('frame_stats', 'BB_FRAME_STATS', N_('Frame log'), N_('Frame rate
                ('friends_log', 'LBPPC_FRIENDS_LOG', N_('Friends menu log'),
                 N_('What the game\'s Friends menu holds, every 5 seconds while online.'), False),
                ('async_shaders', 'BB_ASYNC_PIPELINES', N_('Background shader builds'),
-                N_('Builds new shaders without pausing. Off: no pop-in, but short freezes.'), True)]
+                N_('Builds new shaders without pausing. Off: no pop-in, but short freezes.'), True),
+               # On Linux too (bubblewrap, docs/linux-sandbox.md).
+               ('isolation', 'LBPPC_APPCONTAINER', N_('Game isolation'),
+                N_('The game sees only its own files (a bubblewrap sandbox). Off if something stops working.') if LINUX
+                else N_('The game reads only its own files (a Windows AppContainer). Off if something stops working.'),
+                True)]
 # 0.2.0 (Ethan): the two 60 fps test rules (LBPPC_60FPS_SLOW_START, LBPPC_60FPS_SLOW_PC) are no longer on the Debug
 # page; they stay hidden developer switches, off unless set in the environment.
 # merge M-R11 (design review): the Debug page's panels, in this order; the lbppc.ini switches (LO.DEBUG) go with the
 # logs.
 DEBUG_PANELS = [(N_('Logs'), ('frame_stats', 'profile', 'positions', 'friends_log')),
-                (N_('Fixes'), ('async_shaders', 'no_readback', 'toggles'))]
+                (N_('Fixes'), ('async_shaders', 'no_readback', 'toggles', 'isolation'))]
 # The counter, recording, reports, the Create mouse and the other lbppc.ini switches the in-game menu also changes:
 # launcher_options.py (Extras, Controls and Debug pages; merge M-R11).
 # frame_gen when nothing chose it: Off since 0.2.0-beta2 (Ethan: the game's own extra frames already give 60, and
@@ -2051,6 +2059,8 @@ class Launcher(tk.Tk):
         # The launcher in the game's language (i18n.py): set before anything is drawn.
         i18n.set_language(self.game_language())
         self.process = None
+        self.isolation_failure = None  # why game isolation could not start (pump)
+        self.isolated = False  # this run's Game isolation switch (finished)
         self.card = None  # the notice, wizard or update card on screen
         # The launcher brought to the front (a dialog closing, its taskbar button) while a card is open: the card
         # over it again, or the launcher would sit on top of the card that has the input and look frozen.
@@ -3117,6 +3127,7 @@ class Launcher(tk.Tk):
                 env['BB_SHADNET_TLS'] = '1'
         for key, variable, _title, _hint, _on in DIAGNOSTICS:
             env[variable] = '1' if self.settings['diagnostics'].get(key) else '0'
+        self.isolated = env['LBPPC_APPCONTAINER'] == '1'
         env['PYTHONUNBUFFERED'] = '1'
         env['LBPPC_VERSION'] = VERSION
         # Other players' names the launcher knows, left out of the log (scripts/log_privacy.py, run.py).
@@ -3124,6 +3135,7 @@ class Launcher(tk.Tk):
         self.scrub = log_privacy.from_environment({**env, **beta_env()}, keys_file=KEYS_FILE)
         flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
         self.clear_log()
+        self.isolation_failure = None
         # The bridge's name before 0.1.1 (bbport_dlss.dll) is still loaded.
         dlss_files = [name if name != 'lbppc_dlss.dll' or (BIN / name).is_file() else 'bbport_dlss.dll'
                       for name in DLSS_FILES]
@@ -3159,6 +3171,9 @@ class Launcher(tk.Tk):
                     self.finished(item[0])
                     break
                 shown.append(item)
+                if item.startswith(ISOLATION_STOP):
+                    # Why game isolation could not start: the game's own words, up to "The game does not start".
+                    self.isolation_failure = item[len(ISOLATION_STOP):].split('. The game does not start')[0].strip()
                 progress = SHADER_PROGRESS.match(item)
                 if progress:
                     # The shader list prepared before play (vk_pipeline_serialization.cpp): two passes, the
@@ -3205,6 +3220,35 @@ class Launcher(tk.Tk):
             self.set_state(t('Stopped'), MUTED)  # ended by Stop: its exit code is taskkill's, not an error
         elif code == 0:
             self.set_state(t('Closed'), MUTED)
+        elif code == ISOLATION_EXIT_CODE:
+            # The game stopped before running: in its sandbox (AppContainer, bubblewrap) or not at all
+            # (runtime_container.c). Never quietly without it, where it could read all of the player's files.
+            self.set_state(t('Game isolation could not start'), ERROR)
+            if self.direct:
+                self.reveal()
+            if not self.log_shown:
+                self.toggle_log()
+            reason = self.isolation_failure or t('see the log')
+            if LINUX:
+                text = t('The game did not start: its sandbox (bubblewrap), which keeps it away from your files, could '
+                         'not be set up.\n\nReason: {reason}\n\nTo play anyway, turn off Game isolation on the Debug '
+                         'page. Without it the game can read and change your files like any other program.',
+                         reason=reason)
+            else:
+                text = t('The game did not start: Windows could not run it in its AppContainer, which keeps it away '
+                         'from your files.\n\nReason: {reason}\n\nTo play anyway, turn off Game isolation on the '
+                         'Debug page. The game still can\'t start programs or change files outside its folders, but it '
+                         'can read your files.', reason=reason)
+            messagebox.showerror(t('Game isolation'), text, parent=self)
+        elif self.isolated:
+            # Set up, then ended with an error: the sandbox may hide something the game needs (Linux especially).
+            self.set_state(t('Ended with an error: see the log, or try with Game isolation off'), ERROR)
+            self.append(['Launcher: ' + t('Game isolation was on. If the game works with it off (Debug page), say so '
+                                          'in the bug report.')])
+            if self.direct:
+                self.reveal()
+            if not self.log_shown:
+                self.toggle_log()
         else:
             self.set_state(t('Ended with an error: see the log'), ERROR)
             if self.direct:
