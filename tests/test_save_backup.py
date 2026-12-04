@@ -174,6 +174,27 @@ class SaveBackupLinkTest(unittest.TestCase):
         self.assertFalse(os.path.lexists(self.saves / 'documents'))
         self.assertEqual((self.private / 'secret.txt').read_text(), 'secret')
 
+    def test_linked_save_file_not_listed(self):
+        link_folder(self.user / 'saves' / 'Documents', self.private)
+        self.assertEqual(save_files.names(self.user), [save_files.MAIN])
+
+    def test_lbp3_import_not_through_links(self):
+        import lbp3_import
+        install = Path(self.temp.name) / 'lbp3'
+        write(install / 'user' / 'savedata' / '1' / 'CUSA00473' / 'LBPxSAVE' / 'bigfart1', 'theirs')
+        write(install / 'user' / 'trophy' / 'NPWR07221_00.txt', 'unlocks')
+        # A link inside the save folder is replaced by their folder, not written through.
+        link_folder(self.saves / '1', self.private)
+        lbp3_import.import_install(install, Path(self.temp.name), self.user, now=self.tick())
+        self.assertEqual(self.save.read_text(), 'theirs')
+        self.assertEqual(sorted(p.name for p in self.private.iterdir()), ['secret.txt'])
+        # The save folder itself a link: nothing imported.
+        lbp3_import.safe_paths.remove(self.saves)
+        link_folder(self.saves, self.private)
+        with self.assertRaises(OSError):
+            lbp3_import.import_install(install, Path(self.temp.name), self.user, now=self.tick())
+        self.assertEqual(sorted(p.name for p in self.private.iterdir()), ['secret.txt'])
+
 
 if __name__ == '__main__':
     unittest.main()

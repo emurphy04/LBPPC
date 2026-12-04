@@ -12,11 +12,14 @@ is moved to user/save_backups/<date and time>/ first, so an import can be undone
 usage: python scripts/save_import.py <save folder> <LBPPC user folder> [--check]
 """
 from datetime import datetime
+import os
 from pathlib import Path
 import re
 import shutil
 import struct
 import sys
+
+import safe_paths
 
 try:  # the launcher's language (launcher/i18n.py); run on its own, English
     from i18n import t
@@ -154,22 +157,26 @@ def save_root(user_dir, title=TITLE_ID, save_dir=None):
 def import_saves(saves, user_dir, title=TITLE_ID, save_dir=None):
     """Copies `saves` in, LBPPC's own saves of the same kind moved to a backup first. Returns the backup folder."""
     root = save_root(user_dir, title, save_dir)
+    # The save folder is the game's to write (from inside its sandbox): through a link it left there the saves would
+    # go, and the files found moved away, elsewhere among the player's files (safe_paths.py).
+    if not safe_paths.no_links(root, user_dir):
+        raise OSError(f'{root} goes through a link: nothing imported')
     root.mkdir(parents=True, exist_ok=True)
     backup = Path(user_dir) / 'save_backups' / datetime.now().strftime('%Y%m%d-%H%M%S')
     for save in saves:
         for existing in (root / save.name, root / f'{save.name}.sce_sys'):
-            if existing.exists():
+            if os.path.lexists(existing):  # a link moves as itself
                 backup.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(existing), str(backup / existing.name))
         target = root / save.name
         for source in save.files():
             dest = target / source.relative_to(save.content)
             dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, dest)
+            safe_paths.copy_file(source, dest)
         meta = root / f'{save.name}.sce_sys'
         meta.mkdir(exist_ok=True)
         if save.icon:
-            shutil.copy2(save.icon, meta / 'icon0.png')
+            safe_paths.copy_file(save.icon, meta / 'icon0.png')
     return backup if backup.exists() else None
 
 

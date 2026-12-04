@@ -16,9 +16,9 @@ usage: python scripts/save_backup.py <savedata folder> [--list | --restore <name
 import datetime
 import os
 from pathlib import Path
-import shutil
-import stat
 import sys
+
+import safe_paths
 
 KEEP = 10
 STAMP = '%Y%m%d-%H%M%S'
@@ -30,39 +30,11 @@ def backups_dir(save_dir):
 
 
 # The game writes its savedata folder (and, for the other save files, the folder its backups are in) from inside its
-# sandbox, so it can leave a link there: a symbolic link, or on Windows a junction. This runs outside with the
-# player's own rights and never goes through one: a link to their documents copied into a backup and restored into
-# savedata would hand those files to the game, and a link deleted as a backup must not take its target with it.
-def _is_link(path):
-    """A symbolic link, junction or other reparse point (not followed)."""
-    try:
-        info = os.lstat(path)
-    except OSError:
-        return False
-    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_file_attributes', 0) &
-                                               getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0))
-
-
-def _real_dir(path):
-    return not _is_link(path) and Path(path).is_dir()
-
-
-def _remove(path):
-    """Deletes a folder without following any link in it: a link goes, never what it points to."""
-    path = Path(path)
-    if _is_link(path):
-        try:
-            os.unlink(path)
-        except OSError:
-            os.rmdir(path)  # a junction
-        return
-    if not path.is_dir():
-        path.unlink(missing_ok=True)
-        return
-    with os.scandir(path) as entries:
-        for entry in entries:
-            _remove(entry.path)
-    os.rmdir(path)
+# sandbox, so it can leave a link there (safe_paths.py): a link to the player's documents copied into a backup and
+# restored into savedata would hand those files to the game, and a link deleted as a backup must not take its target
+# with it.
+_is_link, _real_dir = safe_paths.is_link, safe_paths.real_dir
+_remove, _copy_tree = safe_paths.remove, safe_paths.copy_tree
 
 
 def _remove_quietly(path):
@@ -70,19 +42,6 @@ def _remove_quietly(path):
         _remove(path)
     except OSError:
         pass
-
-
-def _copy_tree(source, target):
-    """Copies the real files and folders under source; links (and devices, pipes) are left out."""
-    os.mkdir(target)
-    with os.scandir(source) as entries:
-        for entry in entries:
-            if _is_link(entry.path):
-                continue
-            if entry.is_dir(follow_symlinks=False):
-                _copy_tree(entry.path, os.path.join(target, entry.name))
-            elif entry.is_file(follow_symlinks=False):
-                shutil.copy2(entry.path, os.path.join(target, entry.name), follow_symlinks=False)
 
 
 def list_backups(save_dir):

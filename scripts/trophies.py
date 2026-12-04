@@ -155,7 +155,8 @@ def np_comm_id(game):
     except OSError:
         return ''
     at = data.find(b'NPWR')
-    return data[at:at + 12].decode('ascii') if at >= 0 else ''
+    comm_id = data[at:at + 12].decode('ascii', 'replace') if at >= 0 else ''
+    return comm_id if re.fullmatch(r'NPWR\d{5}_\d{2}', comm_id) else ''  # a folder name and a trophies.txt field
 
 
 KEY_DIGITS = 32  # a trophy key is 16 bytes
@@ -323,7 +324,8 @@ def main():
         if old.name not in names:
             old.unlink()
     for name, data in entries.items():
-        if name.upper().endswith('.PNG'):
+        # Names come from the trophy file: a plain picture name only (no folder, no '..', no drive).
+        if re.fullmatch(r'[A-Za-z0-9_]+\.PNG', name, re.IGNORECASE):
             target = out / name.upper()
             if not target.is_file() or target.stat().st_size != len(data):
                 target.write_bytes(data)

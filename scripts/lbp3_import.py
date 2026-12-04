@@ -10,10 +10,12 @@ keys of any kind (trophy key, keys.json).
 Their settings and saves live in data\\ beside their launcher, or in the install folder itself (LBP3_DATA_DIR unset).
 """
 
+import os
 import shutil
 from pathlib import Path
 
 import lbp3_ini_import
+import safe_paths
 import save_backup
 
 
@@ -40,17 +42,23 @@ def import_install(install, data_dir, user_dir, save_dir=None, now=None):
     data_dir, user_dir = Path(data_dir), Path(user_dir)
     save_dir = Path(save_dir) if save_dir else user_dir / 'savedata'
     done = []
+    # The save folder and user/trophy are the game's to write (from inside its sandbox): a link it left there is
+    # replaced, never written through (safe_paths.py).
     if found['savedata'] is not None:
+        if not safe_paths.no_links(save_dir, user_dir):
+            raise OSError(f'{save_dir} goes through a link: nothing imported')
         if made := save_backup.backup(save_dir, now=now):
             done.append(f'backup of the saves in use: {made.name}')
         save_dir.mkdir(parents=True, exist_ok=True)
         count = 0
         for item in found['savedata'].iterdir():
             target = save_dir / item.name
+            if safe_paths.is_link(item):
+                continue
             if item.is_dir():
-                shutil.copytree(item, target, dirs_exist_ok=True)
+                safe_paths.copy_tree(item, target)
             else:
-                shutil.copy2(item, target)
+                safe_paths.copy_file(item, target)
             count += 1
         done.append(f'saves: {count} copied')
     if found['ini'] is not None:
@@ -59,10 +67,12 @@ def import_install(install, data_dir, user_dir, save_dir=None, now=None):
         done.append(f'settings: {len(added or [])} added from lbp3.ini')
     if found['trophy'] is not None:
         ours = user_dir / 'trophy'
+        if safe_paths.is_link(ours):
+            raise OSError(f'{ours} is a link: trophies not imported')
         ours.mkdir(parents=True, exist_ok=True)
         copied = 0
         for unlocks in found['trophy'].glob('*.txt'):
-            if not (ours / unlocks.name).exists():
+            if not os.path.lexists(ours / unlocks.name):  # anything there, a link too, is ours: left as it is
                 shutil.copy2(unlocks, ours / unlocks.name)
                 copied += 1
         done.append(f'trophies: {copied} set(s) copied')

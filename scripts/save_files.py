@@ -10,6 +10,8 @@ import re
 import shutil
 from pathlib import Path
 
+import safe_paths
+
 try:  # the launcher's language (launcher/i18n.py); run on its own, English
     from i18n import t
 except ImportError:
@@ -37,7 +39,7 @@ def names(user_dir):
     others = []
     saves = Path(user_dir) / 'saves'
     try:
-        others = sorted((p.name for p in saves.iterdir() if p.is_dir() and NAME.fullmatch(p.name)),
+        others = sorted((p.name for p in saves.iterdir() if NAME.fullmatch(p.name) and safe_paths.real_dir(p)),
                         key=str.lower)
     except OSError:
         pass
