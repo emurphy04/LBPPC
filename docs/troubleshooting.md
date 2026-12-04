@@ -118,7 +118,7 @@ working that writes outside those folders, set `LBPPC_SANDBOX=0` to rule the san
 When the game ends with an error while Game isolation is on, the launcher says to try it with isolation off: if the
 game then works, the sandbox kept it from something it needs. Say so in the bug report.
 
-On Linux, Game isolation is off by default. Turned on, the game runs inside bubblewrap, which shows it only the
+On Linux, Game isolation is on too: the game runs inside bubblewrap, which shows it only the
 system (read only), its own folders, its devices and the Wayland, sound and Discord sockets; inside, it limits
 itself with seccomp (no other programs) and Landlock (`docs/linux-sandbox.md`). The log says
 `Container: the game runs in a bubblewrap sandbox` and `Sandbox: no other programs (seccomp); Landlock: ...`. It
@@ -137,7 +137,7 @@ larger.
 | Skip GPU readbacks (on) | Not a log: faster busy levels. Turn it off if something flickers or draws wrongly. |
 | Optimization switches | Reads `user/toggles.txt` while the game runs; each bit turns an optimization off. |
 | Friends menu log | `Friends (menu):` lines while online: what the game's Friends page holds. |
-| Game isolation (on; off on Linux) | Not a log: the game runs in an AppContainer, on Linux in bubblewrap (see The sandbox). Turn it off to rule it out when something stops working. |
+| Game isolation (on) | Not a log: the game runs in an AppContainer, on Linux in bubblewrap (see The sandbox). Turn it off to rule it out when something stops working. |
 
 ## Tips
 

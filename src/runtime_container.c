@@ -1,4 +1,5 @@
-/* lbppc: the game in an AppContainer (Windows; on unless LBPPC_APPCONTAINER=0; docs/appcontainer-broker.md).
+/* lbppc: the game in an AppContainer (Windows; on unless LBPPC_APPCONTAINER=0; docs/appcontainer-broker.md); on Linux
+ * in bubblewrap, the same way (below; docs/linux-sandbox.md).
  *
  * runtime_sandbox.c keeps the game from starting programs and from writing outside its folders, but it can still read
  * everything the user can. An AppContainer reads only what it is given. This process (started by run.py as always)
@@ -59,8 +60,7 @@ static int env_allowed(const char *name, size_t length) {
  * system (read only), the program, its own places (runtime_sandbox_prepare's list), its devices and the Wayland,
  * sound and Discord sockets. Not the rest of the home folder, the D-Bus session bus or other programs' sockets. This
  * process waits and exits with the game's code, as on Windows; when bubblewrap is missing or can't set it up, the
- * game does not start (CONTAINER_EXIT_CODE). Only with LBPPC_APPCONTAINER=1: the launcher's Game isolation switch,
- * off by default on Linux until the game has been played in it there. */
+ * game does not start (CONTAINER_EXIT_CODE). On unless LBPPC_APPCONTAINER=0: the launcher's Game isolation switch. */
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -421,9 +421,9 @@ static int bind_sockets(void) {
 }
 
 void runtime_container_start(void) {
-    /* Off unless asked for: the launcher's switch (off by default on Linux) passes 1, a run without it plays as before. */
+    /* On unless turned off: the launcher's switch passes 0 (as on Windows). */
     const char *setting = getenv("LBPPC_APPCONTAINER");
-    if (!setting || setting[0] != '1') return;
+    if (setting && setting[0] == '0') return;
     if (runtime_sandbox_in_container()) {
         runtime_sandbox_install(); /* seccomp and Landlock, before any thread; stops with exit 22 if they fail */
         return;

@@ -188,11 +188,11 @@ DIAGNOSTICS = [('frame_stats', 'BB_FRAME_STATS', N_('Frame log'), N_('Frame rate
                 N_('What the game\'s Friends menu holds, every 5 seconds while online.'), False),
                ('async_shaders', 'BB_ASYNC_PIPELINES', N_('Background shader builds'),
                 N_('Builds new shaders without pausing. Off: no pop-in, but short freezes.'), True),
-               # Linux (bubblewrap, docs/linux-sandbox.md): off at first, until the game has been played in it on Linux.
+               # On Linux too (bubblewrap, docs/linux-sandbox.md).
                ('isolation', 'LBPPC_APPCONTAINER', N_('Game isolation'),
                 N_('The game sees only its own files (a bubblewrap sandbox). Off if something stops working.') if LINUX
                 else N_('The game reads only its own files (a Windows AppContainer). Off if something stops working.'),
-                not LINUX)]
+                True)]
 # 0.2.0 (Ethan): the two 60 fps test rules (LBPPC_60FPS_SLOW_START, LBPPC_60FPS_SLOW_PC) are no longer on the Debug
 # page; they stay hidden developer switches, off unless set in the environment.
 # merge M-R11 (design review): the Debug page's panels, in this order; the lbppc.ini switches (LO.DEBUG) go with the

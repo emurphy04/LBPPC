@@ -3204,7 +3204,7 @@ int main(int argc, char **argv) {
     check_cpu();
     runtime_env_compat_report(); /* LittleBigPlanet 3 PC's LBP3_* names, mapped before main (runtime_env_compat.c) */
 #ifndef _WIN32
-    /* lbppc: Linux, with LBPPC_APPCONTAINER=1 (Game isolation): the game again inside bubblewrap, this process waiting for it; inside,
+    /* lbppc: Linux, unless LBPPC_APPCONTAINER=0 (Game isolation off): the game again inside bubblewrap, this process waiting for it; inside,
        its own limits set before any thread (runtime_container.c, runtime_sandbox.c). */
     runtime_container_start();
 #endif
