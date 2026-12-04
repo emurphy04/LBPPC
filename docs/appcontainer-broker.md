@@ -23,7 +23,8 @@ players natively, this is the remaining way a parser bug could hurt the player.
 | Vulkan, window, FSR, Reflex, audio, saves, caches | Work. |
 | Controllers | Not seen. SDL reads DualSense, DualShock 4 and Switch Pro through HID, which an AppContainer cannot open: neither device capabilities (`humanInterfaceDevice`, `lowLevelDevices`, `usb`, `bluetooth`) nor SDL's Windows.Gaming.Input backend helped. |
 | GPU usage (overlay) | Empty: it reads Windows' performance counters (PDH, `\GPU Engine(*)\Utilization Percentage`), which an AppContainer cannot query. |
-| Not tried | Online play, DLSS frame generation, overlays injected into the game (Discord, Steam, OBS). |
+| DLSS | Unavailable at first: Windows refuses an AppContainer `SHGetKnownFolderPath(FOLDERID_ProgramData)` (`E_ACCESSDENIED`), and NGX's core (`_nvngx.dll`) then refuses every feature (`0xbad00002`). The DLSS bridge answers that one import of `_nvngx.dll` with the `ProgramData` variable inside the container: DLSS and its frame generation then work. |
+| Not tried | Online play, overlays injected into the game (Discord, Steam, OBS). |
 
 ## Shape
 
@@ -201,8 +202,10 @@ outer process; lowering the integrity is skipped (an AppContainer token is alrea
 ## Limits that stay
 
 - A server on this PC (loopback): the game does not start with isolation on; off, it plays with it.
-- DLSS frame generation, overlays injected into the game (Steam, OBS hook capture) and online play are untested
-  inside.
+- DLSS inside: NGX can't read its model updates in `ProgramData\NVIDIA\NGX` (not given to the container: only an
+  administrator could) and uses the DLSS files shipped beside the game. NGX starts `nvngx_update.exe` while the GPU
+  is set up, before the game's own limits (no other programs) are set: it runs in the same AppContainer and job.
+- Overlays injected into the game (Steam, OBS hook capture) and online play are untested inside.
 - Windows 10 1809 or later (the mitigation policy flags and `DeleteAppContainerProfile`).
 - High-entropy and bottom-up ASLR are off for the game (an AppContainer forces them on, and they put the first
   thread's stack inside the PS4 range): an exploit finds the game's DLLs at more predictable addresses than in other
@@ -221,7 +224,8 @@ outer process; lowering the integrity is skipped (an AppContainer token is alrea
 3. The overlay's GPU usage against Task Manager. *Measured through the broker (4-5% at the title); not compared.*
 4. Saves, trophies, the in-game menu's settings, frame generation (DLSS and FSR), "Apply and restart". *Partly:
    saves mount, a save file other than Main reaches the Pod; a save written, a trophy, the restarts and frame
-   generation not yet seen inside.*
+   generation not yet seen inside. DLSS (Quality) and its frame generation (2x) start inside on an RTX 4080 Laptop
+   with the bridge's ProgramData answer (2026-12-04); FSR frame generation not yet seen.*
 5. Online with an account, co-op with a second player. *Not yet.*
 6. A file outside the granted folders (a text file in Documents): the game must not be able to open it. *Done with a
    test program run in LBPPC.Game with the game's capabilities (the same token; not kept in the tree): denied
