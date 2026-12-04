@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """scripts/save_backup.py (from LittleBigPlanet 3 PC's tests/test_save_backup.py; LBPPC's save files added)."""
 import datetime
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -104,6 +106,73 @@ class SaveBackupTest(unittest.TestCase):
             save_backup.backup(self.saves, now=self.tick())
         self.assertTrue((self.user / 'save_backups' / '20261001-120000').is_dir())
         self.assertNotIn('20261001-120000', save_backup.list_backups(self.saves))
+
+
+def link_folder(link, target):
+    """A link the game could leave in its folders: a junction on Windows (no rights needed), else a symbolic link."""
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform == 'win32':
+        subprocess.run(['cmd', '/c', 'mklink', '/J', str(link), str(target)], check=True, capture_output=True)
+    else:
+        os.symlink(target, link, target_is_directory=True)
+
+
+class SaveBackupLinkTest(unittest.TestCase):
+    """The game writes its saves from inside its sandbox: a link it leaves there is never followed out of it."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.user = Path(self.temp.name) / 'user'
+        self.private = Path(self.temp.name) / 'documents'  # the player's own files, outside the game's reach
+        write(self.private / 'secret.txt', 'secret')
+        self.saves = save_files.folder(self.user, save_files.MAIN)
+        self.save = self.saves / '1' / 'CUSA00473' / 'LBPxSAVE' / 'bigfart1'
+        self.clock = datetime.datetime(2026, 10, 9, 18, 0, 0)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def tick(self):
+        self.clock += datetime.timedelta(minutes=1)
+        return self.clock
+
+    def test_link_in_saves_not_copied(self):
+        write(self.save, 'v1')
+        link_folder(self.saves / 'documents', self.private)
+        made = save_backup.backup(self.saves, now=self.tick())
+        self.assertEqual((made / self.save.relative_to(self.saves)).read_text(), 'v1')
+        self.assertFalse(os.path.lexists(made / 'documents'))
+
+    def test_link_alone_is_no_save(self):
+        self.saves.mkdir(parents=True)
+        link_folder(self.saves / 'documents', self.private)
+        self.assertIsNone(save_backup.backup(self.saves, now=self.tick()))
+
+    def test_planted_backup_link_not_listed_restored_or_emptied(self):
+        write(self.save, 'v')
+        link_folder(self.user / 'savedata_backups' / '29991231-235959', self.private)  # sorts newest
+        self.assertNotIn('29991231-235959', save_backup.list_backups(self.saves))
+        with self.assertRaises(ValueError):
+            save_backup.restore(self.saves, '29991231-235959', now=self.tick())
+        for _ in range(save_backup.KEEP + 2):
+            save_backup.backup(self.saves, now=self.tick())
+        self.assertEqual((self.private / 'secret.txt').read_text(), 'secret')
+
+    def test_backups_folder_link_refused(self):
+        write(self.save, 'v')
+        link_folder(self.user / 'savedata_backups', self.private)
+        with self.assertRaises(OSError):
+            save_backup.backup(self.saves, now=self.tick())
+        self.assertEqual(sorted(p.name for p in self.private.iterdir()), ['secret.txt'])
+
+    def test_restore_removes_link_not_its_target(self):
+        write(self.save, 'v1')
+        name = save_backup.backup(self.saves, now=self.tick()).name
+        link_folder(self.saves / 'documents', self.private)
+        save_backup.restore(self.saves, name, now=self.tick())
+        self.assertEqual(self.save.read_text(), 'v1')
+        self.assertFalse(os.path.lexists(self.saves / 'documents'))
+        self.assertEqual((self.private / 'secret.txt').read_text(), 'secret')
 
 
 if __name__ == '__main__':

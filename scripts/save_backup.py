@@ -14,8 +14,10 @@ Not these: user/save_backups/<time>, where an import (save_import.py) moves the 
 usage: python scripts/save_backup.py <savedata folder> [--list | --restore <name>]
 """
 import datetime
+import os
 from pathlib import Path
 import shutil
+import stat
 import sys
 
 KEEP = 10
@@ -27,19 +29,84 @@ def backups_dir(save_dir):
     return Path(save_dir).parent / 'savedata_backups'
 
 
+# The game writes its savedata folder (and, for the other save files, the folder its backups are in) from inside its
+# sandbox, so it can leave a link there: a symbolic link, or on Windows a junction. This runs outside with the
+# player's own rights and never goes through one: a link to their documents copied into a backup and restored into
+# savedata would hand those files to the game, and a link deleted as a backup must not take its target with it.
+def _is_link(path):
+    """A symbolic link, junction or other reparse point (not followed)."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_file_attributes', 0) &
+                                               getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0))
+
+
+def _real_dir(path):
+    return not _is_link(path) and Path(path).is_dir()
+
+
+def _remove(path):
+    """Deletes a folder without following any link in it: a link goes, never what it points to."""
+    path = Path(path)
+    if _is_link(path):
+        try:
+            os.unlink(path)
+        except OSError:
+            os.rmdir(path)  # a junction
+        return
+    if not path.is_dir():
+        path.unlink(missing_ok=True)
+        return
+    with os.scandir(path) as entries:
+        for entry in entries:
+            _remove(entry.path)
+    os.rmdir(path)
+
+
+def _remove_quietly(path):
+    try:
+        _remove(path)
+    except OSError:
+        pass
+
+
+def _copy_tree(source, target):
+    """Copies the real files and folders under source; links (and devices, pipes) are left out."""
+    os.mkdir(target)
+    with os.scandir(source) as entries:
+        for entry in entries:
+            if _is_link(entry.path):
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                _copy_tree(entry.path, os.path.join(target, entry.name))
+            elif entry.is_file(follow_symlinks=False):
+                shutil.copy2(entry.path, os.path.join(target, entry.name), follow_symlinks=False)
+
+
 def list_backups(save_dir):
     """Backup names, newest first."""
     root = backups_dir(save_dir)
-    return sorted((p.name for p in root.iterdir() if p.is_dir()), reverse=True) if root.is_dir() else []
+    return sorted((p.name for p in root.iterdir() if _real_dir(p)), reverse=True) if _real_dir(root) else []
 
 
 def _has_saves(save_dir):
-    return save_dir.is_dir() and any(p.is_file() for p in save_dir.rglob('*'))
+    """A real file somewhere under it (os.walk would go into a junction)."""
+    if not _real_dir(save_dir):
+        return False
+    with os.scandir(save_dir) as entries:
+        for entry in entries:
+            if _is_link(entry.path):
+                continue
+            if entry.is_file(follow_symlinks=False) or (entry.is_dir(follow_symlinks=False) and _has_saves(entry.path)):
+                return True
+    return False
 
 
 def _prune(save_dir, keep=KEEP):
     for name in list_backups(save_dir)[keep:]:
-        shutil.rmtree(backups_dir(save_dir) / name, ignore_errors=True)
+        _remove_quietly(backups_dir(save_dir) / name)
 
 
 def _copy(save_dir, now):
@@ -47,12 +114,14 @@ def _copy(save_dir, now):
     if not _has_saves(save_dir):
         return None
     root = backups_dir(save_dir)
+    if _is_link(root):
+        raise OSError(f'{root} is a link, not a folder: no backup made')
     root.mkdir(parents=True, exist_ok=True)
     base = (now or datetime.datetime.now()).strftime(STAMP)
     target, n = root / base, 2
-    while target.exists():
+    while os.path.lexists(target):
         target, n = root / f'{base}-{n}', n + 1
-    shutil.copytree(save_dir, target)
+    _copy_tree(save_dir, target)
     return target
 
 
@@ -73,9 +142,11 @@ def restore(save_dir, name, now=None):
     # Pruning waits until the copy is done: the restored backup may be the oldest one.
     safety = _copy(save_dir, now)
     staging = save_dir.with_name(save_dir.name + '.restoring')
-    shutil.rmtree(staging, ignore_errors=True)
-    shutil.copytree(source, staging)
-    shutil.rmtree(save_dir, ignore_errors=True)
+    if os.path.lexists(staging):
+        _remove_quietly(staging)
+    _copy_tree(source, staging)
+    if os.path.lexists(save_dir):
+        _remove_quietly(save_dir)
     staging.rename(save_dir)
     _prune(save_dir)
     return safety

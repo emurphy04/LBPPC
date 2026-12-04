@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import stat
 import subprocess
 import sys
 import time
@@ -266,24 +267,48 @@ def key_labels(input_ini):
 CACHE_EPOCH = '1'  # 1: 0.1.0, downloads checked for their hash and type
 
 
-def clear_download_cache(user):
-    marker = user / 'temp0' / 'lbppc-cache-epoch'
+def is_link(path):
+    """A symbolic link, or on Windows a junction or other reparse point: never followed in the game's folders."""
     try:
-        if marker.read_text(encoding='ascii').strip() == CACHE_EPOCH:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_file_attributes', 0) &
+                                               getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0))
+
+
+def clear_download_cache(user):
+    # temp0 is the game's to write (from inside its sandbox): a link it leaves there is removed, never written
+    # through or looked into.
+    marker = user / 'temp0' / 'lbppc-cache-epoch'
+    if is_link(user / 'temp0'):
+        return
+    try:
+        if not is_link(marker) and marker.read_text(encoding='ascii').strip() == CACHE_EPOCH:
             return
     except OSError:
         pass
     for drive in ('hdd0', 'hdd1'):
+        if is_link(user / 'temp0' / drive):
+            continue
         for title in (user / 'temp0' / drive).glob('*'):
+            if is_link(title) or is_link(title / 'output'):
+                continue
             for name in ('dl_orbis', 'temp_orbis'):
                 cache = title / 'output' / name
                 try:
-                    cache.unlink(missing_ok=True)
+                    cache.unlink(missing_ok=True)  # a link itself, not what it points to
                 except OSError as error:  # in use or read-only: the next start tries again
                     print(f'LBPPC: could not clear {cache}: {error}', file=sys.stderr)
                     return
     marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text(CACHE_EPOCH, encoding='ascii')
+    try:
+        marker.unlink(missing_ok=True)
+        with open(marker, 'x', encoding='ascii') as f:  # made new: nothing put there in between is written through
+            f.write(CACHE_EPOCH)
+    except OSError as error:
+        print(f'LBPPC: could not write {marker}: {error}', file=sys.stderr)
+        return
     print('LBPPC: download cache cleared (downloads are checked again)')
 
 
