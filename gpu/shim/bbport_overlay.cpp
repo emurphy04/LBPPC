@@ -57,6 +57,9 @@
 #include "bbport_menu_rows.h" // lbppc (M-R13): every row's words and state; the seven pages
 #include "bbport_menu_skin.h" // lbppc (M-R13): the sheet looks (LBPPC's felt, their blueprint)
 #include "bbport_menu_sheet.h" // lbppc (M-R17): the sheet's layout (top tab bar), shared with menu-preview
+#include "osk_overlay.h"       // lbppc (rexyness/LBPPC#11): the on-screen keyboard, hosted here
+#include <fstream>
+#include <iterator>
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 
@@ -129,9 +132,12 @@ std::string MenuOpeners() {
     return text.empty() ? "the launcher only" : text;
 }
 bool dirty = false; // settings changed while open: saved on close
-// The game's text dialog (SetTextEntry), guarded by imgui_mutex.
-bool text_entry_active = false;
-std::string text_entry_prompt, text_entry_text;
+// The on-screen keyboard (osk_overlay.h): up as of the last frame drawn (the window thread asks it with no lock), the
+// click that closed it (its release is not the Create mouse's), and Enter / Esc held (imgui_mutex: it ignores them
+// until they are let go).
+std::atomic<bool> keyboard_live{false};
+std::atomic<bool> keyboard_click_out{false};
+bool enter_down = false, esc_down = false;
 // Video memory warning (BbOverlay::Warn): text from the GPU thread, read by the present thread.
 std::mutex warn_mutex;
 std::string warn_headline;
@@ -1086,6 +1092,8 @@ void ControlsRows() {
     }
     Describe(MenuRows::MouseCreateSpeed);
     ImGui::EndDisabled();
+    PageSection("On-screen keyboard"); // rexyness/LBPPC#11
+    RowCheckbox(MenuRows::WordSuggestions, s.word_suggestions);
 }
 
 // ---- lbp3 (merge M-R7): LittleBigPlanet 3 PC's remaining menu tabs, as pages of ours ----
@@ -2899,30 +2907,6 @@ void Menu() {
     }
 }
 
-// The game's text dialog: what is typed, and how to finish (keyboard or controller).
-void TextEntryBox() {
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f,
-                                   viewport->WorkPos.y + viewport->WorkSize.y * 0.42f),
-                            ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(viewport->WorkSize.x * 0.32f, 0.0f),
-                                        ImVec2(viewport->WorkSize.x * 0.8f, FLT_MAX));
-    ImGui::SetNextWindowBgAlpha(0.92f);
-    ImGui::Begin("##text_entry", nullptr,
-                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                     ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
-                     ImGuiWindowFlags_NoFocusOnAppearing);
-    ImGui::TextColored(ImVec4(0.85f, 0.72f, 0.45f, 1.0f), "%s", text_entry_prompt.c_str());
-    ImGui::Separator();
-    ImGui::SetWindowFontScale(1.4f);
-    ImGui::Text("%s_", text_entry_text.c_str());
-    ImGui::SetWindowFontScale(1.0f);
-    ImGui::Separator();
-    ImGui::TextDisabled("Keyboard: type, Backspace to erase, Enter = OK, Esc = cancel");
-    ImGui::TextDisabled("Controller: Cross (A) = OK, Circle (B) = cancel");
-    ImGui::End();
-}
-
 // An invitation from another player (bbport_invite.h): window.cpp takes the answer.
 void InvitationBox() {
     const std::string from = BbInvite::ShownFrom();
@@ -3442,6 +3426,53 @@ void WarningBanner() {
     ImGui::PopStyleColor(2);
 }
 
+// rexyness/LBPPC#11: a whole text file, or empty (the keyboard's word list and learned words; a BOM from a hand edit
+// is dropped).
+std::string ReadTextFile(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (text.rfind("\xEF\xBB\xBF", 0) == 0) {
+        text.erase(0, 3);
+    }
+    return text;
+}
+
+std::filesystem::path LearnedWordsPath() {
+    const char* user = Lbp3Runtime::UserDir();
+    return user ? std::filesystem::u8path(user) / "learned_words.txt" : std::filesystem::path{};
+}
+
+// What the on-screen keyboard handed over as it closed, written once imgui_mutex is let go: its place (lbppc.ini) and
+// the learned words (<user>/learned_words.txt, through a temporary file and a rename: a crash never leaves half a file).
+void KeepKeyboardWrites(const ui::osk::layer::Writes& writes) {
+    if (writes.place) {
+        auto& s = BbSettings::Get();
+        s.osk_place_x = writes.x;
+        s.osk_place_y = writes.y;
+        BbSettings::Save();
+    }
+    const std::filesystem::path path = LearnedWordsPath();
+    if (!writes.learned || path.empty()) {
+        return;
+    }
+    std::filesystem::path temporary = path;
+    temporary += ".tmp";
+    std::error_code error;
+    {
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        out << writes.learnedText;
+        if (!out.flush()) {
+            std::printf("[osk] could not write %s\n", temporary.string().c_str());
+            return;
+        }
+    }
+    std::filesystem::rename(temporary, path, error);
+    if (error) {
+        std::printf("[osk] could not keep the learned words: %s\n", error.message().c_str());
+        std::filesystem::remove(temporary, error);
+    }
+}
+
 } // namespace
 
 void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) {
@@ -3495,7 +3526,8 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
 #endif
     // lbp3 (merge M-R8): LittleBigPlanet 3 PC's fonts for their look (menu_style); DejaVu Sans above stays the default.
     // ImGui 1.92 renders glyphs on demand: nothing is rasterized until their look is chosen.
-    Lbp3Ui::LoadFonts(io);
+    // rexyness/LBPPC#11: DejaVu Sans behind the on-screen keyboard's Inter, for what is typed in other scripts.
+    Lbp3Ui::LoadFonts(io, bb_font_ttf, int(bb_font_ttf_end - bb_font_ttf));
     const vk::Instance vk_instance = instance.GetInstance();
     ImGui_ImplVulkan_LoadFunctions(
         instance.ApiVersion(),
@@ -3550,7 +3582,7 @@ void UpdateTextInput(SDL_Window* window) {
     bool want = false;
     {
         std::scoped_lock lock{imgui_mutex};
-        want = initialized && menu_open && ImGui::GetIO().WantTextInput;
+        want = initialized && (menu_open ? ImGui::GetIO().WantTextInput : KeyboardUp());
     }
     if (want != SDL_TextInputActive(window)) {
         if (want) {
@@ -3567,7 +3599,19 @@ bool HandleEvent(const SDL_Event& event) {
         return false;
     }
     ImGuiIO& io = ImGui::GetIO();
+    if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) { // the keyboard's held Enter / Esc
+        const bool down = event.type == SDL_EVENT_KEY_DOWN;
+        if (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER) {
+            enter_down = down;
+        } else if (event.key.key == SDLK_ESCAPE) {
+            esc_down = down;
+        }
+    }
     const bool is_open = menu_open;
+    // rexyness/LBPPC#11: the on-screen keyboard on top (no menu over it) takes the keys, the text and the mouse; it
+    // reads its player's controller itself (runtime_pad.c), so the controller's events are only for opening the menu
+    // over it: Insert or Select+Start, not L3+R3, which are the keyboard's.
+    const bool keyboard_top = !is_open && ui::osk::layer::Sync();
     if (is_open && RemapEvent(event)) { // lbp3 (merge M-R7): Button mapping waits for a key / button
         return true;
     }
@@ -3582,6 +3626,9 @@ bool HandleEvent(const SDL_Event& event) {
         if (down && !event.key.repeat && (menu_key || (is_open && event.key.key == SDLK_ESCAPE))) {
             SetOpen(menu_key ? !is_open : false, "keyboard");
             return true;
+        }
+        if (keyboard_top) {
+            return ui::osk::layer::Event(event);
         }
         if (!is_open) {
             return false;
@@ -3608,13 +3655,13 @@ bool HandleEvent(const SDL_Event& event) {
             start_down = down;
         }
         const MenuPad pad = MenuPadCombo();
-        if (down && ((pad == MenuPad::L3R3 && l3_down && r3_down) ||
+        if (down && ((pad == MenuPad::L3R3 && l3_down && r3_down && !keyboard_top) ||
                      (pad == MenuPad::BackStart && back_down && start_down))) {
             SetOpen(!is_open, "controller");
             return true;
         }
         if (!is_open) {
-            return false;
+            return keyboard_top;
         }
         if (const ImGuiKey key = KeyFromGamepad(button); key != ImGuiKey_None) {
             io.AddKeyEvent(key, down);
@@ -3624,6 +3671,9 @@ bool HandleEvent(const SDL_Event& event) {
     case SDL_EVENT_TEXT_INPUT: {
         // Typed characters (Ctrl+click on a slider, a text field): key events alone erase but
         // do not type. SDL sends them while text input is on (UpdateTextInput).
+        if (keyboard_top) {
+            return ui::osk::layer::Event(event);
+        }
         if (!is_open) {
             return false;
         }
@@ -3631,7 +3681,7 @@ bool HandleEvent(const SDL_Event& event) {
         return true;
     }
     case SDL_EVENT_MOUSE_MOTION: {
-        if (!is_open) {
+        if (!is_open && !keyboard_top) {
             return false;
         }
         const float density = PixelDensity(event.motion.windowID);
@@ -3640,7 +3690,7 @@ bool HandleEvent(const SDL_Event& event) {
     }
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP: {
-        if (!is_open) {
+        if (!is_open && !keyboard_top) {
             return false;
         }
         const int button = event.button.button == SDL_BUTTON_LEFT    ? 0
@@ -3653,6 +3703,9 @@ bool HandleEvent(const SDL_Event& event) {
         return true;
     }
     case SDL_EVENT_MOUSE_WHEEL:
+        if (keyboard_top) {
+            return true;
+        }
         if (!is_open) {
             return false;
         }
@@ -3672,7 +3725,7 @@ bool ReadoutsOn() {
 }
 
 bool Visible() {
-    return initialized && (menu_open || BbMenuRequest::Waiting() || text_entry_active || BbInvite::BoxShown() ||
+    return initialized && (menu_open || BbMenuRequest::Waiting() || KeyboardUp() || BbInvite::BoxShown() ||
                            WarningActive() ||
                            ReadoutsOn() || trophy_pending || Lbp3Record::Active() || choice_active ||
                            BbBugReport::ToastActive());
@@ -3741,7 +3794,28 @@ void ShowNotice(const std::string& title, const std::string& text) {
 }
 
 bool CapturesInput() {
-    return menu_open || text_entry_active || BbInvite::BoxShown() || choice_active;
+    return menu_open || KeyboardUp() || BbInvite::BoxShown() || choice_active;
+}
+
+bool KeyboardUp() {
+    return ui::osk::Visible() || keyboard_live;
+}
+
+bool KeyboardOnTop() {
+    return KeyboardUp() && !menu_open;
+}
+
+bool KeyboardHasMouse(const SDL_Event& event) {
+    switch (event.type) {
+    case SDL_EVENT_MOUSE_MOTION:
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_WHEEL:
+        return KeyboardUp();
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        return KeyboardUp() || (event.button.button == SDL_BUTTON_LEFT && keyboard_click_out.exchange(false));
+    default:
+        return false;
+    }
 }
 
 void SetMenuOpen(int open) {
@@ -3758,13 +3832,6 @@ bool ShowTab(const std::string& name) {
     }
     wanted_page = page;
     return true;
-}
-
-void SetTextEntry(bool active, const std::string& prompt, const std::string& text) {
-    std::scoped_lock lock{imgui_mutex};
-    text_entry_active = active;
-    text_entry_prompt = prompt;
-    text_entry_text = text;
 }
 
 void Warn(const std::string& headline, const std::string& detail, float used_fraction) {
@@ -3855,7 +3922,7 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     if (!Visible()) {
         return;
     }
-    std::scoped_lock lock{imgui_mutex};
+    std::unique_lock lock{imgui_mutex};
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(float(extent.width), float(extent.height));
     io.DeltaTime = ms > 0.0f && ms < 1000.0f ? ms / 1000.0f : 1.0f / 60.0f;
@@ -3873,6 +3940,13 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     if (const int wanted = BbMenuRequest::Take(menu_open, &asked_by); wanted != BbMenuRequest::None) {
         SetOpen(wanted == 1, asked_by);
     }
+    // rexyness/LBPPC#11: the on-screen keyboard picks up the game's Show / Close and reads its player's pad, before
+    // ImGui's frame; with the menu over it, it waits.
+    const bool keyboard = ui::osk::layer::Sync();
+    keyboard_live = keyboard;
+    if (keyboard) {
+        ui::osk::layer::Poll(!menu_open);
+    }
     UpdateStyle();              // lbp3 (merge M-R8): the menu's look
     UpdateTrophyListTextures(); // lbp3 (merge M-R7)
     UpdateChoiceTextures();     // lbp3 (merge M-R8)
@@ -3882,6 +3956,9 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     ImFont* style_font = StyleFont();
     if (style_font) {
         ImGui::PushFont(style_font, Lbp3Ui::BodySize);
+    }
+    if (keyboard) {
+        ui::osk::layer::Frame(!menu_open, io.DisplaySize); // its own fonts, on the background list: under the menu
     }
     if (menu_open) {
         Menu();
@@ -3903,11 +3980,8 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     if (!menu_open) {
         focus_rule.Update(false, -1); // the next open puts the focus on the first row again
     }
-    if (text_entry_active) {
-        TextEntryBox();
-    }
-    if (!menu_open) {
-        InvitationBox();
+    if (!menu_open && !keyboard) {
+        InvitationBox(); // waits while the keyboard is up
     }
     if (WarningActive()) {
         WarningBanner();
@@ -3935,6 +4009,76 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
         ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmdbuf);
     }
     cmdbuf.endRendering();
+    const ui::osk::layer::Writes keyboard_writes = ui::osk::layer::TakeWrites();
+    lock.unlock(); // no file is written under imgui_mutex
+    KeepKeyboardWrites(keyboard_writes);
 }
 
 } // namespace BbOverlay
+
+// rexyness/LBPPC#11: what the on-screen keyboard asks of its host (osk_overlay.h). imgui_mutex held, except WordList
+// and LearnedWords, which its loader thread calls.
+namespace ui::osk::host {
+
+ImFont* Font() {
+    ImFont* font = Lbp3Ui::KeyboardText();
+    return font ? font : ImGui::GetIO().Fonts->Fonts[0]; // DejaVu Sans, the atlas default
+}
+
+ImFont* KeyFont() {
+    ImFont* font = Lbp3Ui::Semibold();
+    return font ? font : ImGui::GetIO().Fonts->Fonts[0];
+}
+
+bool ReadPad(int player, Pad& out) {
+    Lbp3KeyboardPad pad{0, 128, 128, 128, 128};
+    const bool ok = Lbp3Runtime::KeyboardPad(player, &pad);
+    out = {pad.buttons, pad.lx, pad.ly, pad.rx, pad.ry};
+    return ok;
+}
+
+bool KeyHeld(bool enter) {
+    return enter ? BbOverlay::enter_down : BbOverlay::esc_down;
+}
+
+void ReleaseMouse() {
+    ImGuiIO& io = ImGui::GetIO();
+    if (io.MouseDown[ImGuiMouseButton_Left]) {
+        BbOverlay::keyboard_click_out = true; // its release goes to neither ImGui's menu nor the Create mouse
+    }
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+}
+
+// data/osk beside bin/ in a package, at the top of the source beside out/ in a build; inside the exe's own folder last.
+std::string WordList() {
+    const char* base = SDL_GetBasePath();
+    const std::filesystem::path exe = std::filesystem::u8path(base ? base : "");
+    for (const std::filesystem::path& dir : {exe / ".." / "data" / "osk", exe / "data" / "osk"}) {
+        std::string text = BbOverlay::ReadTextFile(dir / "words_en.txt");
+        if (!text.empty()) {
+            return text;
+        }
+    }
+    return {};
+}
+
+std::string LearnedWords() {
+    const std::filesystem::path path = BbOverlay::LearnedWordsPath();
+    return path.empty() ? std::string{} : BbOverlay::ReadTextFile(path);
+}
+
+bool SuggestionsOn() {
+    return BbSettings::Get().word_suggestions;
+}
+
+bool LoadPlace(float& x, float& y) {
+    const auto& s = BbSettings::Get();
+    if (s.osk_place_x < 0.0f || s.osk_place_y < 0.0f) {
+        return false;
+    }
+    x = s.osk_place_x;
+    y = s.osk_place_y;
+    return true;
+}
+
+} // namespace ui::osk::host

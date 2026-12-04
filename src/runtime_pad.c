@@ -1541,27 +1541,11 @@ void bbgpu_input_note_read(void); /* gpu/shim/bbgpu.cpp: input freshness log */
 /* lbppc (LBPPC_POS_LOG, test): the buttons the game read since the last world step, and the left stick last read. */
 uint32_t runtime_pad_buttons_seen;
 uint8_t runtime_pad_left_stick[2];
-/* lbppc (#19): the game's text dialog (sceImeDialog) is finished by Cross (accept) or Circle (cancel) from whatever
- * the player uses: a controller, the keyboard bindings in input.ini, the test pad. Before, only Enter/Esc or a
- * controller's own button events reached the dialog, and players whose presses came another way were stuck in it.
- * The press that opened the dialog is still held at first: only a new press counts. */
-int runtime_ime_running(void); /* runtime_services.c */
-static void dialog_buttons(void) {
-    static uint32_t held; static int fresh=1;
-    if (!runtime_ime_running()) { fresh=1; return; }
-    PadData raw;
-    sampling_for_dialog=1; sample_host(&raw); sampling_for_dialog=0;
-    read_inject();
-    const uint32_t buttons=raw.buttons|injected.buttons, pressed=fresh ? 0 : buttons&~held;
-    held=buttons; fresh=0;
-    if (pressed&BTN_CROSS) bbgpu_text_input_finish(1);
-    else if (pressed&BTN_CIRCLE) bbgpu_text_input_finish(0);
-}
 static void sample(PadData *d) {
     bbgpu_input_note_read();
     reload_config_if_requested();
     sample_host(d);
-    if (bbgpu_overlay_captures_input()) { dialog_buttons(); hold_after_capture=1; return; }
+    if (bbgpu_overlay_captures_input()) { hold_after_capture=1; return; }
     { /* buttons held when the free camera lets go stay hidden until released, as after the menu */
         static int was_captured;
         if (was_captured && !runtime_freecam_capture) hold_after_capture=1;
@@ -1605,11 +1589,12 @@ static void sample_local(PadData *d, LocalPlayer *lp) {
     d->connected_count=lp->connected_count ? lp->connected_count : keyboard ? 1 : 0;
     if (!lp->pad && !keyboard) return;
     if (lp->pad) SDL_UpdateGamepads();
-    if (bbgpu_overlay_captures_input()) { lp->hold_after_capture=1; return; }
+    if (!sampling_for_dialog && bbgpu_overlay_captures_input()) { lp->hold_after_capture=1; return; }
     if (background_blocked()) return; /* merge M-R8: background input off, not focused */
     const InputConfig *cfg=active_config();
     static HostState host; /* under `lock`, as sample_host's */
-    host=(HostState){keyboard && SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL,lp->pad,0,0,0,0,{0},0};
+    host=(HostState){keyboard && !sampling_for_dialog && SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL,
+                     lp->pad,0,0,0,0,{0},0};
     host.back_combo=back_combo_wanted(lp->pad,cfg);
     host.back_down=host.back_combo && SDL_GetGamepadButton(lp->pad,SDL_GAMEPAD_BUTTON_BACK);
     find_held_combos(&host,cfg);
@@ -1630,7 +1615,7 @@ static void sample_local(PadData *d, LocalPlayer *lp) {
     motion_virtual_tilt(&lp->motion,roll,pitch,dt);
     motion_fill(&lp->motion,d->orientation,d->acceleration,d->angular_velocity);
     touch_ids(d,&lp->touch);
-    if (lp->hold_after_capture) {
+    if (lp->hold_after_capture && !sampling_for_dialog) {
         if (d->buttons) d->buttons=0;
         else lp->hold_after_capture=0;
     }
@@ -1854,6 +1839,54 @@ int runtime_pad_player(int player, Lbp3PadPlayer *out) {
     memcpy(out->light,light,3);
     pthread_mutex_unlock(&lock);
     return players;
+}
+/* lbppc: the on-screen keyboard's read of player `player` (0..3) now (gpu/shim/osk_overlay.h, through
+ * lbp3gpu_set_runtime; the present thread, imgui_mutex held, then `lock`: the Players page's order). It runs while
+ * the overlay holds the game's input neutral, so it samples as the text dialog did: the input.ini controller bindings
+ * only (the keyboard and mouse type on it instead), and for player 1 BB_PAD_FILE's buttons and sticks and
+ * BB_PAD_REPLAY. A touch-pad click counts only from a real touch pad: on pads without one, Back (input.ini's
+ * touch-pad combo) does nothing on the keyboard. "Controllers in the background" off and the window not in use: the
+ * controller reads neutral. 0 = no controller and nothing injected. */
+int runtime_pad_keyboard_read(int player, Lbp3KeyboardPad *out) {
+    memset(out,0,sizeof(*out));
+    out->lx=out->ly=out->rx=out->ry=128;
+    if (player<0 || player>=MAX_PLAYERS) return 0;
+    pthread_mutex_lock(&lock);
+    PadData d;
+    sampling_for_dialog=1;
+    if (player==0) sample_host(&d);
+    else sample_local(&d,&local[player]);
+    sampling_for_dialog=0;
+    SDL_Gamepad *g=player==0 ? gamepad : local[player].pad;
+    int ok=g!=NULL;
+    if (!g || background_blocked()) {
+        memset(&d,0,sizeof(d));
+        d.left_x=d.left_y=d.right_x=d.right_y=128;
+    }
+    d.buttons&=~(uint32_t)BTN_TOUCHPAD;
+    if (g && !background_blocked() && SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_TOUCHPAD)) d.buttons|=BTN_TOUCHPAD;
+    if (player==0) {
+        read_inject();
+        replay_sample(&d);
+        d.buttons|=injected.buttons;
+        uint8_t *axes[4]={&d.left_x,&d.left_y,&d.right_x,&d.right_y};
+        for (int i=0;i<4;++i) if (injected.stick[i]>=0) *axes[i]=(uint8_t)injected.stick[i];
+        ok=ok || injected.buttons || replay_armed==1 || injected.stick[0]>=0 || injected.stick[1]>=0 ||
+           injected.stick[2]>=0 || injected.stick[3]>=0;
+    }
+    pthread_mutex_unlock(&lock);
+    out->buttons=d.buttons;
+    out->lx=d.left_x; out->ly=d.left_y; out->rx=d.right_x; out->ry=d.right_y;
+    return ok;
+}
+/* lbppc: the typing player for a text dialog opened for PS4 user `user` (runtime_services.c): users 1..4 are players
+ * 1..4 (runtime_services.c's UserService), taken when that player has a controller; else player 1 (0). */
+int runtime_pad_typing_player(int32_t user) {
+    int player=0;
+    pthread_mutex_lock(&lock);
+    if (user>=2 && user<=MAX_PLAYERS && local[user-1].pad) player=user-1;
+    pthread_mutex_unlock(&lock);
+    return player;
 }
 static ABI int32_t pad_ok_handle(int32_t handle) { return handle_ok(handle) ? 0 : ERR_INVALID_HANDLE; }
 static ABI int32_t pad_ok_handle_flag(int32_t handle, uint8_t flag) { (void)flag; return pad_ok_handle(handle); }

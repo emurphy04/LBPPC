@@ -562,13 +562,23 @@ target_compile_options(menu-rows-test PRIVATE -UNDEBUG -Wall -Wextra)
 # numbers checked: ninja -C out/gpu menu-preview, then menu-preview <folder> (no folder: the checks only).
 # M-R17: it runs the overlay's own sheet layout (bbport_menu_sheet.cpp) at 17 window sizes and fails on anything
 # outside its panel, and walks every page with the controller (each row reached and changed).
-add_executable(menu-preview EXCLUDE_FROM_ALL tools/menu_preview.cpp shim/bbport_menu_skin.cpp shim/bbport_menu_sheet.cpp
+add_executable(menu-preview EXCLUDE_FROM_ALL tools/menu_preview.cpp tools/cpu_raster.cpp shim/bbport_menu_skin.cpp shim/bbport_menu_sheet.cpp
     shim/bbport_menu_rows.cpp shim/lbp3_ui_style.cpp third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp
     third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp)
 target_include_directories(menu-preview PRIVATE shim third_party/imgui)
 target_compile_definitions(menu-preview PRIVATE LBP3_FONT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts")
 target_compile_options(menu-preview PRIVATE -UNDEBUG)
 target_link_libraries(menu-preview PRIVATE miniz::miniz)
+# The on-screen keyboard (osk_model, osk_words, osk_overlay; lbp3-recompiled's osktest) without the game, a window or
+# a GPU: ninja -C out/gpu osk-test, then osk-test (the checks) or osk-test --shot <folder> (PNGs of every page).
+add_executable(osk-test EXCLUDE_FROM_ALL ../tests/test_osk.cpp shim/osk_model.cpp shim/osk_words.cpp
+    shim/osk_overlay.cpp shim/lbp3_ui_style.cpp tools/cpu_raster.cpp third_party/imgui/imgui.cpp
+    third_party/imgui/imgui_draw.cpp third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp)
+target_include_directories(osk-test PRIVATE shim tools third_party/imgui)
+target_compile_definitions(osk-test PRIVATE LBP3_FONT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts"
+    OSK_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../data/osk")
+target_compile_options(osk-test PRIVATE -UNDEBUG)
+target_link_libraries(osk-test PRIVATE miniz::miniz PkgConfig::SDL3)
 
 # lbp3 (merge M-R8): their tests/test_perf_overlay.cpp and test_graphics_settings.cpp adapted to the merged settings,
 # and the in-game bug report's zip: ninja perf-overlay-test graphics-settings-test bug-report-test.
