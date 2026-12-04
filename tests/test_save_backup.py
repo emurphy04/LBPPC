@@ -114,7 +114,9 @@ def link_folder(link, target):
     """A link the game could leave in its folders: a junction on Windows (no rights needed), else a symbolic link."""
     link.parent.mkdir(parents=True, exist_ok=True)
     if sys.platform == 'win32':
-        subprocess.run(['cmd', '/c', 'mklink', '/J', str(link), str(target)], check=True, capture_output=True)
+        # Backslashes: MSYS2's Python writes D:/a/... paths, and cmd would read /a as a switch.
+        win = [str(p).replace('/', '\\') for p in (link, target)]
+        subprocess.run(['cmd', '/c', 'mklink', '/J', *win], check=True, capture_output=True)
     else:
         os.symlink(target, link, target_is_directory=True)
 
