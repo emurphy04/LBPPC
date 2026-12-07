@@ -5,6 +5,7 @@
 // Build and run: ninja -C out/gpu wake-handle-test && out/gpu/wake-handle-test.exe
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <thread>
 
@@ -71,6 +72,18 @@ int main() {
     stop.store(true);
     signaller.join();
     w.Drain();
+    CHECK(!Readable(w));
+
+    // No drain keeps waiting afterwards, even if the flood above lost bytes (a full receive buffer).
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < 100; ++i) {
+        w.Signal();
+        w.Drain();
+    }
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - start)
+                        .count();
+    CHECK(ms < 500);
     CHECK(!Readable(w));
 
     std::printf(failures ? "wake handle: %d failure(s)\n" : "wake handle: all passed\n", failures);

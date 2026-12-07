@@ -616,7 +616,11 @@ void WakeHandle::Drain() const {
         while (recv(read_, buf, sizeof(buf), 0) > 0) {
             in_flight_.fetch_sub(1);
         }
-        if (in_flight_.load() <= 0 || ++waits > 20) {
+        if (in_flight_.load() <= 0) {
+            break;
+        }
+        if (++waits > 20) {
+            in_flight_.store(0); // a byte the system dropped (buffer full) would make every drain wait
             break;
         }
         WSAPOLLFD fd{read_, POLLIN, 0};
