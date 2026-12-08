@@ -597,6 +597,21 @@ bool WindowSDL::PollEvents() {
                 reload_requested.store(true, std::memory_order_relaxed);
                 continue;
             }
+            // Alt+Enter: windowed <-> fullscreen for this session, as the menu's Display mode (upstream issue 20),
+            // back to the fullscreen kind it was (borderless when it started windowed). Here with the hotkeys, so the
+            // menu, an invitation or a text field can't take it; the game doesn't get that Enter (runtime_pad.c).
+            if ((event.key.mod & SDL_KMOD_ALT) &&
+                (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER)) {
+                static int fullscreen_kind = 1;
+                auto& s = BbSettings::Get();
+                const int mode = s.display_mode.load();
+                if (mode != 0) {
+                    fullscreen_kind = mode;
+                }
+                s.display_mode = mode == 0 ? fullscreen_kind : 0;
+                ++s.display_request;
+                continue;
+            }
         }
         if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
             window_focused = true;
