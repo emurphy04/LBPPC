@@ -5,6 +5,7 @@
 
 #include <memory>
 #include <mutex>
+#include <string>
 #include <vector>
 #include "common/types.h"
 #include "video_core/renderer_vulkan/vk_common.h"
@@ -101,6 +102,12 @@ public:
                present_mode == vk::PresentModeKHR::eFifoRelaxed;
     }
 
+    /// lbppc: the menu's V-Sync changed the present mode wanted (BbSettings::PresentMode()) since the swapchain was
+    /// made: the presenter recreates it (UpdatePresentMode) before its next image.
+    bool PresentModeChanged() const;
+    /// Picks the present mode again and recreates the swapchain at its size. The caller holds Scheduler::submit_mutex.
+    void UpdatePresentMode();
+
 private:
     /// Selects the best available swapchain image format
     void FindPresentFormat();
@@ -139,6 +146,7 @@ private:
     vk::SurfaceFormatKHR surface_format;
     vk::Format view_format;
     vk::PresentModeKHR present_mode;
+    std::string requested_present_mode; ///< lbppc: BbSettings::PresentMode() when present_mode was picked
     vk::Extent2D extent;
     vk::SurfaceTransformFlagBitsKHR transform;
     vk::CompositeAlphaFlagBitsKHR composite_alpha;

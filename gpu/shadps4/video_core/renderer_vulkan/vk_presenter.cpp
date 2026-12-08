@@ -1249,6 +1249,10 @@ bool Presenter::PresentImage(Frame* frame, vk::Image image, bool last) {
     if (timing) {
         LbppcDrawPos::PresentStage(0);
     }
+    if (swapchain.PresentModeChanged()) { // lbppc: the menu's V-Sync, live
+        std::scoped_lock submit_lock{Scheduler::submit_mutex};
+        swapchain.UpdatePresentMode();
+    }
     const bool acquired = swapchain.AcquireNextImage();
     if (timing) {
         LbppcDrawPos::PresentStage(1);

@@ -145,6 +145,11 @@ static void States() {
     assert(R::StatusOf(R::FreeCamera, v).text == "Not on in this session.");
     v.motion_sensors_off = true;
     assert(R::StatusOf(R::MotionSensitivity, v).state == R::State::Greyed);
+    // V-Sync: live on the Display page; greyed with the reason while VRR or BB_PRESENT_MODE decides.
+    assert(R::Get(R::VSync).page == R::PageDisplay && R::StatusOf(R::VSync, v).state == R::State::Live);
+    v.vsync_fixed = "Set for this session by BB_PRESENT_MODE.";
+    assert(R::StatusOf(R::VSync, v).state == R::State::Greyed);
+    assert(R::StatusOf(R::VSync, v).text.find("BB_PRESENT_MODE") != std::string::npos);
     assert(R::StatusOf(R::BugReport, v).text.find("nothing is sent") != std::string::npos);
     v = R::Values{};
     v.frame_rate_restart = v.other_restart = true;
@@ -246,12 +251,41 @@ static void MenuLookMove() {
     std::remove(path);
 }
 
+// lbppc: V-Sync (lbppc.ini vsync): the present mode it asks for, what wins over it, and the file's line.
+static void Vsync() {
+    namespace S = BbSettings;
+    const char* path = "menu-rows-vsync.ini";
+    SetEnv("BB_CONFIG", path);
+    SetEnv("BB_VRR", "");
+    SetEnv("BB_PRESENT_MODE", "");
+    auto& v = S::Get();
+    std::remove(path);
+    S::Load();
+    assert(v.vsync && S::PresentMode() == "Mailbox" && S::VsyncOn() && S::VsyncFixed() == nullptr); // as before
+    v.vsync = false;
+    assert(S::PresentMode() == "Immediate" && !S::VsyncOn());
+    S::Save();
+    assert(Read(path).find("vsync=0\n") != std::string::npos);
+    v.vsync = true;
+    S::Load();
+    assert(!v.vsync);
+    SetEnv("BB_PRESENT_MODE", "Fifo"); // a session override wins, and greys the switch
+    assert(S::PresentMode() == "Fifo" && S::VsyncOn() && S::VsyncFixed() != nullptr);
+    SetEnv("BB_PRESENT_MODE", "");
+    SetEnv("BB_VRR", "1"); // VRR needs V-Sync
+    assert(S::PresentMode() == "Fifo" && S::VsyncOn() && std::strstr(S::VsyncFixed(), "VRR") != nullptr);
+    SetEnv("BB_VRR", "");
+    v.vsync = true;
+    std::remove(path);
+}
+
 int main() {
     Table();
     States();
     Pages();
     Controller();
     MenuLookMove();
+    Vsync();
     std::printf("menu-rows-test: all passed\n");
     return 0;
 }
