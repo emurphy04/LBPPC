@@ -685,6 +685,21 @@ bool WindowSDL::PollEvents() {
         if (Lbp3Teleport::HandleEvent(window, event) || Lbp3Freecam::HandleEvent(window, event)) {
             continue;
         }
+        // Alt+Enter: windowed <-> fullscreen for this session, as the menu's Display mode (upstream issue 20). Back to
+        // the fullscreen kind it was (borderless when it started windowed). The game doesn't get that Enter
+        // (runtime_pad.c alt_enter_update).
+        if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && (event.key.mod & SDL_KMOD_ALT) &&
+            (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER)) {
+            static int fullscreen_kind = 1;
+            auto& s = BbSettings::Get();
+            const int mode = s.display_mode.load();
+            if (mode != 0) {
+                fullscreen_kind = mode;
+            }
+            s.display_mode = mode == 0 ? fullscreen_kind : 0;
+            ++s.display_request;
+            continue;
+        }
         // lbp3 (merge M-R7): their F9 starts / stops a video recording, once the menu's Recording page turned it on
         // (lbppc.ini recording=1); otherwise F9 stays the game's.
         if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.key == SDLK_F9 &&
