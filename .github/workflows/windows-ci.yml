@@ -46,7 +46,9 @@ jobs:
             vulkan-headers:p vulkan-loader:p vulkan-memory-allocator:p glslang:p
             sdl3:p fmt:p boost:p robin-map:p xxhash:p ffmpeg:p zydis:p
             spirv-tools:p spirv-headers:p spirv-cross:p
-            protobuf:p nlohmann-json:p openssl:p zlib:p magic-enum:p
+            protobuf:p nlohmann-json:p openssl:p zlib:p
+          # magic_enum: no MSYS2 package any more (pacman: target not found); gpu/CMakeLists.txt uses the
+          # gpu/third_party/magic_enum submodule when find_package finds none.
 
       - name: Build
         run: bash build.sh
