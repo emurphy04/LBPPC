@@ -597,7 +597,9 @@ void WakeHandle::Signal() const {
     [[maybe_unused]] const auto r = write(write_, &one, sizeof(one));
 #elif defined(_WIN32)
     const char byte = 1;
-    send(write_, &byte, 1, 0);
+    if (send(write_, &byte, 1, 0) == 1) {
+        in_flight_.fetch_add(1);
+    }
 #else
     const char byte = 1;
     [[maybe_unused]] const auto r = write(write_, &byte, 1);
@@ -607,7 +609,22 @@ void WakeHandle::Signal() const {
 void WakeHandle::Drain() const {
     char buf[64]; // eventfd needs at least 8
 #ifdef _WIN32
-    while (recv(read_, buf, sizeof(buf), 0) > 0) {
+    // lbppc: loopback delivery is not immediate, so a byte sent just before can land after a plain drain and
+    // leave the handle signalled with nothing behind it: a readiness flag cleared that way kept waking the game's
+    // epoll wait for ever (the co-op rig, 2026-12-07). Read every byte sent, waiting up to ~20 ms for late ones.
+    for (int waits = 0;;) {
+        while (recv(read_, buf, sizeof(buf), 0) > 0) {
+            in_flight_.fetch_sub(1);
+        }
+        if (in_flight_.load() <= 0) {
+            break;
+        }
+        if (++waits > 20) {
+            in_flight_.store(0); // a byte the system dropped (buffer full) would make every drain wait
+            break;
+        }
+        WSAPOLLFD fd{read_, POLLIN, 0};
+        WSAPoll(&fd, 1, 1);
     }
 #else
     while (read(read_, buf, sizeof(buf)) > 0) {

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <memory>
@@ -129,6 +130,10 @@ u16 StartLocked(P2PState& state, u16 udp_port, bool allow_fallback) {
     state.last_failure = {0, Error::Ok};
     const u16 port = transport->BoundPort();
     transport->SetRelayServer(RelayEndpoint(state));
+    // lbppc: LBPPC_TEST_P2P_LOSS=<0..1> (the co-op rig) drops that share of this game's outgoing P2P packets.
+    if (const char* loss = std::getenv("LBPPC_TEST_P2P_LOSS"); loss && *loss) {
+        transport->SetOutgoingLossForTesting(std::atof(loss));
+    }
     state.transport = transport;
     Core::Net::SetP2PTransport(AF_INET, std::move(transport));
     if (udp_port != 0 && port != udp_port) {
