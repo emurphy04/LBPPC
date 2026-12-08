@@ -217,6 +217,8 @@ bool Set(Values& v, const std::string& key, const std::string& value) {
         v.frame_rate_limit = NormalizeFrameRateLimit(i);
     } else if (key == "bloom") { // lbp3 F105 (merge G2)
         v.bloom = i != 0;
+    } else if (key == "vsync") { // lbppc: the Display page's V-Sync
+        v.vsync = i != 0;
     } else if (key == "async_shaders") {
         v.async_shaders = i != 0;
     } else if (key == "output_res") {
@@ -477,6 +479,34 @@ bool FrameRateOnline() {
     const char* opt_out = std::getenv("LBPPC_60FPS_ONLINE");
     const bool is_online = (online && online[0] == '1') || (npid && *npid) || (user && *user);
     return is_online && opt_out && std::strcmp(opt_out, "0") == 0;
+}
+
+const char* VsyncFixed() {
+    const char* vrr = std::getenv("BB_VRR"); // as EmulatorSettings.IsVrr()
+    if (vrr && (vrr[0] == '1' || vrr[0] == 'y' || vrr[0] == 't')) {
+        return "On while VRR is on (launcher): VRR needs V-Sync.";
+    }
+    const char* mode = std::getenv("BB_PRESENT_MODE");
+    if (mode && *mode) {
+        return "Set for this session by BB_PRESENT_MODE.";
+    }
+    return nullptr;
+}
+
+std::string PresentMode() {
+    const char* vrr = std::getenv("BB_VRR");
+    if (vrr && (vrr[0] == '1' || vrr[0] == 'y' || vrr[0] == 't')) {
+        return "Fifo";
+    }
+    const char* mode = std::getenv("BB_PRESENT_MODE");
+    if (mode && *mode) {
+        return mode;
+    }
+    return Get().vsync ? "Mailbox" : "Immediate";
+}
+
+bool VsyncOn() {
+    return PresentMode() != "Immediate";
 }
 
 bool FrameRateNeedsRestart() {
@@ -741,6 +771,7 @@ void SaveOwn() {
                  int(v.frame_gen_fit_display.load()));
     std::fprintf(file, "output_res=%dx%d\n", OutputWidths[v.output_res], OutputHeights[v.output_res]);
     std::fprintf(file, "bloom=%d\nasync_shaders=%d\n", int(v.bloom.load()), int(v.async_shaders.load()));
+    std::fprintf(file, "vsync=%d\n", int(v.vsync.load()));
     // lbp3 F119: only a limit the menu changed is written here; otherwise the file's own line is kept by Save (a
     // session override, LBPPC_FRAME_RATE_LIMIT or 30 online, never replaces the player's choice).
     if (frame_rate_chosen || v.frame_rate_limit != v.startup_frame_rate_limit) {
