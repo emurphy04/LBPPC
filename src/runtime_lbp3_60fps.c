@@ -1802,6 +1802,10 @@ static int in_extra_frame;
  * frame (RenderPrep to its flip), 0 elsewhere (simulation, logic).
  * LBP3_60FPS_CALLS=<site>,...: diagnostics, guest calls (rel32 call sites) per pass and phase. */
 static volatile uint8_t *call_phase;
+/* Linux test diagnostics: the 60fps extra frame can drop a mesh draw (PR #35: vs 70cd92b1/ps 7780d5a2).
+ * Exposed so the renderer can log/count that draw by phase. */
+int lbppc_60fps_extra_frame(void) { return in_extra_frame; }
+int lbppc_60fps_phase(void) { return call_phase ? (int)*call_phase : -1; }
 
 /* lbppc: FLUID60, the fire, gas and smoke with extra frames (LBPPC_60FPS_FLUID=0 off).
  * The fluid system 0x451f60 runs inside the scene draw (0x42dd60 calls it at 0x42de1d), so every extra frame stepped the
@@ -1923,7 +1927,10 @@ static ABI uint32_t fl_system_call(void) {
     return fl_last_ret;
 }
 /* After an extra frame's pass. */
+static volatile unsigned lbppc_extra_frame_count = 0;
+unsigned lbppc_60fps_extra_frame_count(void) { return lbppc_extra_frame_count; }
 static void fl_after_extra(void) {
+    ++lbppc_extra_frame_count;
     if (fl_on && fl_noted) fl_take_copy();
 }
 /* The code FLUID60 relies on, byte for byte (eboot v1.28): any difference leaves it off. */
