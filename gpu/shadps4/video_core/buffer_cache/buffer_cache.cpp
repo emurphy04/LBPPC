@@ -369,6 +369,65 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
     }
 }
 
+u64 BufferCache::DownloadGpuOnly(VAddr device_addr, u64 size) {
+    if (size == 0 || !memory_tracker->IsRegionGpuModified(device_addr, size)) {
+        return 0;
+    }
+    const u32 first_block = device_addr >> block_shift;
+    const u32 last_block = (device_addr + size - 1) >> block_shift;
+    const auto* arena = GetArena(first_block, last_block);
+    const VAddr arena_base = arena->cpu_addr;
+
+    // The pages whose arena copy is the newest: written by the GPU (a written binding marks its whole
+    // range) and not by the CPU since (a guest write after the binding sets the CPU bit).
+    boost::container::small_vector<std::pair<VAddr, u64>, 8> pages;
+    const VAddr start = Common::AlignDown(device_addr, BYTES_PER_PAGE);
+    const VAddr end = Common::AlignUp(device_addr + size, BYTES_PER_PAGE);
+    for (VAddr page = start; page < end; page += BYTES_PER_PAGE) {
+        if (!memory_tracker->IsRegionGpuModified(page, BYTES_PER_PAGE) ||
+            memory_tracker->IsRegionCpuModified(page, BYTES_PER_PAGE)) {
+            continue;
+        }
+        if (!pages.empty() && pages.back().first + pages.back().second == page) {
+            pages.back().second += BYTES_PER_PAGE;
+        } else {
+            pages.emplace_back(page, BYTES_PER_PAGE);
+        }
+    }
+
+    boost::container::small_vector<vk::BufferCopy, 8> copies;
+    u64 total_size_bytes = 0;
+    for (const auto& [addr, len] : pages) {
+        gpu_modified_ranges.ForEachInRange(addr, len, [&](VAddr range_start, VAddr range_end) {
+            copies.push_back(vk::BufferCopy{
+                .srcOffset = range_start - arena_base,
+                .dstOffset = total_size_bytes,
+                .size = range_end - range_start,
+            });
+            total_size_bytes += (range_end - range_start + 63) & ~u64{63};
+        });
+        gpu_modified_ranges.Subtract(addr, len);
+    }
+    if (total_size_bytes != 0) {
+        const auto download = staging_pool.Request(total_size_bytes, VideoCore::MemoryType::HostCached);
+        for (auto& copy : copies) {
+            copy.dstOffset += download.offset;
+        }
+        runtime.CopyBuffer(arena, download.buffer, copies);
+        scheduler.Finish();
+        download.buffer->Invalidate(download.offset, download.size);
+        for (const auto& copy : copies) {
+            auto* dst_addr = std::bit_cast<u8*>(arena_base + copy.srcOffset);
+            memory->TryWriteBacking(dst_addr, download.mapped + (copy.dstOffset - download.offset),
+                                    copy.size);
+        }
+    }
+    for (const auto& [addr, len] : pages) {
+        memory_tracker->UnmarkRegionAsGpuModified(addr, len, false);
+    }
+    return total_size_bytes;
+}
+
 void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 size) {
     boost::container::small_vector<vk::BufferCopy, 1> copies;
     u64 total_size_bytes = 0;
