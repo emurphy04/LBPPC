@@ -11839,7 +11839,10 @@ void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
         }
     }
     /* lbppc: FLUID60 (see fl_system_call): the fluid system's call, jmp [rip+0] to fl_system_call (blk+0xec00) */
-    fl_on = !((v = getenv("LBPPC_60FPS_FLUID")) && *v == '0');
+    /* Default off on Linux test port: the extra-frame fluid skip can make the object with the fire effect
+     * flicker (a draw missing in some extra frames, a known issue from PR #35). CPU fluid steps
+     * (LBPPC_FLUID_CPU) still fix fire/gas rendering. Set LBPPC_60FPS_FLUID=1 to enable. */
+    fl_on = (v = getenv("LBPPC_60FPS_FLUID")) && *v == '1';
     if (fl_on) {
         unsigned char *c = blk + 0xec00;
         c[0] = 0xff; c[1] = 0x25; const int32_t r0 = 0; memcpy(c + 2, &r0, 4);
