@@ -44,12 +44,6 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_hle.h"
 #include "video_core/renderer_vulkan/lbppc_fluid_cpu.h"
-
-extern "C" {
-int lbppc_60fps_extra_frame(void);
-int lbppc_60fps_phase(void);
-unsigned lbppc_60fps_extra_frame_count(void);
-}
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/texture_cache.h"
 #include <vk_mem_alloc.h> // lbp3 F83 pass dumps (after vk_common)
@@ -1475,27 +1469,6 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
     if (Lbp3DrawDiff::Enabled() && DrawDiffDraw(pipeline, Regs(), false, memory, is_indexed, index_offset)) {
         return;
     }
-    // lbppc diagnostics: log the PR #35 extra-frame missing-draw candidate on extra frames.
-    // LBPPC_EXTRA_DRAW_LOG=1 logs all draws on extra frames; default logs only the suspect hash.
-    if (lbppc_60fps_phase() == 1) {
-        static const bool log_all = [] { const char* e = std::getenv("LBPPC_EXTRA_DRAW_LOG"); return e && e[0] == '1'; }();
-        static u64 logged = 0;
-        const auto* vs = pipeline->GetStages()[u32(Shader::SwStage::Vertex)];
-        const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
-        const u64 vs_hash = vs ? vs->pgm_hash : 0;
-        const u64 ps_hash = ps ? ps->pgm_hash : 0;
-        const bool suspect = vs_hash == 0x70cd92b1ULL && ps_hash == 0x7780d5a2ULL;
-        if (suspect || (log_all && logged < 5000)) {
-            ++logged;
-            std::printf("LBPPC extra draw #%u: %s vs %016llx ps %016llx idx %u verts %u%s\n",
-                        lbppc_60fps_extra_frame_count(),
-                        suspect ? "SUSPECT" : "draw",
-                        (unsigned long long)vs_hash, (unsigned long long)ps_hash,
-                        is_indexed ? 1u : 0u, Regs().num_indices, suspect ? "  <---" : "");
-            std::fflush(stdout);
-        }
-    }
-
     if (pipelined && FilterDrawPasses()) {
         PostDraw(pipeline, used_prepared, is_indexed, index_offset);
         return;
