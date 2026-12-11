@@ -422,10 +422,10 @@ def main(argv):
         if icon.is_file():
             env.setdefault('LBPPC_ICON', str(icon))
             break
-    # Bloodborne's parallel draw preparation (the draw pipeline and its workers) corrupts memory under LBP3
-    # (random crashes in Rasterizer::RetireSubmission and heap frees); off until that is fixed.
-    env.setdefault('BB_DRAW_PIPE', '0')
-    env.setdefault('BB_PREP_WORKERS', '0')
+    # The draw pipeline (a second recording thread) and the draw preparation workers are on by default again, as in
+    # LittleBigPlanet 3 PC 0.1.1, whose GPU code 0.2.0 runs. They were turned off here in October 2026 for crashes in
+    # Rasterizer::RetireSubmission with Bloodborne's older copy of that code. BB_DRAW_PIPE=0 / BB_PREP_WORKERS=0 turn
+    # them off (the pass and particle logs need BB_DRAW_PIPE=0).
     # The executable is loaded below 4 GiB, as the PS4 does: LBP3's SPU job code keeps pointers to the
     # executable's globals in 32 bits (a job counter at 0x8012a4d00 was truncated, its jobs' output grew
     # without bound, and every increment corrupted host memory).
