@@ -424,7 +424,7 @@ public:
     /// A written buffer binding (BufferCache::ObtainBuffer); the active fill's own destination
     /// is left to EndSurfaceFill.
     void NoteArenaShaderWrite(VAddr address, u64 size);
-    /// lbp3 F113 MASKSKIP (LBP3_F113_MASKSKIP=1 skip, =2 verify only): a masked surface fill whose
+    /// lbp3 F113 MASKSKIP (LBPPC_F113_MASKSKIP=1 skip, =2 verify only): a masked surface fill whose
     /// masked bits the arena range already holds (the same fill ran last frame, no arena write
     /// since) rewrites the same bytes. True when [address, address+size) is such a range.
     static u32 MaskSkipMode();
