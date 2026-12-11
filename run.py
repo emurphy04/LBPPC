@@ -474,6 +474,12 @@ def main(argv):
     # Guest writes into GPU-written memory skip the copy back (buffer_cache.cpp): faster in busy levels, nothing
     # found wrong in testing. Debug page: "Skip GPU readbacks".
     env.setdefault('LBPPC_WRITE_FAULT_NO_READBACK', '1')
+    # Linear images are not read back to guest memory each frame, as in LittleBigPlanet 3 PC, which turned them off
+    # for LBP3 for speed: the game rewrites the few small linear images it reads back (64x32 and 64x512 targets) every
+    # frame, so each write waited for the GPU's copy (about 200 ms a second of the game's main thread in Needlepoint
+    # Peaks). Photos, Pod thumbnails and icons keep their own readback (LBP3_F111_CAPTURE), which is on only without
+    # this one. BB_READBACK_LINEAR=1 brings linear readbacks back, for images of every size.
+    env.setdefault('BB_READBACK_LINEAR', '0')
     # LBPPC_TOGGLES=1 (Debug page: "Optimization switches", off by default): optimizations switched off while the
     # game runs, by writing their mask (gpu/shim/bbport_toggles.h, src/runtime_memory.c) to user/toggles.txt; read 4
     # times a second. Found the climbing teleports.
