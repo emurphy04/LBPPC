@@ -719,16 +719,22 @@ private:
     ImageId last_masked_image{}; ///< lbp3 F82: target of the last applied masked fill
     /// LBP3_DEFER_RT_REFRESH=1 turns the deferral of mid-frame reuploads on (LBPPC default off, M-R4).
     const bool defer_rt_refresh;
+    /// lbp3: deferred readbacks: the images the game reads back each frame are copied without the
+    /// GPU thread waiting for the GPU (Scheduler::Finish) each time. lbppc: on by default, as
+    /// LittleBigPlanet 3 PC 0.1.1 ran (its run.py set them from lbp3.ini deferred_readback /
+    /// stale_readback, both 1 unless changed); in 0.2.0 nothing set them, and these waits were about
+    /// a quarter of the GPU thread's time in the Ziggurat Grand Hall. LBPPC_DEFERRED_READBACK=0 off.
     const bool deferred_readbacks = [] {
-        const char* value = std::getenv("LBP3_DEFERRED_READBACK");
-        return value && value[0] == '1';
+        const char* value = std::getenv("LBPPC_DEFERRED_READBACK");
+        return !(value && value[0] == '0');
     }();
-    /// lbp3: LBP3_STALE_READBACK=1 (needs deferred readbacks). A pending copy only blocks CPU
+    /// lbp3: stale readbacks (needs deferred readbacks). A pending copy only blocks CPU
     /// writes: CPU reads see the version the GPU published last (one frame late) instead of
-    /// waiting for the GPU. Writes still wait, so no byte is lost.
+    /// waiting for the GPU. Writes still wait, so no byte is lost. lbppc: on by default, as
+    /// 0.1.1 ran; LBPPC_STALE_READBACK=0 off.
     const bool stale_readbacks = deferred_readbacks && [] {
-        const char* value = std::getenv("LBP3_STALE_READBACK");
-        return value && value[0] == '1';
+        const char* value = std::getenv("LBPPC_STALE_READBACK");
+        return !(value && value[0] == '0');
     }();
     template <bool track>
     void WatchReadback(VAddr address, u64 size);
