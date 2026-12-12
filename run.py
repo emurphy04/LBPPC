@@ -107,6 +107,23 @@ def script(name, *args):
         sys.exit(f'{name} failed ({result.returncode})')
 
 
+def driver_check(env):
+    """(stop, message) about the graphics driver (scripts/vulkan_check.py, in a process of its own: a broken driver
+    ends that one, not this). (False, None) when it's fine, off (LBPPC_VULKAN_CHECK=0), not Windows, or unsure."""
+    if os.name != 'nt' or env.get('LBPPC_VULKAN_CHECK') == '0':
+        return False, None
+    python = [sys.executable, '--script'] if getattr(sys, 'frozen', False) else [sys.executable]
+    try:
+        done = subprocess.run([*python, str(HERE / 'scripts' / 'vulkan_check.py')], cwd=HERE, env=env,
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
+                              creationflags=subprocess.CREATE_NO_WINDOW)
+        lines = done.stdout.decode('utf-8', 'replace').strip().splitlines()
+        import vulkan_check
+        return vulkan_check.explain(json.loads(lines[-1]) if lines else None)
+    except (OSError, ValueError, KeyError, AttributeError, subprocess.SubprocessError):
+        return False, None
+
+
 def keep_previous_log(keep=10):
     # The last run's log moves to out/logs/run-<when it ended>.log, so a play session's log survives later starts.
     last = OUT / 'last_run.log'
@@ -541,6 +558,14 @@ def main(argv):
                         (frame_rate_line + '\n' if frame_rate_line else ''))
         log.write(summary.encode())
         sys.stdout.write(summary)
+        # A driver too old for the game: Windows would refuse it with 0xC0000139, naming LBPPC-Game.exe.
+        stop, driver = driver_check(env)
+        if driver:
+            log.write(scrub(driver + '\n').encode())
+            sys.stdout.write(driver + '\n')
+            sys.stdout.flush()
+        if stop:
+            return 1
         while True:
             process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                        stderr=subprocess.STDOUT, env=env, cwd=DATA)  # lbppc.ini, input.ini
@@ -577,6 +602,9 @@ def main(argv):
             ended = f'Game exited with {name}'
         else:
             ended = f'Game exited with 0x{code & 0xffffffff:08X}'
+            if code & 0xffffffff == 0xC0000139:  # entry point not found: a DLL older than the game, most often Vulkan's
+                ended += ('\nA file the game needs is too old or missing, most often the graphics driver. Install the '
+                          'latest driver for your graphics card, restart the PC and start LBPPC again.')
         print(ended, file=sys.stderr)
         # In the log too: a report's last_run.log otherwise ends with no word of how the game ended, and a start
         # that dies before its first line (Windows refusing the program, a missing DLL) leaves only the header.
