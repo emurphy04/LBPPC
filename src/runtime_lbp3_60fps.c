@@ -110,6 +110,7 @@
  * object matrices from that time), LBP3_60FPS_HOLDMASK=<bits> (T holds: 1 creature animation, 2 layer depth, 4 scene
  * clocks, 8 mesh times), LBP3_60FPS_SKEWFIX=0/1 (W: skewed bases blended linearly), LBP3_60FPS_CALLS=<sites> (call counts per
  * phase), LBP3_60FPS_PROBE=<s>[,file] (which memory the extra frame writes, and who). */
+#define _GNU_SOURCE
 #include "runtime.h"
 #include "gpu/lbp3gpu.h"
 #include "record_pad.h"
@@ -121,15 +122,19 @@
 #include <string.h>
 #ifdef _WIN32
 #include <windows.h>
+#include <intrin.h> /* lbppc: __readgsqword (FLUID60) */
 #else
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
+#include <sched.h>
+#include "compat_posix.h"
+#include "compat_60fps_posix.h"
 #endif
 
-/* lbppc (merge step S1): Windows only for now. Their file uses Win32 in places throughout (files, page guards, threads);
- * the Linux build gets the stubs at the end (nothing installed, as mode 0). */
-#ifdef _WIN32
+/* lbppc: the same 60 fps implementation runs on Windows and Linux. A few diagnostics stay
+ * Windows-only (VEH single-stepping, thread suspend sampling, page guards); they are gated
+ * where they are defined. */
 
 /* ---- guest addresses (eboot vaddr = image offset) ---- */
 enum {
@@ -1797,6 +1802,158 @@ static int in_extra_frame;
  * frame (RenderPrep to its flip), 0 elsewhere (simulation, logic).
  * LBP3_60FPS_CALLS=<site>,...: diagnostics, guest calls (rel32 call sites) per pass and phase. */
 static volatile uint8_t *call_phase;
+
+/* lbppc: FLUID60, the fire, gas and smoke with extra frames (LBPPC_60FPS_FLUID=0 off).
+ * The fluid system 0x451f60 runs inside the scene draw (0x42dd60 calls it at 0x42de1d), so every extra frame stepped the
+ * simulation again: the smoke and flames moved 2x too fast at 60 fps and 3-5x at 120-240. The extra frame skips the call
+ * and returns the last real frame's value instead (bit 0 picks the fluid job queue the render callback 0x42fb20 kicks:
+ * 0 drew a haze). The simulation steps once per pass at every frame rate.
+ * The extra frames then draw the last real frame's fluid data. The fluid system allocates it every present from the
+ * frame's transient allocator (0x414b00 at 0x452075: the gas particle buffer, count x 32 bytes used; at 0x4520be: five
+ * 0xa0000 buffers of 16-bit index lists, (count x 5 + 63) & ~63 entries each) and hands it to the draw passes (0x4537f0,
+ * 0x453a90, 0x4547c0 -> 0x4536c0) only through globals: the count 0x133d1bc, the buffer's 32-bit offset 0x133d1c0
+ * (pointer - allocator base + [allocator+8], mapped back by 0x57b80), the table 0x133b470 (5 x {0, offset, pointer}),
+ * and the previous call's copies 0x133d1c4/c8 and 0x133b4c0 (the depth pass). The allocator hands that memory to a later
+ * present, and from the 2nd or 3rd extra frame on its vertices overwrote the particles: a full-screen haze. So once the
+ * first extra frame has drawn (the real frame's fluid jobs are done by then: the label 0x8dce00 writes at 0x451d81 reads
+ * 1), the data is copied aside; every later extra frame, and the next real frame before its fluid system (whose
+ * "previous" copy the depth pass draws), puts the copy in its own transient memory and points the globals at it. */
+enum { FL_SYS_CALL = 0x42de1d, FL_SYS_FN = 0x451f60, FL_COUNT = 0x133d1bc, FL_OFF = 0x133d1c0, FL_COUNT_PREV = 0x133d1c4,
+       FL_OFF_PREV = 0x133d1c8, FL_TABLE = 0x133b470, FL_TABLE_PREV = 0x133b4c0, FL_TABLE_N = 5, FL_TABLE_STRIDE = 0xa0000,
+       FL_GAS_ALLOC = 0x200000, FL_LABEL_INDEX = 0x133d1b8, FL_LABELS = 0x1202ba0, FL_LABEL_FIRST = 0x4e, FL_ALLOC_FN = 0x414b00,
+       FL_TLS_SEL = 0x10cc078, FL_TLS_RING = 0x10cc1f0, FL_ALLOCATORS = 0x10cc200, FL_ALLOC_RESERVE = 0xbb800,
+       FL_MAX_COUNT = 0x4000 };
+static int fl_on;
+static uint32_t fl_last_ret;
+static int fl_have_ret;
+static int fl_noted;             /* a real frame's fluid data is located (fl_src_*) */
+static int fl_copied;            /* ... and copied aside (fl_copy) */
+static uint64_t fl_src_gas, fl_src_tab[FL_TABLE_N], fl_label;
+static uint32_t fl_count, fl_gsize, fl_tsize;
+static unsigned char *fl_copy;
+static size_t fl_copy_cap;
+static unsigned fl_homes, fl_fails, fl_late;
+typedef ABI uint64_t (*FlAllocFn)(uint64_t allocator, uint64_t size, uint64_t align, uint64_t reserve);
+#ifdef _WIN32
+uint32_t runtime_thread_tcb_offset(void); /* runtime_thread.c: the TEB TLS slot holding the guest thread pointer */
+#define FL_READ_TP() __readgsqword(runtime_thread_tcb_offset())
+#define FL_YIELD() SwitchToThread()
+#else
+static inline uint64_t fl_read_tp(void) {
+    /* Linux: GS base is the guest TCB (set by runtime_thread.c); tcb_self is at gs:[0]. */
+    uint64_t tp;
+    __asm__ volatile("mov %%gs:0, %0" : "=r"(tp));
+    return tp;
+}
+#define FL_READ_TP() fl_read_tp()
+#define FL_YIELD() sched_yield()
+#endif
+/* The transient allocator the fluid system uses on this thread now, as 0x45202b..0x452062 compute it:
+ * [0x10cc200] + tls byte [0x10cc078] * 0xc8 + 40 * tls dword [0x10cc1f0]. Its base +0, limit +12, cursor +16. */
+static uint64_t fl_allocator(void) {
+    const uint64_t tp = FL_READ_TP();
+    if (tp < 0x10000) return 0;
+    const uint32_t ring = RD32(tp + RD64(GADDR(FL_TLS_RING)));
+    const uint8_t sel = *(volatile uint8_t *)(uintptr_t)(tp + RD64(GADDR(FL_TLS_SEL)));
+    return RD64(GADDR(FL_ALLOCATORS)) + (uint64_t)sel * 0xc8 + 40ull * ring;
+}
+/* After a real frame's fluid system: where its draw data is (its jobs may still be running). */
+static void fl_note(void) {
+    fl_noted = fl_copied = 0;
+    const uint32_t count = RD32(GADDR(FL_COUNT)), off = RD32(GADDR(FL_OFF));
+    const uint64_t t0 = RD64(GADDR(FL_TABLE + 8)), a = fl_allocator();
+    if (!count || count > FL_MAX_COUNT || t0 < FL_GAS_ALLOC + 0x10000 || RD32(GADDR(FL_TABLE + 4)) - off != FL_GAS_ALLOC) return;
+    fl_src_gas = t0 - FL_GAS_ALLOC;
+    if (a < 0x10000 || fl_src_gas < RD64(a) || fl_src_gas >= RD64(a) + RD32(a + 16)) { /* not this thread's allocator */
+        if (++fl_fails <= 3) printf("LBPPC FLUID60: the fluid's draw data is not in this thread's transient memory: not copied%c", 10);
+        return;
+    }
+    for (int k = 0; k < FL_TABLE_N; ++k) fl_src_tab[k] = RD64(GADDR(FL_TABLE + 16 * k + 8));
+    fl_label = RD64(GADDR(FL_LABELS) + 8ull * (RD32(GADDR(FL_LABEL_INDEX)) + FL_LABEL_FIRST));
+    fl_count = count;
+    fl_noted = 1;
+}
+/* After the first extra frame's pass: the real frame's data, complete and still intact, copied aside. */
+static void fl_take_copy(void) {
+    if (!fl_noted || fl_copied) return;
+    fl_noted = 0;
+    if (fl_label >= 0x10000 && RD32(fl_label) != 1) { /* its fluid jobs: done long before here in tests; wait <= 30 ms */
+        const double t0 = now_ms();
+        while (RD32(fl_label) != 1 && now_ms() - t0 < 30.0) FL_YIELD();
+        if (RD32(fl_label) != 1) { if (++fl_late <= 3) printf("LBPPC FLUID60: the fluid jobs did not finish in 30 ms: not copied%c", 10); return; }
+    }
+    const uint32_t gsize = (fl_count * 32 + 0x7f) & ~0x7fu;          /* count x 32-byte particles */
+    const uint32_t tsize = (fl_count * 64 + 0xff) & ~0xffu;          /* > (count x 5 + 63) 16-bit indices */
+    const size_t need = gsize + (size_t)FL_TABLE_N * tsize;
+    if (fl_copy_cap < need) { free(fl_copy); fl_copy = malloc(need); fl_copy_cap = fl_copy ? need : 0; }
+    if (!fl_copy) return;
+    memcpy(fl_copy, (const void *)(uintptr_t)fl_src_gas, gsize);
+    for (int k = 0; k < FL_TABLE_N; ++k) memcpy(fl_copy + gsize + (size_t)k * tsize, (const void *)(uintptr_t)fl_src_tab[k], tsize);
+    fl_gsize = gsize; fl_tsize = tsize; fl_copied = 1;
+}
+/* The copy into this present's transient memory, the globals (current and previous) pointed at it. */
+static void fl_rehome(void) {
+    const uint64_t a = fl_allocator();
+    if (!fl_copied || a < 0x10000) return;
+    const size_t total = fl_gsize + (size_t)FL_TABLE_N * fl_tsize;
+    const uint64_t na = ((FlAllocFn)GADDR(FL_ALLOC_FN))(a, total, 0x80, FL_ALLOC_RESERVE);
+    if (!na) { if (++fl_fails <= 3) printf("LBPPC FLUID60: no transient memory for the copy (%zu bytes)%c", total, 10); return; }
+    memcpy((void *)(uintptr_t)na, fl_copy, total);
+    const uint32_t base = RD32(a), gpu = RD32(a + 8);
+    RD32(GADDR(FL_COUNT)) = fl_count;      RD32(GADDR(FL_OFF)) = (uint32_t)na - base + gpu;
+    RD32(GADDR(FL_COUNT_PREV)) = fl_count; RD32(GADDR(FL_OFF_PREV)) = (uint32_t)na - base + gpu;
+    for (int k = 0; k < FL_TABLE_N; ++k) {
+        const uint64_t p = na + fl_gsize + (uint64_t)k * fl_tsize, e = GADDR(FL_TABLE + 16 * k);
+        RD32(e) = 0; RD32(e + 4) = (uint32_t)p - base + gpu; RD64(e + 8) = p;
+    }
+    memcpy((void *)(uintptr_t)GADDR(FL_TABLE_PREV), (const void *)(uintptr_t)GADDR(FL_TABLE), 16 * FL_TABLE_N);
+    if (++fl_homes == 1) printf("LBPPC FLUID60: extra frames draw a copy of the last real frame's fire and smoke (%u particles)%c", fl_count, 10);
+}
+/* Replaces the call at 0x42de1d. */
+static ABI uint32_t fl_system_call(void) {
+    if (!(call_phase && *call_phase == 1)) { /* a real frame */
+        if (fl_copied) fl_rehome();           /* its fluid system keeps the current data as "previous" */
+        const uint32_t r = ((ABI uint32_t (*)(void))GADDR(FL_SYS_FN))();
+        fl_last_ret = r; fl_have_ret = 1;
+        fl_note();
+        return r;
+    }
+    if (!fl_have_ret) return 0xffff;          /* no real frame yet: the caller draws no fluid */
+    if (fl_copied) fl_rehome();               /* the 2nd and later extra frames */
+    return fl_last_ret;
+}
+/* After an extra frame's pass. */
+static void fl_after_extra(void) {
+    if (fl_on && fl_noted) fl_take_copy();
+}
+/* The code FLUID60 relies on, byte for byte (eboot v1.28): any difference leaves it off. */
+static int fl_code_ok(void) {
+    static const struct { uint32_t at; uint8_t n; uint8_t b[7]; } want[] = {
+        {0x42de1d, 5, {0xe8, 0x3e, 0x41, 0x02, 0x00}},              /* call 0x451f60 */
+        {0x451d5c, 7, {0x48, 0x8d, 0x05, 0x55, 0xb4, 0xee, 0x00}},  /* lea rax, [0x133d1b8] */
+        {0x451d68, 5, {0xe8, 0xa3, 0xba, 0xc0, 0xff}},              /* call 0x5d810 */
+        {0x451d74, 5, {0xbf, 0x01, 0x00, 0x00, 0x00}},              /* mov edi, 1 */
+        {0x451d81, 5, {0xe8, 0x7a, 0xb0, 0x48, 0x00}},              /* call 0x8dce00 */
+        {0x451f91, 7, {0x48, 0x8d, 0x0d, 0x2c, 0xb2, 0xee, 0x00}},  /* lea rcx, [0x133d1c4] */
+        {0x451fa3, 7, {0x48, 0x8d, 0x0d, 0x1e, 0xb2, 0xee, 0x00}},  /* lea rcx, [0x133d1c8] */
+        {0x451fac, 7, {0x4c, 0x8d, 0x35, 0xbd, 0x94, 0xee, 0x00}},  /* lea r14, [0x133b470] */
+        {0x451fb8, 7, {0x48, 0x8d, 0x05, 0x01, 0x95, 0xee, 0x00}},  /* lea rax, [0x133b4c0] */
+        {0x452034, 7, {0x48, 0x03, 0x05, 0xb5, 0xa1, 0xc7, 0x00}},  /* add rax, [0x10cc1f0] */
+        {0x452046, 7, {0x48, 0x03, 0x05, 0x2b, 0xa0, 0xc7, 0x00}},  /* add rax, [0x10cc078] */
+        {0x452050, 4, {0x4c, 0x8d, 0x3c, 0x9b}},                    /* lea r15, [rbx + 4 * rbx] */
+        {0x452054, 7, {0x48, 0x69, 0xc0, 0xc8, 0x00, 0x00, 0x00}},  /* imul rax, rax, 0xc8 */
+        {0x45205b, 7, {0x48, 0x03, 0x05, 0x9e, 0xa1, 0xc7, 0x00}},  /* add rax, [0x10cc200] */
+        {0x452066, 5, {0xbe, 0x00, 0x00, 0x20, 0x00}},              /* mov esi, 0x200000 */
+        {0x452075, 5, {0xe8, 0x86, 0x2a, 0xfc, 0xff}},              /* call 0x414b00 */
+        {0x4520af, 5, {0xbe, 0x00, 0x00, 0x32, 0x00}},              /* mov esi, 0x320000 */
+        {0x4520be, 5, {0xe8, 0x3d, 0x2a, 0xfc, 0xff}},              /* call 0x414b00 */
+        {0x453601, 7, {0x48, 0x8d, 0x0d, 0xb4, 0x9b, 0xee, 0x00}},  /* lea rcx, [0x133d1bc] */
+        {0x45360a, 7, {0x48, 0x8d, 0x15, 0xaf, 0x9b, 0xee, 0x00}},  /* lea rdx, [0x133d1c0] */
+        {0x05d812, 7, {0x48, 0x8d, 0x0d, 0x87, 0x53, 0x1a, 0x01}}}; /* lea rcx, [0x1202ba0] */
+    for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); ++i)
+        if (memcmp(g + want[i].at, want[i].b, want[i].n)) return 0;
+    return 1;
+}
 enum { MAX_CALL_SITES = 32 };
 static uint32_t call_sites[MAX_CALL_SITES];
 static volatile uint64_t (*call_counts)[4]; /* [site][phase], data next to the stubs */
@@ -3714,6 +3871,7 @@ static ABI uint64_t lbp3_skinjob_hook(uint64_t a0, uint64_t a1, uint64_t a2, uin
 }
 /* lbp3: F49b PFBIS guard (diagnostics, no hardware watch): <dir>/guard "<hex addr>" -> PAGE_GUARD on that page at the next point A;
  * the first access (any thread) is recorded (rip, data address, registers, rbp chain) and printed as PFGUARD at the next pass. */
+#ifdef _WIN32 /* VEH single-stepping and PAGE_GUARD: Windows only */
 static volatile uintptr_t pg_page; static volatile LONG pg_hit; static CONTEXT pg_ctx; static uintptr_t pg_addr, pg_rw; static DWORD pg_tid;
 static uint64_t pg_chain[8];
 static volatile DWORD pg_step_tid; static uintptr_t pg_arm_page; static volatile LONG pg_reads;
@@ -3788,6 +3946,10 @@ static void pg_arm(uintptr_t a) {
     if (!VirtualProtect((void *)pg_page, 4096, mbi.Protect | PAGE_GUARD, &old)) { printf("PFGUARD %llx: protect failed%c", (unsigned long long)a, 10); pg_page = 0; }
     else printf("PFGUARD armed %llx (prot %lx) at pass %u%c", (unsigned long long)a, (unsigned long)mbi.Protect, pose_pass, 10);
 }
+#else
+static void pg_report(void) {}
+static void pg_arm(uintptr_t a) { (void)a; }
+#endif
 
 static uint64_t few_world; static int few_test = -1, few_mod; static uint32_t few_saved; /* F57 LBP3_60FPS_FEWTEST=1: frontend world frame +1 in the extra frame (diagnostic) */
 static void findv_print(char tag);
@@ -4996,7 +5158,6 @@ static int bonedump_left;
 static int mem_readable(uint64_t a, size_t len) {
     if (a < 0x10000 || (a & 7)) return 0;
     if (memq && runtime_memory_is_readable((uintptr_t)a, len)) { ++memq_fast; return 1; }
-#ifdef _WIN32
     const double t0 = log_stats ? now_ms() : 0.0;
     ++memq_slow;
     MEMORY_BASIC_INFORMATION mbi;
@@ -5005,10 +5166,6 @@ static int mem_readable(uint64_t a, size_t len) {
     if (!got) return 0;
     if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || !mbi.Protect) return 0;
     return a + len <= (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize;
-#else
-    (void)len;
-    return 0;
-#endif
 }
 static void dump_region(uint64_t a, uint32_t len) {
     if (!mem_readable(a, len)) return;
@@ -5668,12 +5825,14 @@ static unsigned b4h_want, b4h_have; static char b4h_kind[64];
 static struct { uint64_t a; size_t len; uint32_t *copy; } b4h_reg[64]; static unsigned b4h_nreg;
 static struct { uint64_t a; uint32_t last, step; uint8_t isf, ok; } *b4h_c; static size_t b4h_nc, b4h_capc;
 static void b4h_free(void) { for (unsigned i = 0; i < b4h_nreg; ++i) free(b4h_reg[i].copy); b4h_nreg = 0; free(b4h_c); b4h_c = NULL; b4h_nc = b4h_capc = 0; }
+#ifdef _WIN32 /* used by the B4HEAP region scan below, Windows only */
 static int b4h_stepf(uint32_t x0, uint32_t x1, uint32_t *step) {
     float f0, f1; memcpy(&f0, &x0, 4); memcpy(&f1, &x1, 4);
     const float d = f1 - f0;
     if (!isfinite(f0) || !isfinite(f1) || fabsf(f0) > 1e6f || fabsf(d) < 1e-4f || fabsf(d) > 2.0f) return 0;
     memcpy(step, &d, 4); return 1;
 }
+#endif
 static void b4b_heap_present(char kind) {
     if (!b4h_want) return;
 #ifdef _WIN32
@@ -5869,7 +6028,7 @@ static void run_mid(uint64_t game, float alpha, int objects, double t_start) {
     if (hide_cut && !f117_hide_pass && ++cut_hide_n <= 200) printf("LBP3 60fps: CUTHIDE: camera cut at %.1f: extra frame drawn, not shown%c", now_ms(), 10);
     if (extra_unshown || hide_cut) lbp3gpu_discard_next_flip(do_flip); /* G, I, J: submitted, never presented */
     else flip_rate_extra();
-    FlipState fs;
+    FlipState fs = {0};
     probe_at(EX_FLIP, 0);
     held_before(EX_FLIP);
     if (hide_flip) flip_state_save(&fs); /* G..S: the game does not see this flip */
@@ -7802,6 +7961,7 @@ static ABI int lbp3_render_prep_hook(uint64_t game, float alpha) {
     f87_sample(0);
     vr_ex_start = now_ms(); /* lbp3: F94 */
     run_mid(game, alpha, objects, t0);
+    fl_after_extra(); /* lbppc: FLUID60 */
     if (vr_on) { /* main thread per extra, without the flip's wait */
         const double fl = ps_t[3] - ps_t[2];
         vr_ex_sum += now_ms() - vr_ex_start - fl; ++vr_ex_n;
@@ -9061,6 +9221,9 @@ static unsigned ui_comp_mid, ui_comp_words;
 static int comp_dbg; /* LBP3_60FPS_COMPDBG=1: log every component word lerped (COMPW lines) */
 typedef uint64_t (ABI *CompUpdateFn)(uint64_t comp, uint64_t node);
 static void ctr_watch_arm(uint64_t addr);
+#ifndef _WIN32
+__attribute__((unused)) static void ctr_watch_arm(uint64_t addr) { (void)addr; }
+#endif
 static double ctr_watch_at;
 static ABI uint64_t lbp3_comp_update_hook(uint64_t comp, uint64_t node) {
 #ifdef _WIN32
@@ -9797,9 +9960,7 @@ static int f115_install_mvp_log(unsigned char *stubs) { /* 48 bytes per site */
         emit_jump(c + 33, (const void *)lbp3_f115_mvp_hook);
         if (retarget_call(s, c)) ++n;
     }
-#ifdef _WIN32
     DWORD old; VirtualProtect(stubs, 0x1000, PAGE_EXECUTE_READ, &old); FlushInstructionCache(GetCurrentProcess(), stubs, 0x1000);
-#endif
     return n;
 }
 /* UIMENU, second part: overlay menus (the pause menu) are gooey layers of the UI manager update 0x52d720(*0x119a588)
@@ -9931,9 +10092,7 @@ static int b6_install_age(void) {
         c[k++] = 0xe9; { const int32_t r = (int32_t)back; memcpy(c + k, &r, 4); k += 4; }
     }
     unsigned char *hook = emit_jump(st + 0x100, (const void *)lbp3_cb_draw_hook);
-#ifdef _WIN32
     DWORD old; VirtualProtect(st, 0x1000, PAGE_EXECUTE_READ, &old); FlushInstructionCache(GetCurrentProcess(), st, 0x1000);
-#endif
     for (int i = 0; i < 3; ++i) {
         const int32_t r = (int32_t)((int64_t)(uintptr_t)(st + 64 * i) - (int64_t)(uintptr_t)(g + site[i] + 5));
         uint8_t j[5] = {0xe9}; memcpy(j + 1, &r, 4);
@@ -10194,7 +10353,8 @@ static ABI void lbp3_popit_draw_hook(uint64_t gooey) {
                 if (k == 0) { /* lbp3: B5-POPIT diagnostics */
                     if (!affine) ++b5_pp_aff; else if (!consecutive || !prevs[slot].valid[k]) ++b5_pp_nocons; else if (!memcmp(&prevs[slot].v[k], &v, sizeof(Mat16))) ++b5_pp_same;
                     else { const float *a0 = prevs[slot].v[k].m; const float d0[3] = {v.m[12] - a0[12], v.m[13] - a0[13], v.m[14] - a0[14]}; const float l0 = len3(d0);
-                           if (l0 >= cut_distance) ++b5_pp_far; if (l0 > b5_pp_max) b5_pp_max = l0;
+                           if (l0 >= cut_distance) ++b5_pp_far;
+                           if (l0 > b5_pp_max) b5_pp_max = l0;
                            if (b5_ppdbg) printf("B5PP p%u gooey %llx dV %.1f scale %.4f%c", pose_pass, (unsigned long long)gooey, l0, m->m[0], 10); }
                 }
                 if (affine && consecutive && prevs[slot].valid[k] && memcmp(&prevs[slot].v[k], &v, sizeof(Mat16))) {
@@ -10730,11 +10890,9 @@ static void tp_state_probe_install(void) {
     unsigned char *stub = alloc_near(4096);
     if (!stub) return;
     emit_jump(stub, (const void *)tp_state_probe);
-#ifdef _WIN32
     DWORD old;
     VirtualProtect(stub, 4096, PAGE_EXECUTE_READ, &old);
     FlushInstructionCache(GetCurrentProcess(), stub, 4096);
-#endif
     int n = 0;
     for (uint32_t i = 0x1000; i < 0xe00000; ++i) {
         if (g[i] != 0xe8) continue;
@@ -10770,11 +10928,9 @@ static void tp_guard_install(void) {
     unsigned char *stub = alloc_near(4096);
     if (!stub) return;
     emit_jump(stub, (const void *)tp_script_state_hook);
-#ifdef _WIN32
     DWORD old;
     VirtualProtect(stub, 4096, PAGE_EXECUTE_READ, &old);
     FlushInstructionCache(GetCurrentProcess(), stub, 4096);
-#endif
     if (retarget_call(TP_SCRIPT_STATE_CALL, stub)) {
         if (tp_guard_ms < 0) printf("LBP3: TELEPORT guard on: script kills of player 1 ignored after a teleport until the level changes\n");
         else printf("LBP3: TELEPORT guard on: script kills of player 1 ignored for %d ms after a teleport\n", tp_guard_ms);
@@ -11642,10 +11798,8 @@ void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
         printf("LBP3 60fps: hook out of range\n");
         exit(1);
     }
-#ifdef _WIN32
     DWORD old2;
     VirtualProtect(blk, 0x10000, PAGE_EXECUTE_READWRITE, &old2);
-#endif
     call_phase = blk;                                   /* +0: phase byte (1 = extra frame) */
     call_counts = (volatile uint64_t (*)[4])(blk + 64); /* +64: counters */
     /* Calls the extra frame skips, see extra_skip_calls: cmp byte [rip+phase], 1; je skip;
@@ -11683,6 +11837,18 @@ void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
             } else printf("LBP3 60fps: FLIPSKIP 0x%lx is not a rel32 call\n", site);
             q = *e ? e + 1 : e;
         }
+    }
+    /* lbppc: FLUID60 (see fl_system_call): the fluid system's call, jmp [rip+0] to fl_system_call (blk+0xec00) */
+    /* On by default as in PR #35. PR notes the burning object can flicker on some extra frames (missing draw)
+     * even without FLUID60 (more often without it: 7/60 vs 2/60 in PR tests; 0/120 at 30fps). */
+    fl_on = !((v = getenv("LBPPC_60FPS_FLUID")) && *v == '0');
+    if (fl_on) {
+        unsigned char *c = blk + 0xec00;
+        c[0] = 0xff; c[1] = 0x25; const int32_t r0 = 0; memcpy(c + 2, &r0, 4);
+        const uint64_t w = (uint64_t)(uintptr_t)fl_system_call; memcpy(c + 6, &w, 8);
+        fl_on = fl_code_ok() && retarget_call(FL_SYS_CALL, c);
+        printf("LBP3 60fps: FLUID60: %s%c", fl_on ? "the fire, gas and smoke step once per pass; extra frames draw a copy of the last real frame's (LBPPC_60FPS_FLUID=0 off)"
+                                                    : "code not as expected: off", 10);
     }
     if (b5_scene) { /* lbp3: B5-CULL SCENELIST: the scene draw's list readers (see b5_gate); all six sites or none */
         uint64_t tg[B5_NSITES];
@@ -12617,17 +12783,3 @@ int runtime_lbp3_report_context(char *out, size_t size) {
                       fc.on, fc.pos[0], fc.pos[1], fc.pos[2], fc.yaw, fc.pitch);
     return n;
 }
-#else /* !_WIN32: lbppc (merge step S1) */
-void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
-    (void)image; (void)size;
-    if (getenv("LBP3_60FPS") || getenv("LBP3_FREECAM")) printf("LBP3 60fps: not in the Linux build yet (nothing installed)\n");
-}
-void runtime_lbp3_place(char *details, size_t details_size, char *state, size_t state_size) {
-    if (details && details_size) details[0] = 0;
-    if (state && state_size) state[0] = 0;
-}
-int runtime_lbp3_report_context(char *out, size_t size) {
-    if (out && size) out[0] = 0;
-    return 0;
-}
-#endif

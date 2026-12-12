@@ -97,6 +97,11 @@ public:
     /// Flushes any GPU modified buffer in the logical page range back to CPU memory.
     void ReadMemory(VAddr device_addr, u64 size, bool is_write = false, bool assume_locks = false);
 
+    /// Copies the pages of the range that are current in the GPU (GPU-modified and not CPU-modified
+    /// since) back to CPU memory, and marks them clean. Returns the bytes copied. Used by
+    /// lbppc_fluid_cpu.cpp to make a buffer the CPU will read match what the GPU would have read.
+    u64 DownloadGpuOnly(VAddr device_addr, u64 size);
+
     /// Finds a buffer for the specified region.
     [[nodiscard]] std::pair<const Buffer*, u64> ObtainBuffer(VAddr device_addr, u32 size,
                                                              bool is_written,

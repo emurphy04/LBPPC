@@ -20,6 +20,7 @@
  * Buttons go to player 1's pad while a poppet is open (modes 1-3): left = Cross, right = Square, middle = Triangle,
  * back = Circle, wheel = d-pad up / down (one press per notch).
  * LBP3_MOUSE=0 turns it off; LBP3_MOUSEDBG=1/2 logs (2: every finger move), 3 also scans the poppet. */
+#define _GNU_SOURCE /* compat_posix.h/compat_60fps_posix.h on Linux: process_vm_readv, CPU_SET, setenv */
 #include "runtime.h"
 #include "gpu/lbp3gpu.h"
 #include <math.h>
@@ -31,9 +32,13 @@
 #include <time.h>
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include "compat_posix.h"
+#include "compat_60fps_posix.h"
 #endif
-/* lbppc (merge step X1): Windows only, as the 60 fps file that calls it (runtime_lbp3_60fps.c); empty elsewhere. */
-#ifdef _WIN32
+/* The hooks are called by runtime_lbp3_60fps.c (installed with the 60 fps mode, and with the standalone free-camera
+ * hooks). Only the RINGGUARD diagnostics and the VirtualQuery fallback in rd_ok were Win32-specific; the latter is
+ * supplied over /proc/self/maps by compat_60fps_posix.h on Linux. */
 
 #define RD64(a) (*(volatile uint64_t *)(uintptr_t)(a))
 #define RD32(a) (*(volatile uint32_t *)(uintptr_t)(a))
@@ -79,14 +84,10 @@ static double ms_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &
 static int rd_ok(uint64_t a, uint64_t n) {
     if (a < 0x10000) return 0;
     if (runtime_memory_is_readable((uintptr_t)a, n)) return 1;
-#ifdef _WIN32
     MEMORY_BASIC_INFORMATION mbi;
     if (!VirtualQuery((const void *)(uintptr_t)a, &mbi, sizeof(mbi))) return 0;
     if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || !mbi.Protect) return 0;
     return a + n <= (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize;
-#else
-    return 0;
-#endif
 }
 static int finite4(const float *v) { for (int i = 0; i < 4; ++i) if (!isfinite(v[i]) || fabsf(v[i]) > 1e7f) return 0; return 1; }
 
@@ -560,6 +561,7 @@ static void tt_log(const char *tag) { /* LBP3_B1CREATE_TETHDBG=1: the line's end
            tag[0] == 'R' ? tt.t : lbp3_60fps_delay_t(), f[0], f[1], e, f[4 * e], f[4 * e + 1], e, p ? p[4 * e] : 0.0f, p ? p[4 * e + 1] : 0.0f,
            f[4 * (n - 1)], f[4 * (n - 1) + 1], tt.cur_mod, tt.pv_mod, tt.have_a, tt.have_b);
 }
+#ifdef _WIN32
 /* F62e RINGGUARD (diagnostics, LBP3_MOUSE_RINGGUARD=<passes>): software PAGE_GUARD read/write watch (not a hardware
  * watch) on the cursor point set's pages while a brush is held and moving, separately in the extra frame (Eb..Ee) and the
  * real frame (Rb..Re). Every access inside [pts, pts + 3072) or [set, set + 0x40) is logged once per (rip, frame kind):
@@ -638,6 +640,11 @@ static void rgd_arm(char kind, int on) {
         rgd_n = 0;
     }
 }
+#else /* !_WIN32: the RINGGUARD watch rides on vectored exceptions and PAGE_GUARD, which Linux lacks.
+       * The diagnostics stay a Windows tool; the hooks behave as with LBP3_MOUSE_RINGGUARD unset. */
+static int rgd_phase;
+static void rgd_arm(char kind, int on) { (void)kind; (void)on; }
+#endif
 static void ring_dbg(const char *tag) {
     if (dbg < 3) return;
     const uint64_t set = lbp3_mouse_cursor_set;
@@ -1209,4 +1216,3 @@ ABI __m128 lbp3_mouse_vel_hook(uint64_t obj, uint32_t mask, int submode, int *ki
     return r;
 }
 void lbp3_mouse_init(unsigned char *image) { img = image; }
-#endif /* _WIN32 */

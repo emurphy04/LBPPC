@@ -166,6 +166,9 @@ add_custom_target(host_shaders DEPENDS ${SHADER_HEADERS})
 file(GLOB_RECURSE VIDEO_CORE CONFIGURE_DEPENDS shadps4/video_core/*.cpp)
 file(GLOB_RECURSE RECOMPILER CONFIGURE_DEPENDS shadps4/shader_recompiler/*.cpp)
 list(FILTER VIDEO_CORE EXCLUDE REGEX "renderdoc\\.cpp$")
+# lbppc: the fluid steps on the CPU match the GPU bit for bit only without fused multiply-adds.
+set_source_files_properties(shadps4/video_core/renderer_vulkan/lbppc_fluid_cpu.cpp
+                            PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 # lbp3 (merge M-R7): their video recording (vk_record.cpp, shim/lbp3_record*.cpp) is in; off unless lbppc.ini
 # recording=1 (the menu's Recording page).
 

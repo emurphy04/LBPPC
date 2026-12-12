@@ -22,9 +22,10 @@ MINGW*|MSYS*)
         fi
     done
     cmake -S gpu -B out/gpu -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBB_PGO=off \
-        -DBB_LTO="${BB_LTO:-OFF}" -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ >/dev/null
+        -DBB_LTO="${BB_LTO:-OFF}" -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
     echo "GPU library and loader: LTO ${BB_LTO:-OFF}"
-    if ! ninja -C out/gpu LBPPC-Game bb-gpu-capabilities bb-fg401-capabilities > out/gpu-build.log 2>&1; then
+    # Stream Ninja's progress to stdout while keeping the full log on disk.
+    if ! ninja -C out/gpu LBPPC-Game bb-gpu-capabilities bb-fg401-capabilities 2>&1 | tee out/gpu-build.log; then
         grep -v '^\[' out/gpu-build.log | tail -40 >&2
         echo 'Build failed (full log: out/gpu-build.log)' >&2; exit 1
     fi
@@ -73,11 +74,18 @@ for patch in gpu/patches/fsr-vulkan/*.patch; do
         git -C gpu/third_party/fsr-vulkan apply "$PWD/$patch"
     fi
 done
+# Upstream 0.2.0 builds the Vulkan memory allocator (and other GPU-only headers) into /opt/deps in CI.
+# A local checkout can install the same sources under ~/.local/share/LBPPC-deps; use them when present.
+cmake_prefix=()
+if [[ -d "$HOME/.local/share/LBPPC-deps" ]]; then
+    cmake_prefix+=("-DCMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH:-$HOME/.local/share/LBPPC-deps}")
+fi
 cmake -S gpu -B out/gpu -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBB_PGO="$pgo" \
-    -DBB_LTO="${BB_LTO:-ON}" -DBB_PGO_DIR="$PWD/pgo" >/dev/null
+    -DBB_LTO="${BB_LTO:-ON}" -DBB_PGO_DIR="$PWD/pgo" "${cmake_prefix[@]}"
 echo "GPU library: PGO $pgo, LTO ${BB_LTO:-ON}"
 # A failed GPU build must stop here: an older libbbgpu.so would otherwise be used silently.
-if ! ninja -C out/gpu bbgpu > out/gpu-build.log 2>&1; then
+# Stream Ninja's progress to stdout while keeping the full log on disk.
+if ! ninja -C out/gpu bbgpu 2>&1 | tee out/gpu-build.log; then
     grep -v '^\[' out/gpu-build.log | tail -40 >&2
     echo 'GPU library build failed (full log: out/gpu-build.log)' >&2; exit 1
 fi
@@ -96,9 +104,9 @@ echo "Built $PWD/out/LBPPC-Game"
 # GPU check for run.sh (live_resolution=auto): links only the Vulkan loader.
 "$CC" -std=c11 -O2 -Wall -Wextra -Werror "${includes[@]}" tools/gpu_capabilities.c "${libraries[@]}" -o out/bb-gpu-capabilities
 if [[ ${1:-} == --test ]]; then
-    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_pad.c src/runtime_input_config.c src/runtime_motion.c src/runtime_mouse_touch.c -lm "${libraries[@]}" -o out/pad-test
+    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_pad.c src/runtime_input_config.c src/runtime_motion.c src/runtime_motion_linux.c src/runtime_mouse_touch.c -lm "${libraries[@]}" -o out/pad-test
     out/pad-test
-    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_pad_triggers.c src/runtime_input_config.c src/runtime_motion.c src/runtime_mouse_touch.c -lm "${libraries[@]}" -o out/pad-triggers-test
+    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_pad_triggers.c src/runtime_input_config.c src/runtime_motion.c src/runtime_motion_linux.c src/runtime_mouse_touch.c -lm "${libraries[@]}" -o out/pad-triggers-test
     out/pad-triggers-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_input_config.c src/runtime_input_config.c "${libraries[@]}" -o out/input-config-test
     out/input-config-test
