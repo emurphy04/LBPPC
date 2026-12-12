@@ -48,6 +48,34 @@ if __name__ == '__main__':
         sys.exit(0)
 
 import lbppc_core as core  # noqa: E402  (the shared settings, game check and launch environment; no Tk here)
+
+def _direct_launch_play():
+    """--play: start the game with saved settings and no launcher window."""
+    settings = core.load_settings()
+    state, detail = core.check_game(settings.get('game', ''), settings.get('update') or None)
+    if state not in ('ready', 'warn'):
+        print(f'LBPPC: cannot start game ({state}): {detail}', file=sys.stderr)
+        print('Open the launcher to configure/fix the game folder.', file=sys.stderr)
+        return 2
+    auth = core.lbppc_signin.Account(load=lambda: settings.get('lbppc_signin'),
+                                     save=lambda value: (settings.__setitem__('lbppc_signin', value), core.save_settings(settings)))
+    warnings = []
+    try:
+        env, _scrub = core.game_environment(settings, None, warn=warnings.append, auth=auth)
+    except (core.online_accounts.AccountError, core.lbppc_signin.SignInError) as error:
+        print(f'LBPPC: online error: {error}', file=sys.stderr)
+        return 2
+    except (OSError, ValueError) as error:
+        print(f'LBPPC: could not start: {error}', file=sys.stderr)
+        return 2
+    for line in warnings:
+        print(line, file=sys.stderr)
+    command = [sys.executable, '--script'] if FROZEN else [sys.executable]
+    update = settings.get('update')
+    command += [str(core.ROOT / 'run.py'), settings['game'], *(['--update', update] if update else [])]
+    proc = subprocess.Popen(command, cwd=core.ROOT, env=env)
+    return proc.wait()
+
 from PySide6.QtCore import Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QIcon, QPixmap  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog,
@@ -2526,6 +2554,9 @@ class LauncherWindow(QWidget):
 
 
 def main():
+    args = sys.argv[1:]
+    if '--play' in args:
+        sys.exit(_direct_launch_play())
     # Native Wayland first, then X11 (XWayland) on a desktop without it.
     if sys.platform.startswith('linux') and os.environ.get('WAYLAND_DISPLAY') and not os.environ.get('QT_QPA_PLATFORM'):
         os.environ['QT_QPA_PLATFORM'] = 'wayland;xcb'
@@ -2544,7 +2575,8 @@ def main():
     font.setPointSizeF(10.5)
     app.setFont(font)
     app.setStyleSheet(STYLE)
-    window = LauncherWindow(settings, direct='--play' in sys.argv[1:])
+    direct = any(a in ('--play',) for a in args)
+    window = LauncherWindow(settings, direct=direct)
     window.show()
     sys.exit(app.exec())
 

@@ -19,11 +19,31 @@ appimagetool=${APPIMAGETOOL:-$(command -v appimagetool || true)}
 python=${PYTHON:-python3}
 # A venv made on another machine (a build folder shared with the host, or a different Python) cannot be used here:
 # its packages are for that Python. Make it again when they are not found.
-if [[ -x out/pyenv-linux/bin/python ]] && ! out/pyenv-linux/bin/python -c \
-        'import importlib.util as u; raise SystemExit(not all(u.find_spec(m) for m in ("pip", "PyInstaller", "PIL", "PySide6")))' \
-        >/dev/null 2>&1; then
-    echo 'out/pyenv-linux holds another Python environment: making it again.' >&2
-    rm -rf out/pyenv-linux
+# Also reject a venv whose Python/extensions need a newer glibc than the AppImage target: building the launcher on a
+# rolling distro (new glibc) would bundle .so files that fail to load on older systems (e.g. "GLIBC_2.44 not found").
+glibc_max=${LBPPC_MAX_GLIBC:-2.39}
+if [[ -x out/pyenv-linux/bin/python ]]; then
+    bad=0
+    if ! out/pyenv-linux/bin/python -c \
+            'import importlib.util as u; raise SystemExit(not all(u.find_spec(m) for m in ("pip", "PyInstaller", "PIL", "PySide6")))' \
+            >/dev/null 2>&1; then
+        bad=1
+    else
+        need=$( (objdump -T out/pyenv-linux/bin/python out/pyenv-linux/lib/python*/lib-dynload/*.so 2>/dev/null || true) |
+                grep -o 'GLIBC_2\.[0-9]*' | sort -t. -k2 -n -u | tail -1)
+        if [[ -n $need ]]; then
+            need_minor=${need##*.}
+            max_minor=${glibc_max##*.}
+            if (( need_minor > max_minor )); then
+                echo "out/pyenv-linux Python needs $need (> GLIBC_${glibc_max} target): making it again." >&2
+                bad=1
+            fi
+        fi
+    fi
+    if (( bad )); then
+        echo 'out/pyenv-linux holds another Python environment: making it again.' >&2
+        rm -rf out/pyenv-linux
+    fi
 fi
 [[ -x out/pyenv-linux/bin/python ]] || "$python" -m venv out/pyenv-linux
 out/pyenv-linux/bin/python -m pip install --disable-pip-version-check pyinstaller pillow PySide6-Essentials
@@ -88,9 +108,20 @@ cp -L "$(g++ -print-file-name=libstdc++.so.6)" "$dest/lib/compat/libstdc++.so.6"
 cp -L "$(gcc -print-file-name=libgcc_s.so.1)" "$dest/lib/compat/libgcc_s.so.1"
 echo "$needs" > "$dest/lib/compat/NEEDS"
 echo "C++ library needed: ${needs:-none}"
-glibc=$(objdump -T out/LBPPC-Game out/gpu/libbbgpu.so "$dest"/lib/*.so* 2>/dev/null |
+glibc=$( (objdump -T out/LBPPC-Game out/gpu/libbbgpu.so "$dest"/lib/*.so* 2>/dev/null;           find "$dest" -type f \( -name '*.so' -o -name '*.so.*' -o -name 'python3*' \) -print0 2>/dev/null | xargs -0 -r objdump -T 2>/dev/null) |
         grep -o 'GLIBC_2\.[0-9]*' | sort -t. -k2 -n -u | tail -1)
 echo "Needs glibc: $glibc"
+glibc_max=${LBPPC_MAX_GLIBC:-2.39}
+if [[ -n $glibc ]]; then
+    glibc_minor=${glibc##*.}
+    max_minor=${glibc_max##*.}
+    if (( glibc_minor > max_minor )); then
+        echo "ERROR: packaged binaries need $glibc, but the AppImage target is GLIBC_${glibc_max} max." >&2
+        echo "This usually means the launcher was frozen with a host Python newer than the Docker image (PyInstaller bundles its extensions)." >&2
+        echo "Build/package inside the Ubuntu 24.04 Docker image (packaging/linux/README.md), or set LBPPC_MAX_GLIBC intentionally." >&2
+        exit 1
+    fi
+fi
 
 # The shader list (tools/shader_list.py): recorded pipelines and where their shaders are, no game code. Only one
 # recorded with this game's shader build (the 16 characters after the header; the game refuses another build's).

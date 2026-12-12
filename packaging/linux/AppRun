@@ -1,6 +1,6 @@
 #!/bin/bash
-# LBPPC's AppImage: runs the launcher (opt/lbppc/LBPPC). `--play` goes straight into the game with the launcher's
-# saved settings, for the desktop shortcut the launcher makes or as a Steam launch option.
+# LBPPC's AppImage: runs the launcher (opt/lbppc/LBPPC). `--play` goes straight into the game with the
+# launcher's saved settings, for the desktop shortcut the launcher makes or as a Steam launch option.
 # The program files are read-only inside the AppImage, so the player's files (saves, settings, logs, the prepared
 # game) live in ~/.local/share/LBPPC, or LBPPC_DATA_DIR when that is set. run.py and the launcher both read it.
 HERE="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
