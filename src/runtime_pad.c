@@ -198,6 +198,19 @@ static int keyboard_player(void) {
 static int background_blocked(void) {
     return !lbp3gpu_pad_background() && SDL_WasInit(SDL_INIT_VIDEO) && SDL_GetKeyboardFocus()==NULL;
 }
+/* lbppc: Alt+Enter switches the window between windowed and fullscreen (gpu/shim/window.cpp); its Enter isn't the
+ * game's (Enter is Options by default). Hidden while Alt is held (the keyboard state can have the press before the
+ * window thread has read it) and, after Alt is let go, until that Enter is (bbgpu_alt_enter_held). Under `lock`. */
+static const bool *keys_for_game(const bool *keys) {
+    if (!keys || !(keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_KP_ENTER])) return keys;
+    const int alt=keys[SDL_SCANCODE_LALT] || keys[SDL_SCANCODE_RALT], held=bbgpu_alt_enter_held();
+    if (!alt && !held) return keys;
+    static bool copy[SDL_SCANCODE_COUNT];
+    memcpy(copy,keys,sizeof(copy));
+    if (alt || (held & 1)) copy[SDL_SCANCODE_RETURN]=0;
+    if (alt || (held & 2)) copy[SDL_SCANCODE_KP_ENTER]=0;
+    return copy;
+}
 static void scale_gyro(float gyro[3]) {
     const float sensitivity=lbp3gpu_gyro_sensitivity();
     if (sensitivity!=1.0f) for (int i=0;i<3;++i) gyro[i]*=sensitivity;
@@ -1302,7 +1315,7 @@ static void sample_host(PadData *d) {
     /* Mouse as the touchpad: its left and middle buttons and wheel are the touchpad's, not their bindings'. */
     const int touch_mouse=mouse.captured && cfg->mouse.stick==3;
     /* For the text dialog only controllers count: the keyboard is typing (Space is often Cross), Enter/Esc end it. */
-    host=(HostState){SDL_WasInit(SDL_INIT_VIDEO) && !sampling_for_dialog && p1_keyboard ? SDL_GetKeyboardState(NULL) : NULL, g,
+    host=(HostState){SDL_WasInit(SDL_INIT_VIDEO) && !sampling_for_dialog && p1_keyboard ? keys_for_game(SDL_GetKeyboardState(NULL)) : NULL, g,
         mouse.captured && !sampling_for_dialog ? mouse.buttons & (touch_mouse ? ~(SDL_BUTTON_LMASK|SDL_BUTTON_MMASK) : ~0u) : 0,
         mouse.captured && !touch_mouse && !sampling_for_dialog ? mouse.wheel : 0, 0, 0, {0}, 0};
     /* The free camera (runtime_lbp3_60fps.c, LBP3_FREECAM) holds the keyboard (bit 1) and the controller (bit 2): the
@@ -1609,7 +1622,7 @@ static void sample_local(PadData *d, LocalPlayer *lp) {
     if (background_blocked()) return; /* merge M-R8: background input off, not focused */
     const InputConfig *cfg=active_config();
     static HostState host; /* under `lock`, as sample_host's */
-    host=(HostState){keyboard && SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL,lp->pad,0,0,0,0,{0},0};
+    host=(HostState){keyboard && SDL_WasInit(SDL_INIT_VIDEO) ? keys_for_game(SDL_GetKeyboardState(NULL)) : NULL,lp->pad,0,0,0,0,{0},0};
     host.back_combo=back_combo_wanted(lp->pad,cfg);
     host.back_down=host.back_combo && SDL_GetGamepadButton(lp->pad,SDL_GAMEPAD_BUTTON_BACK);
     find_held_combos(&host,cfg);

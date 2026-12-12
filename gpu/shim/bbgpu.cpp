@@ -503,3 +503,7 @@ extern "C" int bbgpu_input_reload_requested(void) {
     if (!g_window) return 0;
     return g_window->TakeInputReloadRequested();
 }
+
+extern "C" int bbgpu_alt_enter_held(void) {
+    return g_window ? g_window->AltEnterHeld() : 0;
+}

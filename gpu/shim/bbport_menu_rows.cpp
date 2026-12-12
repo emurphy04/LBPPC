@@ -186,7 +186,9 @@ const Row Rows[RowCount] = {
      FitStatus},
     // Display
     {DisplayMode, PageDisplay, "Display mode",
-     "Windowed, a borderless window that fills the screen, or exclusive fullscreen.", ThisSession},
+     "Windowed, a borderless window that fills the screen, or exclusive fullscreen. Alt+Enter switches between "
+     "windowed and fullscreen.",
+     ThisSession},
     {WindowSize, PageDisplay, "Window size",
      "The window's size in windowed mode: the sizes that fit this monitor.", ThisSession},
     {Monitor, PageDisplay, "Monitor", "The monitor the game is shown on.", ThisSession},

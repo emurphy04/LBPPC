@@ -92,6 +92,10 @@ void bbgpu_input_configure(int mouse_mode_available, int32_t toggle_scancode, in
  * thread polls this once per sample() (CFG-008) to know when to re-read input.ini. 0 if no
  * window exists yet. */
 int bbgpu_input_reload_requested(void);
+/* lbppc: Alt+Enter switches the window between windowed and fullscreen. Bit 0 (Enter) and bit 1 (keypad Enter) are
+ * set while the Enter key of that press is still held, so the game doesn't get it once Alt is let go first. Any
+ * thread; 0 if no window exists yet. */
+int bbgpu_alt_enter_held(void);
 /* Number of symbols registered by the vendored libraries (diagnostics). */
 unsigned bbgpu_symbol_count(void);
 #ifdef __cplusplus
