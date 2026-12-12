@@ -339,7 +339,7 @@ private:
     u64 gas_merged_frame = ~0ull;         ///< the frame the gas depth was merged in
     u64 gas_ab_off_frame = ~0ull;         ///< LBPPC_GAS_AB: a dumped frame drawn without the merge
     void F85NoteDraw(const GraphicsPipeline* pipeline); ///< lbp3: lbp3 F85 trace
-    /// lbp3 F103 FILLSKIP (LBP3_FILL_SKIP): 0 off, 1 skip known-identical fills, 2 verify only.
+    /// lbp3 F103 FILLSKIP (LBPPC_FILL_SKIP): 0 off, 1 skip known-identical fills, 2 verify only.
     static u32 F103FillSkipMode();
     void F103FillSkipStats(bool skipped, u64 size);
     void F113MaskSkipStats(bool candidate, bool skipped, u64 size);

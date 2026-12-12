@@ -525,13 +525,14 @@ void CameraMotion::RecordMotion(vk::CommandBuffer cmdbuf, vk::ImageView depth_vi
             return env && env[0] == '1' ? -1.0f : 1.0f;
         }();
         push.mode = object_valid && !Lbp3Toggle::Disabled(1u << 29) ? 1u : 0u;
-        // lbp3 F103 MVSKIP (LBP3_F103_MVSKIP=1 on, default off = always write): the shader's
-        // write-back of the object mark serves only the motion debug view and image dumps.
+        // lbp3 F103 MVSKIP: the shader's write-back of the object mark serves only the motion
+        // debug view and image dumps. lbppc: on by default, as LittleBigPlanet 3 PC 0.1.1's runner set it
+        // (LBP3_F103_MVSKIP=1; LBPPC's run.py never did); LBPPC_F103_MVSKIP=0 always writes.
         static const bool mv_store_always = [] {
-            const char* e = std::getenv("LBP3_F103_MVSKIP");
-            const bool dumps = std::getenv("LBP3_DUMP_TRIGGER") || std::getenv("LBP3_DUMP_FRAMES");
-            const bool skip = e && e[0] == '1' && !dumps;
-            std::printf("F103 MVSKIP: %s (LBP3_F103_MVSKIP)\n", skip ? "on" : "off");
+            const char* e = std::getenv("LBPPC_F103_MVSKIP");
+            const bool dumps = std::getenv("BB_DUMP_TRIGGER") || std::getenv("BB_DUMP_FRAMES");
+            const bool skip = !(e && e[0] == '0') && !dumps;
+            std::printf("F103 MVSKIP: %s (LBPPC_F103_MVSKIP)\n", skip ? "on" : "off");
             return !skip;
         }();
         if (push.mode && (mv_store_always ||
