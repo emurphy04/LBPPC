@@ -360,6 +360,52 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
                          .count(),
                      last_download_bytes);
     };
+    // lbppc: LBPPC_WRITE_FAULT_NO_WAIT=1 (default off; only with LBPPC_WRITE_FAULT_NO_READBACK=1): a guest
+    // thread's write fault on GPU-written memory no longer waits for the command thread. With no readback,
+    // flush_request above only changes page state: the tracker part (GPU bits off, CPU bits on, protection
+    // lifted, for the same window) runs here, on the faulting thread, under the region locks, as
+    // MemoryTracker::InvalidateRegion and ExtendWriteFault already do on this thread. What needs the command
+    // thread is gpu_modified_ranges (not thread-safe): its window is cleared there later, without waiting, and
+    // only for pages the GPU has not written again by then (the command thread drains the draw pipe before a
+    // command, so every GPU write recorded before it is marked); pages written again keep their entries, a
+    // superset that downloads intersect with the tracker's GPU pages. The result is the blocking path's with the
+    // command thread a few draws further behind when the fault came, which the blocking path allows anyway.
+    static const bool no_wait = [] {
+        const char* readback = std::getenv("LBPPC_WRITE_FAULT_NO_READBACK");
+        const char* env = std::getenv("LBPPC_WRITE_FAULT_NO_WAIT");
+        const bool on = env && env[0] == '1' && readback && readback[0] == '1';
+        if (env && env[0] == '1') {
+            std::printf("Write faults: %s (LBPPC_WRITE_FAULT_NO_WAIT)\n",
+                        on ? "GPU-written pages are taken without waiting for the GPU thread"
+                           : "ignored, it needs LBPPC_WRITE_FAULT_NO_READBACK=1");
+        }
+        return on;
+    }();
+    if (no_wait && is_write && !assume_locks) {
+        const u64 arena_page = device_addr >> arena_page_bits;
+        if (arena_page < address_space.size() && address_space[arena_page]) {
+            constexpr u64 WindowSize = 512_KB;
+            const VAddr page_start = arena_page << arena_page_bits;
+            const VAddr page_end = page_start + arena_page_size;
+            const VAddr window_start =
+                std::max<VAddr>(Common::AlignDown(device_addr, WindowSize), page_start);
+            const VAddr window_end = std::min<VAddr>(
+                std::max<VAddr>(window_start + WindowSize, device_addr + size), page_end);
+            memory_tracker->UnmarkRegionAsGpuModified(window_start, window_end - window_start, true);
+            memory_tracker->MarkRegionAsCpuModified(device_addr, size);
+            BbStats::fault_readbacks.fetch_add(1, std::memory_order_relaxed);
+            liverpool->SendCommand([this, window_start, window_end] {
+                for (VAddr page = window_start; page < window_end; page += BYTES_PER_PAGE) {
+                    const u64 length = std::min<u64>(BYTES_PER_PAGE, window_end - page);
+                    if (!memory_tracker->IsRegionGpuModified(page, length)) {
+                        gpu_modified_ranges.Subtract(page, length);
+                    }
+                }
+            });
+            return;
+        }
+        // No arena there (not expected for a GPU-written page): the blocking path below.
+    }
     if (assume_locks) {
         flush_request();
     } else {
