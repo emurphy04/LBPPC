@@ -380,24 +380,8 @@ void PS4_SYSV_ABI sceGnmDingDong(u32 gnm_vqid, u32 next_offs_dw) {
         return;
     }
 
-    // lbppc (freeze): LBPPC_DINGDONG_NO_GATE=1 (default off): a compute-queue doorbell does not wait at the submit
-    // gate (sceGnmSubmitDone with the GPU busy) for every queue to go idle. On a PS4 a doorbell never waits. With
-    // the gate, a doorbell after SubmitDone waits for the graphics stream, and when that stream waits (WAIT_REG_MEM)
-    // on a word only this doorbell's dispatches lead to (LBP3's compute-queue / SPU job chain), neither moves:
-    // the frozen game. The gate guards no state of the compute path: SubmitAsc reads the ring in guest memory
-    // (no copy buffer), asc_next_offs_dw stays under m_submit_lock, and the queues take submissions at any time.
-    static const bool no_gate = [] {
-        const char* env = std::getenv("LBPPC_DINGDONG_NO_GATE");
-        const bool on = env && env[0] == '1';
-        if (on) {
-            std::printf("Submit gate: compute-queue doorbells do not wait at it (LBPPC_DINGDONG_NO_GATE=1)\n");
-        }
-        return on;
-    }();
     std::scoped_lock lk{m_submit_lock};
-    if (!no_gate) {
-        WaitGpuIdle(LbppcCpWatch::GateCaller::DingDong);
-    }
+    WaitGpuIdle(LbppcCpWatch::GateCaller::DingDong);
 
     if (DebugState.ShouldPauseInSubmit()) {
         DebugState.PauseGuestThreads();
