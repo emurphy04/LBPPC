@@ -100,6 +100,19 @@ int main() {
     U::Support none{.fsr3 = true, .fsr4 = false, .dlss = false};
     assert(!U::Unavailable(U::Off, none) && !U::Unavailable(U::Fsr1, none) && !U::Unavailable(U::Fsr3, none));
     assert(std::strstr(U::Unavailable(U::Fsr4, none), "Radeon RX 9000"));
+    // #127: an RX 9000 without FSR 4 is told to update its driver; every other GPU keeps the GPU requirement.
+    assert(!std::strcmp(U::Fsr4Reason(0x1002, "AMD Radeon RX 9070 XT"), U::Fsr4NeedsDriver));
+    assert(!std::strcmp(U::Fsr4Reason(0x1002, "AMD Radeon RX 9060 XT"), U::Fsr4NeedsDriver));
+    assert(!std::strcmp(U::Fsr4Reason(0x1002, "AMD Radeon RX 7900 XTX"), U::Fsr4NeedsRx9000));
+    assert(!std::strcmp(U::Fsr4Reason(0x10de, "NVIDIA GeForce RTX 4090"), U::Fsr4NeedsRx9000));
+    assert(!std::strcmp(U::Fsr4Reason(0x8086, "Intel(R) HD Graphics 620"), U::Fsr4NeedsRx9000));
+    assert(std::strstr(U::Fsr4NeedsDriver, "update the AMD driver"));
+    {
+        U::Support rx9070 = none;
+        rx9070.fsr4_reason = U::Fsr4Reason(0x1002, "AMD Radeon RX 9070 XT");
+        assert(!std::strcmp(U::Unavailable(U::Fsr4, rx9070), U::Fsr4NeedsDriver));
+        assert(U::Effective(U::Fsr4, rx9070) == U::Fsr3);
+    }
     assert(std::strstr(U::Unavailable(U::Dlss, none), "NVIDIA RTX"));
     none.dlss_reason = "the DLSS files are not installed";
     assert(!std::strcmp(U::Unavailable(U::Dlss, none), "the DLSS files are not installed"));

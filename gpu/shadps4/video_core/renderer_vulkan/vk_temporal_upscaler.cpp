@@ -13,9 +13,11 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <tuple>
 
 #include <vk_mem_alloc.h>
 
+#include "bbport_fsr41_ui.h"
 #include "bbport_settings.h"
 #include "bbport_toggles.h"
 #include "ffx_vk_portable.h"
@@ -288,9 +290,27 @@ void TemporalUpscaler::ResolveLbpChoice() {
     support.fsr4 = int8 || s.fsr411_supported.load() || fsr41;
     // 0.2.0: players see the GPU requirement, the same reason as the in-game menu's (the INT8 model's files are not
     // shipped, so "not installed" told them nothing they could act on); the files case goes to the log.
-    support.fsr4_reason = "needs an AMD Radeon RX 9000 GPU";
+    // #127: on an RX 9000 the GPU is right and the driver lacks the FSR 4.1.x provider: update the driver.
+    const auto properties = instance.GetPhysicalDevice().getProperties();
+    support.fsr4_reason = LbpUpscaling::Fsr4Reason(instance.GetVendorID(), properties.deviceName.data());
     if (int8_gpu && !int8_files && !support.fsr4) {
         std::printf("Upscalers: FSR 4 INT8 model files not found: FSR 4 not offered\n");
+    }
+    if (!support.fsr4) {
+        // What each FSR 4.1 route's check found (vk_fsr4.cpp fsr41_status, the FSR 4.1 menu's Support column).
+        std::string routes;
+        for (const auto& [version, backend, name] :
+             {std::tuple{1, int(BbSettings::Fsr411Vulkan), "4.1.2 Vulkan"}, std::tuple{1, int(BbSettings::Fsr411Dx12), "4.1.2 DX12"},
+              std::tuple{0, int(BbSettings::Fsr411Dx12), "4.1.1 DX12"}, std::tuple{0, int(BbSettings::Fsr411Vulkan), "4.1.1 Vulkan"}}) {
+            int status = s.fsr41_status[version][backend].load();
+            if (status < 0 || status > 8) {
+                status = 5;
+            }
+            routes += std::string(routes.empty() ? "" : "; ") + name + ": " +
+                      Fsr41Ui::texts[0][Fsr41Ui::Supported + status];
+        }
+        std::printf("Upscaler: FSR 4 unavailable: %s (%s; %s)\n", support.fsr4_reason, properties.deviceName.data(),
+                    routes.c_str());
     }
     support.dlss = s.dlss_supported.load();
     static std::string dlss_reason;
@@ -308,7 +328,6 @@ void TemporalUpscaler::ResolveLbpChoice() {
         }
         // 0.2.0-beta2: the GPU this session uses, for the default Upscaler (scripts/upscaling_env.py default_choice:
         // FSR 4 only on an AMD GPU).
-        const auto properties = instance.GetPhysicalDevice().getProperties();
         std::fprintf(f, "gpu_vendor=0x%04x\ngpu=%s\n", unsigned(instance.GetVendorID()),
                      properties.deviceName.data());
         std::fclose(f);
