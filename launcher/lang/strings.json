@@ -742,5 +742,7 @@
  "{severity} ({code}): {headline}",
  "{headline} ({code})",
  "{problem} Click Set up... for what to do.",
- "Also: {problem}"
+ "Also: {problem}",
+ "Share my shader list to help other players",
+ "Sends which game shaders this PC used and with which settings. No personal data, file paths or account name."
 ]
