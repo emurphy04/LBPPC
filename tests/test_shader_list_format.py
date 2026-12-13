@@ -128,6 +128,17 @@ class ListTest(unittest.TestCase):
             lst, left_out = self.spoiled(lambda l: l.locations.update({X.PROGRAMS['fragment']: (path, b'\1' * 20, 0)}))
             self.assertEqual(len(lst.locations), 1, what)
 
+    def test_gunzip_limited(self):
+        import gzip
+        self.assertEqual(F.gunzip_limited(gzip.compress(self.data)), self.data)
+        bomb = gzip.compress(bytes(F.MAX_UPLOAD_BYTES + 1))  # about 8 KB that would unpack to 8 MiB + 1
+        self.assertLess(len(bomb), 64 << 10)
+        for bad in (bomb, gzip.compress(self.data)[:-9], gzip.compress(self.data) + b'x', b'not gzip'):
+            with self.assertRaises(F.ListError):
+                F.gunzip_limited(bad)
+        with self.assertRaises(F.ListError):
+            F.gunzip_limited(gzip.compress(self.data), limit=len(self.data) - 1)
+
     def test_cache_form(self):
         """A cache file's meta (walker, slack, trailer) parses to the list form."""
         listed, perm = X.meta(X.FRAGMENT, 7, 0)

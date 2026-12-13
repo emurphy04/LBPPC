@@ -65,6 +65,9 @@ class Server:
                 if owner.status != 200:
                     self.reply(owner.status, b'{}', 'application/json')
                     return
+                if (self.headers.get('Content-Encoding') or '') == 'gzip':
+                    body = F.gunzip_limited(body)
+                    owner.uploads[-1] = (self.headers, body)
                 lst, _ = F.read(body, max_bytes=F.MAX_UPLOAD_BYTES)
                 n = sum(lst.counts().values())
                 self.reply(200, json.dumps({'accepted': n, 'new': n}).encode(), 'application/json')
@@ -198,7 +201,7 @@ class ShareTest(unittest.TestCase):
         write_cache(self.user)
         self.assertIn('1 of 1 parts', self.share())
         headers, body = self.server.uploads[0]
-        self.assertEqual(headers['Content-Type'], 'application/octet-stream')
+        self.assertEqual((headers['Content-Type'], headers['Content-Encoding']), ('application/octet-stream', 'gzip'))
         self.assertEqual((headers['X-LBPPC-Version'], headers['X-LBPPC-List-Format']), ('0.2.1', str(F.FORMAT)))
         self.assertNotIn('Cookie', headers)
         lst, left_out = F.read(body)

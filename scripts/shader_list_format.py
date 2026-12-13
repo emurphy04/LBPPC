@@ -25,6 +25,7 @@ File layout (little-endian):
 """
 import re
 import struct
+import zlib
 
 FORMAT = 3  # the 3 of LBPSLST3; list.json's "format"
 MAGIC = b'LBPSLST%d' % FORMAT
@@ -32,7 +33,8 @@ MAGIC = b'LBPSLST%d' % FORMAT
 # Caps. A whole game's list is expected well under them (0.2.0-beta3's recorded route: 8.5 MB, 797 metadata, 857
 # pipelines; a long session's cache about 1,200 / 1,300).
 MAX_LIST_BYTES = 128 << 20   # a published list
-MAX_UPLOAD_BYTES = 8 << 20   # one contribution (the upload protocol's cap)
+MAX_UPLOAD_BYTES = 8 << 20   # one contribution (the upload protocol's cap), as a list file
+MAX_GZIP_UPLOAD_BYTES = 2 << 20  # one contribution sent gzip-compressed (lists compress 20-40x)
 MAX_LOCATIONS = 16384
 MAX_METAS = 32768
 MAX_KEYS = 65536
@@ -537,6 +539,21 @@ def write(lst):
     for perm, blob in sorted(lst.sharps.items()):
         out += struct.pack('<Q', perm) + b(blob)
     return bytes(out)
+
+
+def gunzip_limited(data, limit=MAX_UPLOAD_BYTES):
+    """A gzip body (one member) unpacked to at most `limit` bytes, never more in memory than that: a body that would
+    unpack larger (a zip bomb), is damaged or has bytes after its end raises ListError."""
+    inflate = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        out = inflate.decompress(data, limit + 1)
+    except zlib.error as error:
+        raise ListError(f'not gzip: {error}') from None
+    if len(out) > limit or inflate.unconsumed_tail:
+        raise ListError(f'unpacks to more than {limit} bytes')
+    if not inflate.eof or inflate.unused_data:
+        raise ListError('the gzip data is cut short or has bytes after its end')
+    return out
 
 
 def header_build(data):

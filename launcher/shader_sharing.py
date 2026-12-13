@@ -12,14 +12,17 @@ Sharing (opt-in, launcher.json diagnostics share_shaders, off by default): after
 makes a contribution from the player's shader cache with the tool's own code (scripts/shader_list_cache.py: which
 game shaders this PC used and with which settings, where they are in the game files; no shader code, no file paths,
 no names), and uploads only entries it has not uploaded before (user/shader-lists/uploaded.txt: a digest per entry).
-Uploads are POST <base>/upload, one list file each (at most 8 MiB, so a large contribution goes in parts), with the
-launcher's version and the list format in headers, no cookies, no account. Offline, or the server refusing: nothing
+Uploads are POST <base>/upload, one list file each (at most 8 MiB unpacked, so a large contribution goes in parts),
+sent gzip-compressed (Content-Encoding: gzip, at most 2 MiB), with the launcher's version and the list format in
+headers, no cookies, no account. Offline, or the server refusing: nothing
 is said and nothing is retried until the next session.
 
 The server: server/linux/shader-lists in the accounts worktree (its README), protocol shaders/v1:
     GET  /list.json -> {"format", "serial", "sha256", "size", "url", "entries", "contributors"[, "build"]} or 404
-    POST /upload    -> 200 {"accepted": n, "new": m} | 400 invalid | 413 too large | 415 format | 429 slow down
+    POST /upload    (body raw, or Content-Encoding: gzip)
+                    -> 200 {"accepted": n, "new": m} | 400 invalid | 413 too large | 415 format | 429 slow down
 """
+import gzip
 import hashlib
 import json
 import os
@@ -357,11 +360,12 @@ def upload(parts, version, base=BASE_URL, timeout=TIMEOUT):
     asks to wait for (429) or cannot be reached for (Error)."""
     results = []
     for data in parts:
-        if len(data) > F.MAX_UPLOAD_BYTES:
+        body = gzip.compress(data, 6, mtime=0)  # (Content-Encoding: gzip; the server caps the unpacked size)
+        if len(data) > F.MAX_UPLOAD_BYTES or len(body) > F.MAX_GZIP_UPLOAD_BYTES:
             results.append((413, 0, 0))
             continue
-        request = urllib.request.Request(f'{base}/upload', data=data, method='POST', headers={
-            'User-Agent': USER_AGENT, 'Content-Type': 'application/octet-stream',
+        request = urllib.request.Request(f'{base}/upload', data=body, method='POST', headers={
+            'User-Agent': USER_AGENT, 'Content-Type': 'application/octet-stream', 'Content-Encoding': 'gzip',
             'X-LBPPC-Version': version, 'X-LBPPC-List-Format': str(F.FORMAT)})
         try:
             with _open(request, timeout) as reply:
