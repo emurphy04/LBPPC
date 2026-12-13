@@ -61,6 +61,7 @@ from i18n import N_, t  # noqa: E402
 import i18n  # noqa: E402
 import input_settings  # noqa: E402
 import launcher_options as LO  # noqa: E402
+import whats_new  # noqa: E402  (the "What's new" card after an update)
 # The player's files (user/, out/, lbppc.ini, input.ini): next to the program, or in LBPPC_DATA_DIR, which the Linux
 # AppImage's AppRun sets to ~/.local/share/LBPPC (its program files are read-only). run.py reads the same variable.
 DATA = Path(os.environ['LBPPC_DATA_DIR']).expanduser() if os.environ.get('LBPPC_DATA_DIR') else ROOT
@@ -211,6 +212,8 @@ DEFAULTS = {'game': '', 'update': '', 'language': 'auto', 'logs_scrubbed': False
             'mouse_create_default': '',
             # The setup's Trophies step was shown (TrophyStep): once per launcher.json, after a setup.
             'trophy_step_seen': False,
+            # The last version whose "What's new" card was shown or skipped (whats_new.py); '' before 0.2.1.
+            'whats_new_seen': '',
             'online': False, 'online_name': '', 'password': '', 'lbppc_signin': None, 'discord_presence': True, 'save_file': save_files.MAIN, 'discord_app_id': '',
             'diagnostics': {key: on for key, _env, _title, _hint, on in DIAGNOSTICS},
             # Not shown: the LBPPC server unless launcher.json names another (a test server on this PC).
@@ -1682,6 +1685,57 @@ class CrashNotice(BetaNotice):
         self.animate(0, opening=False)
 
 
+class WhatsNewNotice(BetaNotice):
+    """Once after an update (whats_new.py decides when): this version, a few short lines of what changed
+    (launcher/assets/whats_new.json, in English), and where an update kept files the player had put in LBPPC's
+    program folders (scripts/updater.py, ticket #128)."""
+
+    W = 560
+
+    def __init__(self, launcher, lines, kept=''):
+        self.launcher, self.closing, self.on_closed = launcher, False, None
+        self.lines, self.kept = lines, kept
+        card, self.buttons_y = self.draw()
+        scene = self.open_window(card)
+        self.ok = Tab(scene, t('Got it'), self.close, self.W - 30, self.buttons_y, 'e', size=15)
+        self.window.bind('<Return>', lambda _e: self.close())
+        self.present()
+
+    def draw(self):
+        w, pad = self.W, 30
+        width = w - 2 * pad
+        title = theme.text_image(t("What's new in LBPPC {version}", version=VERSION), 24,
+                                 theme.hex_colour(theme.ORANGE), 'Bold', outline=theme.CREAM)
+        title = theme.shadowed(title.rotate(1.5, resample=Image.BICUBIC, expand=True), 4, (0, 2))[0]
+        y = 44
+        parts = [(title, pad - 10, y - 14)]
+        y += title.height - 14
+        for line in self.lines:
+            bullet = theme.paragraph('•', 14, 20, theme.hex_colour(theme.LIME), 'Bold')
+            text = theme.paragraph(line, 14, width - 22, TEXT, 'Regular')
+            parts += [(bullet, pad, y), (text, pad + 22, y)]
+            y += text.height + 6
+        if self.kept:
+            y += 8
+            kept = theme.paragraph(t('Files you had put in LBPPC\'s program folders were kept in {folder}.',
+                                     folder=self.kept), 13, width, MUTED, 'Regular')
+            parts.append((kept, pad, y))
+            y += kept.height
+        buttons_y = y + 36
+        card = theme.notice_card(w, buttons_y + 40, t('Updated'))
+        for image, x, top in parts:
+            card.alpha_composite(image, (int(x), int(top)))
+        return card, buttons_y
+
+    def close(self):
+        if self.closing:
+            return
+        self.closing = True
+        self.ok.forget()
+        self.window.grab_release()
+        self.animate(0, opening=False)
+
+
 def zipfile_errors():
     import zipfile
     return zipfile.BadZipFile
@@ -2247,6 +2301,7 @@ class Launcher(tk.Tk):
         self.set_icon()
         self.configure(bg=BG)
         self.resizable(False, False)
+        self.had_settings = SETTINGS.is_file()  # before load_settings, which may write it: a first install or not
         self.settings = load_settings()
         # The lbppc.com sign-in (lbppc_signin.py): its refresh token lives in settings, DPAPI-locked on disk.
         self.auth = lbppc_signin.Account(load=lambda: self.settings.get('lbppc_signin'), save=self.save_signin)
@@ -2302,6 +2357,7 @@ class Launcher(tk.Tk):
             self.direct_started = None
             self.after(900, self.direct_play)
         self.after_update()
+        self.after(800, self.offer_whats_new)
         # A newer LBPPC on GitHub (scripts/updater.py): asked in the background, offered once nothing else is open.
         self.update_found = None
         if FROZEN or os.environ.get('LBPPC_UPDATE_CHECK') == '1':
@@ -2361,7 +2417,7 @@ class Launcher(tk.Tk):
             self.update_cleaner.start()
         if os.environ.pop('LBPPC_UPDATED', None):
             self.set_state(t('Updated to LBPPC {version}', version=VERSION), GOOD)
-        kept = os.environ.pop('LBPPC_UPDATE_KEPT', None)
+        kept = self.update_kept = os.environ.pop('LBPPC_UPDATE_KEPT', None)
         if kept:  # ticket #128: files of the player's found in a program folder the update replaced
             self.append([f'Launcher: files found in LBPPC\'s program folders that were not part of LBPPC were kept '
                          f'in {kept}'])
@@ -2369,6 +2425,25 @@ class Launcher(tk.Tk):
         if failed:
             self.set_state(t('The update failed; still on {version}', version=VERSION), ERROR)
             self.append([f'Launcher: the update failed: {failed}'])
+
+    def offer_whats_new(self):
+        """The "What's new" card once per version after an update (whats_new.py), when no other card is open and the
+        game isn't running; never on a first install or for --play (shown the next time the launcher is opened)."""
+        if self.direct:
+            return
+        if self.card or self.process:
+            self.after(1000, self.offer_whats_new)
+            return
+        action = whats_new.decide(self.settings.get('whats_new_seen', ''), VERSION, self.had_settings)
+        if action == 'nothing':
+            return
+        lines = whats_new.lines(whats_new.load(), VERSION)
+        kept = whats_new.kept_folder(getattr(self, 'update_kept', None), DATA)
+        # Remembered before it is shown: never twice, even if the launcher closes with the card open.
+        self.settings['whats_new_seen'] = VERSION
+        store_marker('whats_new_seen', VERSION)
+        if action == 'show' and (lines or kept):
+            WhatsNewNotice(self, lines, kept)
 
     def collect_garbage(self):
         gc.collect()

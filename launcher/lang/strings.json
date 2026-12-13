@@ -789,5 +789,8 @@
  "The game closed unexpectedly",
  "Code {code} (game exit {exit})",
  "Game closed",
- "Start once with safe settings"
+ "Start once with safe settings",
+ "What's new in LBPPC {version}",
+ "Updated",
+ "Files you had put in LBPPC's program folders were kept in {folder}."
 ]

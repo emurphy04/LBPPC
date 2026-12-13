@@ -1,5 +1,5 @@
-"""The launcher's crash card ("The game closed unexpectedly"): when the launcher offers it (Launcher.game_crash on a
-stand-in object, files in a temporary folder), and the card built and
+"""The launcher's crash card ("The game closed unexpectedly") and "What's new" card: when the launcher offers them
+(Launcher.game_crash, offer_whats_new on stand-in objects, files in a temporary folder), and both cards built and
 destroyed on a hidden Tk window without a main loop (a smoke test: nothing is looked at). Skipped where the launcher
 can't be imported (no Pillow or Tk) or no window can be made.
 usage: python tests/test_launcher_cards.py   (from anywhere)"""
@@ -30,11 +30,13 @@ FAULT_LOG = ('System: LBPPC 0.2.1; Windows 11\nGame files: all present (FC-00)\n
 class WhenOffered(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.saved = {name: getattr(L, name) for name in ('LOG', 'SETTINGS', 'USER')}
+        self.saved = {name: getattr(L, name) for name in ('LOG', 'SETTINGS', 'USER', 'WhatsNewNotice')}
         folder = Path(self.temp.name)
         L.LOG, L.USER = folder / 'last_run.log', folder / 'user'
         L.SETTINGS = L.USER / 'launcher.json'
         L.USER.mkdir()
+        self.shown = []
+        L.WhatsNewNotice = lambda launcher, lines, kept='': self.shown.append((lines, kept))
 
     def tearDown(self):
         for name, value in self.saved.items():
@@ -60,6 +62,24 @@ class WhenOffered(unittest.TestCase):
         self.assertIsNone(L.Launcher.game_crash(fake))  # no exit line: a normal quit
         L.LOG.unlink()
         self.assertIsNone(L.Launcher.game_crash(fake))
+
+    def test_whats_new_once_after_an_update(self):
+        L.WhatsNewNotice = lambda launcher, lines, kept='': self.shown.append((lines, kept))
+        fake = self.launcher(had_settings=False)  # a first install: recorded, not shown
+        L.Launcher.offer_whats_new(fake)
+        self.assertEqual(self.shown, [])
+        self.assertEqual(json.loads(L.SETTINGS.read_text(encoding='utf-8'))['whats_new_seen'], L.VERSION)
+        fake = self.launcher(settings={'whats_new_seen': L.VERSION})
+        L.Launcher.offer_whats_new(fake)
+        self.assertEqual(self.shown, [])  # already seen
+        fake = self.launcher(settings={'whats_new_seen': '0.1.0'}, update_kept=str(L.DATA / 'user' / 'kept-after-update' / 'x'))
+        L.Launcher.offer_whats_new(fake)
+        # Shown when this version has lines or files were kept; remembered either way.
+        self.assertEqual(self.shown, [(L.whats_new.lines(L.whats_new.load(), L.VERSION), 'user/kept-after-update/x')])
+        self.assertEqual(fake.settings['whats_new_seen'], L.VERSION)
+        self.shown.clear()
+        L.Launcher.offer_whats_new(self.launcher(settings={'whats_new_seen': '0.1.0'}, direct=True))
+        self.assertEqual(self.shown, [])  # --play: not now
 
 
 @unittest.skipIf(L is None, SKIP)
@@ -107,6 +127,14 @@ class CardsBuild(unittest.TestCase):
             self.root.update()
             time.sleep(0.02)
         self.assertEqual(self.root.started, [True])  # the game started once, safe
+
+    def test_whats_new_card(self):
+        card = L.WhatsNewNotice(self.root, L.whats_new.lines(L.whats_new.load(), '0.2.1'),
+                                'user/kept-after-update/2026-12-13 101500')
+        self.root.update()
+        self.assertIs(self.root.card, card)
+        self.close(card)
+        self.close(L.WhatsNewNotice(self.root, ['One line'], ''))
 
 
 if __name__ == '__main__':
