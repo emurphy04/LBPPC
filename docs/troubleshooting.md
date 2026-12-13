@@ -102,12 +102,13 @@ Two depths:
   draws wrongly: only it finds a few changed bytes in the middle of a large file (a failing drive, a mod).
 
 Severity: **Can't play** (Set up stops; fix it first), **May crash** (Set up goes on; the game may misbehave),
-**Note** (nothing to do), **Not checked** (no verdict).
+**Warning** (Set up goes on; the game plays, something is missing), **Note** (nothing to do), **Not checked** (no
+verdict).
 
 | Code | Severity | The player sees | What it means / what to answer |
 |---|---|---|---|
 | FC-00 | OK | Your game copy is complete. / Your game copy is fine: every file matches LittleBigPlanet 3 1.28. | All good. If the game still crashes, it isn't the files: ask for a report. A plain-ELF or re-wrapped eboot.bin/.prx (another size, same code) passes. Extra files (DLC put into the game folder) are never counted. |
-| FC-01 | Note | Some voice recordings in French ... are missing or different. | Voices in another language than English (FTP dumps often leave out 2,109 French files). Only used when the game is played in that language; English plays instead. Nothing to do. |
+| FC-01 | Note | Some voice recordings in French ... are missing or different. | Some voice files in another language than English, not the whole language (that is FC-17). Only used when the game is played in that language; English plays instead. Nothing to do. |
 | FC-02 | Can't play | The 1.28 update is missing from this copy. | Only the base game was chosen (no patch_001.farc). Choose the complete 1.28 update folder (about 1.3 GB, eboot.bin and patch_001.farc inside), not a delta or system-files-only update. |
 | FC-03 | Can't play | The update in this copy is not version 1.28. | eboot.bin's code is another version's (most of its 64 KiB code blocks differ; the details say how many). Wrong update, or an older eboot.bin over the 1.28 one. Re-dump the 1.28 update. |
 | FC-04 | Can't play | This copy is still encrypted, so it can't run on a PC. | eboot.bin/.prx still encrypted: a PlayStation Store .pkg extracted on a PC. It must be dumped from a PS4 (which decrypts it). |
@@ -123,11 +124,49 @@ Severity: **Can't play** (Set up stops; fix it first), **May crash** (Set up goe
 | FC-14 | Can't play | Some file names differ from the game's in capital letters only. | Windows folder made case-sensitive (WSL). Copy the game into a normal folder. (On Linux such names are fine: the game finds them, and the check only logs them.) |
 | FC-15 | Not checked | This edition of the game (CUSA...) can't be checked. | An edition with no reference list (only US CUSA00473 and European CUSA00063 are supported). Set up already refuses other editions. |
 | FC-16 | Can't play | The game folder can't be reached. | The folder or drive disappeared (USB drive unplugged, folder renamed). Reconnect it or choose the folder again. |
+| FC-17 | Warning | French voices are missing from your copy. | All (90% or more) of one language's voice files are missing: copies that report 2,109 missing files are exactly the French voices (FTP dumps often leave them out). The US copy has character voices in French (2,109 files) and Portuguese (1,916); other languages have one menu voice file each, and those stay FC-01. The game plays; in that language characters speak English instead (the voice fallback, `LBPPC_VOICE_FALLBACK`), and some lines may be silent. To get them, copy the game again from the player's own PS4 or disc. |
+| FC-18 | Warning | French voices are missing from your copy, and your game is set to French. | FC-17 for the language the launcher starts the game in (its Language setting, or Windows' language on Automatic; run.py: `BB_LANGUAGE`). Only said when that language is known; same answer as FC-17. |
 | FC-99 | Not checked | The game files couldn't be checked. | A fault in the checker itself (the error is shown). Ask for a report; it never stops Set up. |
 
 What the check can't promise: the European edition's own files (its French and Portuguese voices, sku.txt, SPU
 plugins, maps) are only checked for being there, since there is no list made from a European copy; and the quick
 check reads two 64 KiB samples of each large file, so a change between them is only found by Check files.
+
+## Game crash codes
+
+When the game closes by itself, the launcher shows **The game closed unexpectedly** with the likely reason, read from
+the last log (`scripts/crash_reasons.py`), and a code (GC-..) a player can quote. Its buttons: **Create report** (the
+same zip as Make a report), **Copy details** (the code, the reason, how the game exited, the log line that showed it,
+and the LBPPC and game versions, in English) and, when extra frames or frame generation are on, **Start once with safe
+settings** (one start at 30 FPS with frame generation off, run.py `LBPPC_SAFE_START=1`; the saved settings stay as they
+are, unless the player changes another setting in the in-game menu during that start: the menu then saves frame
+generation off with it).
+
+It is not shown for a normal quit (Quit Game, the window's close button: the game ends with 0), after Stop in the
+launcher, for a crash while the game was closing after Quit Game or the close button, or for exits from outside the
+game: 0xC000013A (Ctrl+C or the console closed), 0x40010004 (Windows or a debugger ended it), 0x00000001 with nothing in
+the log (Task Manager's End task), and on Linux SIGTERM, SIGKILL, SIGINT and SIGHUP. Only the last session after an
+in-game "Apply and restart" is read.
+
+The first cause in this order that the log shows is the one given:
+
+| Code | The player sees | What the log shows / what to answer |
+|---|---|---|
+| GC-01 | The graphics card stopped responding, and its driver reset it. | `STOP: Vulkan device lost`, `GPUFAULT: device lost` or `GPU: device lost` (exit 0x18; `gpu_fault_report.txt` beside the log). Driver update, restart; lower Resolution. Ask for a report if it repeats on a current driver. |
+| GC-02 | The graphics card ran out of memory. | `... with error ErrorOutOfDeviceMemory`, `vk::Result=ErrorOutOfDeviceMemory` or `GPU: video memory full: no memory/room ...` (exit 0x17). A lower Resolution or upscaler preset, other GPU programs closed. "video memory full: ... freed" alone is the port making room, not a cause. |
+| GC-03 | Your PC ran out of memory. | `Runtime: cannot commit N MiB more guest memory` / `cannot create N MiB of guest memory` (page file), `Out of memory`, `ErrorOutOfHostMemory`, or exit 0xC0000017 / 0xC000012D. Close other programs; let Windows manage the page file. |
+| GC-04 | This processor can't run the game. | `STOP: unsupported CPU` (exit 0x18): no AVX, POPCNT or SSE4.2. Intel Core 4th generation or newer, or AMD Ryzen. |
+| GC-05 | A file the game needs is too old or missing, most often the graphics driver. | Exit 0xC0000139 (entry point not found) or 0xC0000135 (DLL not found). Driver update and restart; if it stays, LBPPC's own files may be incomplete (unzip the whole release again). |
+| GC-06 | This copy of the game isn't version 1.28. | `eboot.bin isn't LittleBigPlanet 3 version 1.28` (exit 3). Set up with the 1.28 update folder. |
+| GC-07 | Some of the game's files are missing or damaged (FC-..). | The log's `Game files:` line has a can't-play or may-crash FC code (FC-02 to FC-16; see the file check codes above). Check files in Set up; re-copy from their own PS4 or disc. |
+| GC-08 | The game couldn't set itself up in memory as it started. | `LBPPC: stopped at start: no memory for the game's patches` (exit 6). Start again; restart the PC if it repeats. |
+| GC-09 | The game crashed inside the graphics driver (nvoglv64). | `Fault: ... at <driver>.dll+0x...` (NVIDIA nvoglv64/nvgpucomp64, AMD amdvlk64/amdxc64, Intel igvk64/igc64, or a Linux driver library). Driver update; a report if it repeats. |
+| GC-10 | The game crashed inside another program's overlay (RTSSHooks64). | `Fault: ... at <overlay>.dll` (RivaTuner, Steam, Discord, OBS, Overwolf, MSI Afterburner, NVIDIA's camera, ReShade). Turn that overlay off for LBPPC. |
+| GC-11 | The game froze before it closed. | `CP watchdog: a wait has lasted N s` with no `the wait reported ended` after it: the GPU command processor waited for something that never came. Ask for the report: the watchdog's lines say which wait. |
+| GC-12 | The game's graphics hit an error they couldn't recover from. | `STOP: GPU library assertion failed` (exit 0x17) with none of the causes above. The `<Critical>` line above it says which; driver update, then a report. |
+| GC-13 | The game used a PS4 feature LBPPC doesn't support yet. | `STOP: first unsupported PS4 import` (exit 0x14). Always a report: the line names the function. |
+| GC-14 | The game crashed. | `Fault: ...` in the game or the port (exit 3; the registers and stack follow; `non-canonical pointer` under it is the kind in tickets #122/#137), or exit 0xC0000005, 0xC00000FD, 0xC0000374, 0xC0000409 or 0xC000001D. A report with the level and what they were doing. |
+| GC-99 | The log doesn't show a known cause. | None of the above. Copy details quotes the last `Fault:`/`STOP:`/`ERROR:`/`GPUFAULT:` line if there is one. Ask for a report. |
 
 ## Debug page switches
 
