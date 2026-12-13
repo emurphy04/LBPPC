@@ -286,6 +286,7 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
     memory->SetRasterizer(this);
 
     GpuProfiler::Init(instance, scheduler);
+    GpuFrameTime::Init(instance, scheduler);
     Crumbs::Init(instance);
     if (DrawPipeWanted()) {
         constant_ring = std::make_unique<ConstantRing>(instance, scheduler);
@@ -7528,6 +7529,9 @@ void Rasterizer::F85NoteDraw(const GraphicsPipeline* pipeline) {
 void Rasterizer::NoteFrameStart() {
     if (auto* profiler = GpuProfiler::Get()) {
         profiler->BeginFrame();
+    }
+    if (auto* gpu_time = GpuFrameTime::Get()) {
+        gpu_time->FrameBoundary(); // lbppc (BB_FRAME_STATS): GPU busy ms in "Frame stats"
     }
     const u64 frame = Lbp3Stats::gpu_frames.fetch_add(1, std::memory_order_relaxed) + 1;
     // LBP3_BUFFER_STATS=1: how many earlier frames the GPU has not finished when the GPU thread

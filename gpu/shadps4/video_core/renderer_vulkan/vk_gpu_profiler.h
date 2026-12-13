@@ -12,6 +12,8 @@
 #include <array>
 #include <chrono>
 #include <cstdio>
+#include <deque>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -90,6 +92,65 @@ private:
     u64 frames = 0;
     u64 current = 0;
     std::chrono::steady_clock::time_point window = std::chrono::steady_clock::now();
+};
+
+/// lbppc: the GPU's busy time per drawn frame, for the 5 s "Frame stats" line (BB_FRAME_STATS=1;
+/// LBPPC_GPU_TIME=0 turns it off), so a player's log tells a GPU-limited PC from a CPU-limited one.
+/// Two timestamps per submission of the game's scheduler (where its command buffer begins and
+/// where it ends, outside any render pass), nothing per draw; read back without waiting, a frame
+/// or more later. A frame's busy time is the union of the spans of the submissions that ended
+/// in it (between two display passes). Off where the queue has no timestamps
+/// (timestampValidBits 0) or the device no host query reset.
+class GpuFrameTime {
+public:
+    static void Init(const Instance& instance, Scheduler& scheduler);
+    /// The measurer when `scheduler` is the one it measures, else null.
+    static GpuFrameTime* Get(const Scheduler* scheduler) noexcept {
+        return frame_time_ptr && frame_time_ptr->scheduler == scheduler ? frame_time_ptr : nullptr;
+    }
+    static GpuFrameTime* Get() noexcept {
+        return frame_time_ptr;
+    }
+    /// Just after the scheduler began `cmdbuf` / just before it ends it (its recorder idle).
+    void OnBegin(vk::CommandBuffer cmdbuf);
+    void OnEnd(vk::CommandBuffer cmdbuf);
+    /// At the display pass: a new frame; reads what the GPU has finished.
+    void FrameBoundary();
+    /// Mean and p99 GPU busy ms of the frames read since the last call; false when none.
+    static bool TakeWindow(double& mean_ms, double& p99_ms, u32& frames);
+
+private:
+    GpuFrameTime(const Instance& instance, Scheduler& scheduler, u32 valid_bits);
+    void Collect();
+    void Finish();
+    s64 Signed(u64 a, u64 b) const noexcept;
+
+    static constexpr u32 NumPairs = 512;
+    static inline GpuFrameTime* frame_time_ptr = nullptr;
+
+    vk::Device device;
+    const Scheduler* scheduler;
+    vk::UniqueQueryPool pool;
+    double period_ns = 1.0;
+    u32 valid_bits = 64;
+    u64 mask = ~0ull;
+    std::mutex mutex;
+    bool broken = false;
+    u32 next_pair = 0;
+    s32 open_pair = -1;
+    std::array<bool, NumPairs> in_use{};
+    struct Ended {
+        u32 pair;
+        u64 frame;
+    };
+    std::deque<Ended> ended; ///< submitted, not read yet, oldest first
+    u64 frame = 1;
+    u64 unmeasured_frame = 0; ///< a frame with a submission not measured (left out)
+    u64 acc_frame = 0;        ///< the frame being summed (0: none)
+    u64 acc_ticks = 0;
+    bool have_prev = false;
+    u64 prev_end = 0;
+    std::vector<float> samples; ///< busy ms of the window's frames
 };
 
 } // namespace Vulkan
