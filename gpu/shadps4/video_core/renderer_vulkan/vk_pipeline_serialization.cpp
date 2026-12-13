@@ -1396,7 +1396,7 @@ void PipelineCache::TranslateListedPrograms() {
     const auto infos = sel.infos;
     const auto modules = sel.modules;
     const auto fetch_shader = sel.fetch_shader;
-    bool saved = false, loaded_any = false;
+    bool loaded_any = false;
     while (!list_programs.empty() && list_spent + (Clock::now() - start) < ListTranslateBudget) {
         auto& program = list_programs.front();
         if (program.next < program.blobs.size()) {
@@ -1427,8 +1427,9 @@ void PipelineCache::TranslateListedPrograms() {
                     Serialization::ShaderBinaryName(recorded.pgm_hash, perm_idx), std::move(spv),
                     CachePairing::MetaName(perm_hash), std::move(meta_out));
                 list_ready.insert(perm_hash);
-                saved = true;
                 ++program.translated;
+                // LoadPipelineStage reads the code back from the cache: written first.
+                Storage::DataBase::Instance().Flush();
             }
             // Into the program cache at its recorded index, as the preload puts them.
             std::unique_lock lk{programs_mutex};
@@ -1455,9 +1456,6 @@ void PipelineCache::TranslateListedPrograms() {
                     std::chrono::duration<double, std::milli>(Clock::now() - program.first_used)
                         .count());
         list_programs.pop_front();
-    }
-    if (saved) {
-        Storage::DataBase::Instance().Flush();
     }
     sel.infos = infos;
     sel.modules = modules;
