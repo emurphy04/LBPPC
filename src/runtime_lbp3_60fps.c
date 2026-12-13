@@ -1828,6 +1828,8 @@ static uint32_t fl_count, fl_gsize, fl_tsize;
 static unsigned char *fl_copy;
 static size_t fl_copy_cap;
 static unsigned fl_homes, fl_fails, fl_late;
+static unsigned fl_real_n, fl_copy_n;   /* real frames noted; the one fl_copy was taken in */
+static uint32_t fl_copy_count;          /* the particle count of fl_copy */
 typedef ABI uint64_t (*FlAllocFn)(uint64_t allocator, uint64_t size, uint64_t align, uint64_t reserve);
 uint32_t runtime_thread_tcb_offset(void); /* runtime_thread.c: the TEB TLS slot holding the guest thread pointer */
 /* The transient allocator the fluid system uses on this thread now, as 0x45202b..0x452062 compute it:
@@ -1842,6 +1844,7 @@ static uint64_t fl_allocator(void) {
 /* After a real frame's fluid system: where its draw data is (its jobs may still be running). */
 static void fl_note(void) {
     fl_noted = fl_copied = 0;
+    ++fl_real_n;
     const uint32_t count = RD32(GADDR(FL_COUNT)), off = RD32(GADDR(FL_OFF));
     const uint64_t t0 = RD64(GADDR(FL_TABLE + 8)), a = fl_allocator();
     if (!count || count > FL_MAX_COUNT || t0 < FL_GAS_ALLOC + 0x10000 || RD32(GADDR(FL_TABLE + 4)) - off != FL_GAS_ALLOC) return;
@@ -1859,10 +1862,20 @@ static void fl_note(void) {
 static void fl_take_copy(void) {
     if (!fl_noted || fl_copied) return;
     fl_noted = 0;
-    if (fl_label >= 0x10000 && RD32(fl_label) != 1) { /* its fluid jobs: done long before here in tests; wait <= 30 ms */
+    /* Its fluid jobs: done long before here in tests. This runs on the game's main thread, so the wait is short; when
+     * they are late the extra frames draw the previous real frame's copy (if it is that recent: its data is complete,
+     * its count and tables match), else they draw what the globals point at, as without FLUID60's copy. */
+    if (fl_label >= 0x10000 && RD32(fl_label) != 1) {
         const double t0 = now_ms();
-        while (RD32(fl_label) != 1 && now_ms() - t0 < 30.0) SwitchToThread();
-        if (RD32(fl_label) != 1) { if (++fl_late <= 3) printf("LBPPC FLUID60: the fluid jobs did not finish in 30 ms: not copied%c", 10); return; }
+        while (RD32(fl_label) != 1 && now_ms() - t0 < 4.0) SwitchToThread();
+        if (RD32(fl_label) != 1) {
+            const int reuse = fl_copy && fl_copy_n + 1 == fl_real_n;
+            if (reuse) { fl_count = fl_copy_count; fl_copied = 1; }
+            if (++fl_late <= 3)
+                printf("LBPPC FLUID60: the fluid jobs did not finish in 4 ms: %s%c",
+                       reuse ? "the extra frames draw the previous frame's copy" : "not copied", 10);
+            return;
+        }
     }
     const uint32_t gsize = (fl_count * 32 + 0x7f) & ~0x7fu;          /* count x 32-byte particles */
     /* Each index table: the jobs 0x451b66.. write (count x 5 + 63) & ~63 16-bit entries; the draw (0x4536c0, 16-bit
@@ -1876,6 +1889,7 @@ static void fl_take_copy(void) {
     memcpy(fl_copy, (const void *)(uintptr_t)fl_src_gas, gsize);
     for (int k = 0; k < FL_TABLE_N; ++k) memcpy(fl_copy + gsize + (size_t)k * tsize, (const void *)(uintptr_t)fl_src_tab[k], tsize);
     fl_gsize = gsize; fl_tsize = tsize; fl_copied = 1;
+    fl_copy_count = fl_count; fl_copy_n = fl_real_n;
 }
 /* The copy into this present's transient memory, the globals (current and previous) pointed at it. */
 static void fl_rehome(void) {
