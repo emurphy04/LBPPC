@@ -2159,6 +2159,10 @@ class Launcher(tk.Tk):
             self.update_cleaner.start()
         if os.environ.pop('LBPPC_UPDATED', None):
             self.set_state(t('Updated to LBPPC {version}', version=VERSION), GOOD)
+        kept = os.environ.pop('LBPPC_UPDATE_KEPT', None)
+        if kept:  # ticket #128: files of the player's found in a program folder the update replaced
+            self.append([f'Launcher: files found in LBPPC\'s program folders that were not part of LBPPC were kept '
+                         f'in {kept}'])
         failed = os.environ.pop('LBPPC_UPDATE_FAILED', None)
         if failed:
             self.set_state(t('The update failed; still on {version}', version=VERSION), ERROR)
