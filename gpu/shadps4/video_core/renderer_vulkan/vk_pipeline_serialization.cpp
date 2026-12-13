@@ -394,6 +394,11 @@ bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
         if (!hash) {
             continue;
         }
+        // lbppc (0.2.1): a stage the cache already loaded comes from the program cache (the
+        // shader list's pipelines in play read 4 files a pipeline before: 2.3 s of setup in 9 s).
+        if (StageFromProgramCache(hash, stage_idx)) {
+            continue;
+        }
 
         std::vector<u8> meta_blob;
         Storage::DataBase::Instance().Load(Storage::BlobType::ShaderMeta,
@@ -517,10 +522,34 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage,
         }
     }
     it_pgm.value()->InsertPermut(module, std::move(spec), perm_idx);
+    loaded_perms[CachePairing::PermHash(pgm_hash, perm_idx)] = {pgm_hash, perm_idx};
 
     sel.infos[stage] = &it_pgm.value()->info;
     sel.modules[stage] = module;
 
+    return true;
+}
+
+bool PipelineCache::StageFromProgramCache(u64 perm_hash, size_t stage) {
+    const auto it = loaded_perms.find(perm_hash);
+    if (it == loaded_perms.end()) {
+        return false;
+    }
+    const auto program = program_cache.find(it->second.first);
+    if (program == program_cache.end()) {
+        return false;
+    }
+    const auto& modules = program.value()->modules;
+    const size_t idx = it->second.second;
+    if (idx >= modules.size() || !modules[idx].spec.Valid() || !modules[idx].module) {
+        return false;
+    }
+    // As LoadPipelineStage leaves the selection for this stage, without reading it from disk.
+    sel.infos[stage] = &program.value()->info;
+    sel.modules[stage] = modules[idx].module;
+    if (!modules[idx].spec.fetch_shader_data.Empty()) {
+        sel.fetch_shader = modules[idx].spec.fetch_shader_data;
+    }
     return true;
 }
 
@@ -1360,7 +1389,7 @@ namespace {
 // without a list. Now a program's permutations are translated a few per frame (their indices
 // reserved at once), and a draw that needs one not yet made compiles it as without a list.
 constexpr auto ListTranslateBudget = std::chrono::milliseconds(4);
-std::chrono::steady_clock::time_point list_window{};
+u64 list_window = ~u64{0}; // the guest frame the budget below is for
 std::chrono::steady_clock::duration list_spent{};
 } // namespace
 
@@ -1390,8 +1419,8 @@ void PipelineCache::InstallListedProgram(const Shader::ShaderParams& params) {
 void PipelineCache::TranslateListedPrograms() {
     using Clock = std::chrono::steady_clock;
     const auto start = Clock::now();
-    if (start - list_window >= std::chrono::milliseconds(33)) {
-        list_window = start;
+    if (guest_frame != list_window) {
+        list_window = guest_frame;
         list_spent = {};
     }
     if (list_programs.empty() || list_spent >= ListTranslateBudget) {
@@ -1420,6 +1449,25 @@ void PipelineCache::TranslateListedPrograms() {
                 Serialization::Archive ar{std::vector<u8>(blob)};
                 if (!LoadShaderMeta(ar, recorded, fetch, spec, perm_idx)) {
                     continue;
+                }
+                // Play already compiled this specialization (it waited for the budget): the
+                // list's copy would be the same code at another index, refused when loaded.
+                if (const auto it = program_cache.find(program.hash); it != program_cache.end()) {
+                    const auto& mods = it.value()->modules;
+                    const bool same_sizes = [&] {
+                        for (const auto& m : mods) {
+                            if (m.spec.Valid() && m.spec.buffers.size() == spec.buffers.size() &&
+                                m.spec.images.size() == spec.images.size() &&
+                                m.spec.samplers.size() == spec.samplers.size() && m.spec == spec) {
+                                return true;
+                            }
+                        }
+                        return false;
+                    }();
+                    if (same_sizes) {
+                        ++program.skipped;
+                        continue;
+                    }
                 }
                 const auto sharps = list_sharps.find(perm_hash);
                 auto spv = TranslateRecorded(program.code, recorded, spec,
@@ -1460,9 +1508,9 @@ void PipelineCache::TranslateListedPrograms() {
                       std::streamsize(program.code.size() * sizeof(u32)));
         }
         std::printf("Shaders: program %#018llx first used: %u of %zu listed permutations "
-                    "translated from memory, %u in use (over %.0f ms)\n",
+                    "translated from memory, %u in use, %u made in play first (over %.0f ms)\n",
                     static_cast<unsigned long long>(program.hash), program.translated,
-                    program.blobs.size(), program.loaded,
+                    program.blobs.size(), program.loaded, program.skipped,
                     std::chrono::duration<double, std::milli>(Clock::now() - program.first_used)
                         .count());
         list_programs.pop_front();
@@ -1486,12 +1534,12 @@ void PipelineCache::BuildListedPipelines() {
     // ~0.8 ms here; 0.2.0-beta3).
     constexpr size_t MaxPerLookup = 24;
     constexpr auto Budget = std::chrono::milliseconds(4);
-    static Clock::time_point window{};
+    static u64 window = ~u64{0}; // per guest frame (OnGuestFlip), not per 33 ms of wall time
     static Clock::duration spent{};
     static Clock::duration per_job = std::chrono::milliseconds(1); // measured below
     const auto start = Clock::now();
-    if (start - window >= std::chrono::milliseconds(33)) {
-        window = start;
+    if (guest_frame != window) {
+        window = guest_frame;
         spent = {};
     }
     if (spent >= Budget) {
@@ -1532,7 +1580,9 @@ void PipelineCache::BuildListedPipelines() {
             Serialization::Reader header{load};
             header.Read(version);
             header.Read(is_compute);
+            const auto stages_start = Clock::now();
             LoadGraphicsPipeline(load);
+            list_stage_time += Clock::now() - stages_start;
             return true;
         });
         preload_jobs = nullptr;
@@ -1545,6 +1595,13 @@ void PipelineCache::BuildListedPipelines() {
     }
     const auto jobs_start = Clock::now();
     u32 kept = 0;
+    struct AddTime {
+        Clock::time_point from;
+        Clock::duration& to;
+        ~AddTime() {
+            to += Clock::now() - from;
+        }
+    } add_time{jobs_start, list_pipeline_time};
     for (auto& job : jobs) {
         // A pipeline already there is never replaced: the game's draws with it can still wait for
         // the recorder thread, and a replaced one took its layout with it (0.2.0-beta3: the NVIDIA
@@ -1586,10 +1643,13 @@ void PipelineCache::BuildListedPipelines() {
     run_setup += end - start;
     if (!more) {
         std::printf("Shaders: %zu listed pipelines building in the background (%zu still "
-                    "waiting), set up in %.1f ms over %.0f ms\n",
+                    "waiting), set up in %.1f ms over %.0f ms (stages %.1f ms, pipeline objects "
+                    "%.1f ms so far)\n",
                     run_jobs, list_keys.size(),
                     std::chrono::duration<double, std::milli>(run_setup).count(),
-                    std::chrono::duration<double, std::milli>(end - run_start).count());
+                    std::chrono::duration<double, std::milli>(end - run_start).count(),
+                    std::chrono::duration<double, std::milli>(list_stage_time).count(),
+                    std::chrono::duration<double, std::milli>(list_pipeline_time).count());
         run_jobs = 0;
         run_setup = {};
     }

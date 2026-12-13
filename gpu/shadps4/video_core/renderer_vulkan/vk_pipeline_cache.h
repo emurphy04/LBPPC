@@ -275,11 +275,25 @@ private:
         std::vector<u32> code;
         std::vector<std::vector<u8>> blobs;
         size_t next = 0;
-        u32 translated = 0, loaded = 0;
+        u32 translated = 0, loaded = 0, skipped = 0;
         std::chrono::steady_clock::time_point first_used{};
     };
     std::deque<ListedProgram> list_programs; ///< GPU thread
     void TranslateListedPrograms();
+    /// lbppc (0.2.1): the shader list's in-play budgets are per guest frame (OnGuestFlip), not per
+    /// 33 ms of wall time: a long frame no longer gets a fresh budget every 33 ms (a cold start
+    /// with a list made one frame 972 ms long that way). GPU thread.
+    u64 guest_frame = 0;
+    /// Where a permutation the cache loaded is (program, index): a pipeline whose stages are all
+    /// loaded is set up from the program cache, without reading the stages from disk again.
+    std::unordered_map<u64, std::pair<u64, size_t>> loaded_perms;
+    bool StageFromProgramCache(u64 perm_hash, size_t stage);
+    std::chrono::steady_clock::duration list_stage_time{}, list_pipeline_time{};
+public:
+    void OnGuestFlip() {
+        ++guest_frame;
+    }
+private:
     void BuildListedPipelines();
     void SubmitBackgroundBuild(GraphicsPipeline* pipeline); ///< on the build workers
 
