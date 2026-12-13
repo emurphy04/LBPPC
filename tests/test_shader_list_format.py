@@ -128,6 +128,19 @@ class ListTest(unittest.TestCase):
             lst, left_out = self.spoiled(lambda l: l.locations.update({X.PROGRAMS['fragment']: (path, b'\1' * 20, 0)}))
             self.assertEqual(len(lst.locations), 1, what)
 
+    def test_identity(self):
+        """Two sessions' recordings of the same shaders: other addresses, the same identities; another
+        specialization (or another name) is another identity."""
+        a, b = X.sample_list(), X.sample_list(address=0x1234560)
+        ea = {(k, n): F.identity(k, n, d) for k, n, d in a.entries()}
+        eb = {(k, n): F.identity(k, n, d) for k, n, d in b.entries()}
+        self.assertNotEqual(F.write(a), F.write(b))
+        self.assertEqual(ea, eb)
+        name = next(n for n, blob in a.metas.items() if F.parse_meta(blob).sw == F.SW_FRAGMENT)
+        other, _ = X.meta(X.FRAGMENT, X.PROGRAMS['fragment'], 0, flat=20)
+        self.assertNotEqual(F.identity('meta', name, other), ea[('meta', name)])
+        self.assertNotEqual(F.identity('meta', '0x0000000000000001', a.metas[name]), ea[('meta', name)])
+
     def test_gunzip_limited(self):
         import gzip
         self.assertEqual(F.gunzip_limited(gzip.compress(self.data)), self.data)

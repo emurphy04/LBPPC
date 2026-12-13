@@ -224,7 +224,9 @@ def fetch(user, build, base=BASE_URL, timeout=TIMEOUT, cancelled=lambda: False):
 # ---------------------------------------------------------------- contributions
 
 def digest(kind, name, data):
-    return hashlib.sha256(kind.encode() + b'\0' + name.encode() + b'\0' + data).hexdigest()[:32]
+    """An entry as the server counts it (shader_list_format.identity: a recording's memory values left out), so a
+    rebuilt cache's entries are not sent again only because their addresses moved."""
+    return F.identity(kind, name, data)[:32]
 
 
 def uploaded(user):

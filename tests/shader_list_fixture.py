@@ -16,7 +16,7 @@ FRAGMENT, VERTEX, COMPUTE = (F.SW_FRAGMENT, F.HW_FRAGMENT), (F.SW_VERTEX, F.HW_V
 TRAILER = F.TRAILER_MAGIC
 
 
-def meta(stage, pgm, idx, attributes=0, walker=b'', slack=0, trailer=None, flat=16):
+def meta(stage, pgm, idx, attributes=0, walker=b'', slack=0, trailer=None, flat=16, address=0):
     """A shader metadata blob; with walker/slack/trailer as a cache file holds it."""
     sw, hw = stage
     perm = F.perm_hash(pgm, idx)
@@ -43,7 +43,9 @@ def meta(stage, pgm, idx, attributes=0, walker=b'', slack=0, trailer=None, flat=
     struct.pack_into('<Q', info, L['InfoPersistent.pgm_hash'], pgm)
     struct.pack_into('<II', info, L['InfoPersistent.hw_stage'], hw, sw)
     out += info
-    out += struct.pack('<Q', flat) + b''.join(struct.pack('<I', i) for i in range(flat))
+    # The flattened user data: dword 2 a guest address (each session's own), the rest settings.
+    out += struct.pack('<Q', flat) + b''.join(struct.pack('<I', 0x10000000 + address if i == 2 else i)
+                                              for i in range(flat))
     out += struct.pack('<QQII', 0, len(walker), flat, 0) + walker + bytes(slack)
     if trailer is not None:
         out += TRAILER + struct.pack('<Q', trailer)
@@ -80,21 +82,24 @@ def compute_key(perm):
     return 'c_0x%016x' % perm, struct.pack('<IIQ', VERSIONS[2], 1, perm)
 
 
-def sharps(count=2):
-    return struct.pack('<I', count) + b''.join(struct.pack('<I4I', 2 << 8 | 4 * i, i, 0, 16, 0x7f)
-                                               for i in range(count))
+def sharps(count=2, address=0):
+    """V#s: base address (dword 0, low bits of dword 1: each session's own), stride, records, format."""
+    return struct.pack('<I', count) + b''.join(struct.pack('<I4I', 2 << 8 | 4 * i, 0x20000000 + address + i,
+                                                           (16 << 16) | (address >> 32 & 0xfff), 100 + address % 7,
+                                                           0x7f) for i in range(count))
 
 
 PROGRAMS = {'fragment': 0x1111222233334444, 'vertex': 0x5555666677778888, 'compute': 0x9999aaaabbbbcccc}
 
 
-def sample_list():
+def sample_list(address=0):
     """A valid list: a fragment, a vertex (two fetch attributes) and a compute shader, a graphics and a compute key,
-    two locations, one V# set."""
+    two locations, one V# set. address: where this session's memory put things (another player's recording of the
+    same shaders has other addresses)."""
     lst = F.ShaderList(VERSIONS, BUILD)
-    f, fp = meta(FRAGMENT, PROGRAMS['fragment'], 0)
-    v, vp = meta(VERTEX, PROGRAMS['vertex'], 1, attributes=2)
-    c, cp = meta(COMPUTE, PROGRAMS['compute'], 0)
+    f, fp = meta(FRAGMENT, PROGRAMS['fragment'], 0, address=address)
+    v, vp = meta(VERTEX, PROGRAMS['vertex'], 1, attributes=2, address=address)
+    c, cp = meta(COMPUTE, PROGRAMS['compute'], 0, address=address)
     for blob, perm in ((f, fp), (v, vp), (c, cp)):
         lst.metas['0x%016x' % perm] = blob
     name, blob = graphics_key(fp, vp)
@@ -103,5 +108,5 @@ def sample_list():
     lst.keys[name] = blob
     lst.locations[PROGRAMS['fragment']] = ('base_001.farc', b'\xab' * 20, 1234)
     lst.locations[PROGRAMS['vertex']] = ('eboot.bin', bytes(20), 99)
-    lst.sharps[vp] = sharps()
+    lst.sharps[vp] = sharps(address=address)
     return lst

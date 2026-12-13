@@ -96,16 +96,16 @@ class Server:
         self.httpd.server_close()
 
 
-def write_cache(user, extra=0):
+def write_cache(user, extra=0, address=0):
     """A cache folder as the game leaves it, with `extra` more fragment shaders each in a pipeline of its own."""
     cache = Path(user) / 'cache' / 'CUSA00473'
     cache.mkdir(parents=True, exist_ok=True)
     (cache / 'build.bin').write_bytes(X.BUILD.encode())
-    v, vp = X.meta(X.VERTEX, X.PROGRAMS['vertex'], 1, attributes=2, walker=b'\x90\xc3', trailer=1)
+    v, vp = X.meta(X.VERTEX, X.PROGRAMS['vertex'], 1, attributes=2, walker=b'\x90\xc3', trailer=1, address=address)
     (cache / f'0x{vp:016x}.meta').write_bytes(v)
-    (cache / f'0x{vp:016x}_vs.meta').write_bytes(X.sharps())
+    (cache / f'0x{vp:016x}_vs.meta').write_bytes(X.sharps(address=address))
     for k in range(1 + extra):
-        f, fp = X.meta(X.FRAGMENT, X.PROGRAMS['fragment'] + k, 0, walker=b'\x90\xc3', trailer=2)
+        f, fp = X.meta(X.FRAGMENT, X.PROGRAMS['fragment'] + k, 0, walker=b'\x90\xc3', trailer=2, address=address)
         (cache / f'0x{fp:016x}.meta').write_bytes(f)
         name, key = X.graphics_key(fp, vp, garbage=True)
         (cache / f'{name}.key').write_bytes(key)
@@ -208,6 +208,8 @@ class ShareTest(unittest.TestCase):
         self.assertEqual((len(lst.metas), len(lst.keys), len(lst.sharps), left_out), (2, 1, 1, []))
         self.assertNotIn(b'\x90\xc3', body)
         self.assertIsNone(self.share())  # nothing new
+        write_cache(self.user, address=0x5550)  # the cache rebuilt: the same shaders at other addresses
+        self.assertIsNone(self.share(), 'moved addresses are not new entries')
         self.assertEqual(len(self.server.uploads), 1)
         write_cache(self.user, extra=1)
         self.assertIn('1 of 1 parts', self.share())

@@ -23,6 +23,7 @@ File layout (little-endian):
     u32 n, n x vertex attribute V# set: u64 permutation hash, blob
 (str: u16 length + bytes; blob: u32 length + bytes.)
 """
+import hashlib
 import re
 import struct
 import zlib
@@ -539,6 +540,33 @@ def write(lst):
     for perm, blob in sorted(lst.sharps.items()):
         out += struct.pack('<Q', perm) + b(blob)
     return bytes(out)
+
+
+def identity(kind, name, data):
+    """What makes two players' entries the same entry (hex SHA-256), for the server's contributor count and the
+    launcher's record of what it uploaded. Entries are compared byte for byte except where a recording holds that
+    session's memory: two cold caches of the same route (0.2.1 test) agreed on 404 specializations, but only 9 of
+    their metadata blobs and 8 of 51 attribute V# sets were byte-identical. What differed was only
+    - the flattened user data's values (1-11 dwords each: guest addresses of buffers and tables, sizes), and
+    - the V#s' base addresses (dword 0, the low 12 bits of dword 1) and record counts (dword 2).
+    Neither decides the code: the game reuses one translation for every draw whose specialization (in the metadata,
+    compared here) is the same, whatever those values, and it checks a listed shader's specialization against the
+    one its own translation gives. So the values are left out of the identity (their count stays in), and the
+    server publishes one contributor's values (shader_lists_store.py)."""
+    if kind == 'meta' and len(data) >= 24 + 8:
+        flat = struct.unpack_from('<I', data, len(data) - 8)[0]
+        at = len(data) - 24 - 4 * flat
+        if flat <= 0xffff and at >= 8 and struct.unpack_from('<Q', data, at - 8)[0] == flat:
+            data = data[:at] + bytes(4 * flat) + data[len(data) - 24:]
+    elif kind == 'sharps' and len(data) >= 4:
+        count = struct.unpack_from('<I', data, 0)[0]
+        if len(data) == 4 + 20 * count:
+            out = bytearray(data)
+            for k in range(count):
+                key, _base, dword1, _records, dword3 = struct.unpack_from('<5I', data, 4 + 20 * k)
+                struct.pack_into('<5I', out, 4 + 20 * k, key, 0, dword1 & 0xfffff000, 0, dword3)
+            data = bytes(out)
+    return hashlib.sha256(kind.encode() + b'\0' + name.encode() + b'\0' + data).hexdigest()
 
 
 def gunzip_limited(data, limit=MAX_UPLOAD_BYTES):
