@@ -102,12 +102,13 @@ Two depths:
   draws wrongly: only it finds a few changed bytes in the middle of a large file (a failing drive, a mod).
 
 Severity: **Can't play** (Set up stops; fix it first), **May crash** (Set up goes on; the game may misbehave),
-**Note** (nothing to do), **Not checked** (no verdict).
+**Warning** (Set up goes on; the game plays, something is missing), **Note** (nothing to do), **Not checked** (no
+verdict).
 
 | Code | Severity | The player sees | What it means / what to answer |
 |---|---|---|---|
 | FC-00 | OK | Your game copy is complete. / Your game copy is fine: every file matches LittleBigPlanet 3 1.28. | All good. If the game still crashes, it isn't the files: ask for a report. A plain-ELF or re-wrapped eboot.bin/.prx (another size, same code) passes. Extra files (DLC put into the game folder) are never counted. |
-| FC-01 | Note | Some voice recordings in French ... are missing or different. | Voices in another language than English (FTP dumps often leave out 2,109 French files). Only used when the game is played in that language; English plays instead. Nothing to do. |
+| FC-01 | Note | Some voice recordings in French ... are missing or different. | Some voice files in another language than English, not the whole language (that is FC-17). Only used when the game is played in that language; English plays instead. Nothing to do. |
 | FC-02 | Can't play | The 1.28 update is missing from this copy. | Only the base game was chosen (no patch_001.farc). Choose the complete 1.28 update folder (about 1.3 GB, eboot.bin and patch_001.farc inside), not a delta or system-files-only update. |
 | FC-03 | Can't play | The update in this copy is not version 1.28. | eboot.bin's code is another version's (most of its 64 KiB code blocks differ; the details say how many). Wrong update, or an older eboot.bin over the 1.28 one. Re-dump the 1.28 update. |
 | FC-04 | Can't play | This copy is still encrypted, so it can't run on a PC. | eboot.bin/.prx still encrypted: a PlayStation Store .pkg extracted on a PC. It must be dumped from a PS4 (which decrypts it). |
@@ -123,6 +124,8 @@ Severity: **Can't play** (Set up stops; fix it first), **May crash** (Set up goe
 | FC-14 | Can't play | Some file names differ from the game's in capital letters only. | Windows folder made case-sensitive (WSL). Copy the game into a normal folder. (On Linux such names are fine: the game finds them, and the check only logs them.) |
 | FC-15 | Not checked | This edition of the game (CUSA...) can't be checked. | An edition with no reference list (only US CUSA00473 and European CUSA00063 are supported). Set up already refuses other editions. |
 | FC-16 | Can't play | The game folder can't be reached. | The folder or drive disappeared (USB drive unplugged, folder renamed). Reconnect it or choose the folder again. |
+| FC-17 | Warning | French voices are missing from your copy. | All (90% or more) of one language's voice files are missing: copies that report 2,109 missing files are exactly the French voices (FTP dumps often leave them out). The US copy has character voices in French (2,109 files) and Portuguese (1,916); other languages have one menu voice file each, and those stay FC-01. The game plays; in that language characters speak English instead (the voice fallback, `LBPPC_VOICE_FALLBACK`), and some lines may be silent. To get them, copy the game again from the player's own PS4 or disc. |
+| FC-18 | Warning | French voices are missing from your copy, and your game is set to French. | FC-17 for the language the launcher starts the game in (its Language setting, or Windows' language on Automatic; run.py: `BB_LANGUAGE`). Only said when that language is known; same answer as FC-17. |
 | FC-99 | Not checked | The game files couldn't be checked. | A fault in the checker itself (the error is shown). Ask for a report; it never stops Set up. |
 
 What the check can't promise: the European edition's own files (its French and Portuguese voices, sku.txt, SPU

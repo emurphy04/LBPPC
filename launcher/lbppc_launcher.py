@@ -246,6 +246,16 @@ def read_sfo(path):
 
 
 _FILES_CHECKED = {}  # game folder: the quick file check's result (checked once a session, or after Set up)
+# The game's language number as the launcher starts the game (Launcher.game_language; '' until it is known): the file
+# check then says when a language whose voices are missing is the one the game is set to (game_files FC-18).
+_GAME_LANGUAGE = {'number': ''}
+
+
+def with_language(result):
+    """A file check result (or None) with the game's language for its words; the check itself doesn't change."""
+    if result is not None:
+        result.language = game_files.game_language_name(_GAME_LANGUAGE['number'])
+    return result
 
 
 def quick_files(root, update=None):
@@ -254,7 +264,7 @@ def quick_files(root, update=None):
         # None: not checked (no file list in a development checkout, or a fault in the checker: never a reason to
         # stop the player).
         _FILES_CHECKED[key] = game_files.check_safely(root, update=update)[0]
-    return _FILES_CHECKED[key]
+    return with_language(_FILES_CHECKED[key])
 
 
 def check_game(folder, update=None):
@@ -652,7 +662,7 @@ def file_check_report(settings):
             result, error = game_files.check_safely(game.root, update=extra)
             if result is None:
                 return {'checked': False, 'why': error}
-        return result.to_dict()
+        return with_language(result).to_dict()
     except Exception as error:  # noqa: BLE001 - a report is made whatever the check does
         return {'checked': False, 'why': f'{type(error).__name__}: {error}'}
 
@@ -1169,7 +1179,7 @@ class SetupWizard(BetaNotice):
             if plan:
                 plan.check_space()
                 self.plan = plan
-                warning = plan.files if plan.files and plan.files.severity == 'warn' else None
+                warning = with_language(plan.files) if plan.files and plan.files.severity == 'warn' else None
                 self.scene.itemconfigure(self.summary, text=(warning.text() + '\n' if warning else '') +
                                          plan.summary() + ('.' if plan.steps else ''),
                                          fill=WARN if warning else TEXT if plan.steps else GOOD)
@@ -1236,7 +1246,7 @@ class SetupWizard(BetaNotice):
                     elif isinstance(result, Exception):
                         text, colour = game_files.failed_text(str(result)), ERROR
                     else:
-                        _FILES_CHECKED[f'{game.root}|{update or ""}'] = result
+                        _FILES_CHECKED[f'{game.root}|{update or ""}'] = with_language(result)
                         self.last_files = result
                         text, colour = result.text(), {'block': ERROR, 'warn': WARN,
                                                        'unchecked': WARN}.get(result.severity, GOOD)
@@ -1267,6 +1277,7 @@ class SetupWizard(BetaNotice):
         result = getattr(self, 'last_files', None)
         if not result or result.game != str(game.root) or result.update != str(update or ''):
             result, error = game_files.check_safely(game.root, update=update)
+            result = with_language(result)
             if not result:
                 text = game_files.failed_text(error, game_files.english)
             else:
@@ -2573,7 +2584,9 @@ class Launcher(tk.Tk):
         language = self.settings.get('language', 'auto')
         if language not in {code for _name, code in LANGUAGES}:  # Arabic (21), offered in 0.1.1 only, among others
             language = self.settings['language'] = 'auto'
-        return windows_language() if language == 'auto' else language
+        number = windows_language() if language == 'auto' else language
+        _GAME_LANGUAGE['number'] = number  # the file check's words about missing voices (with_language)
+        return number
 
     def language_changed(self):
         """The launcher draws its text once: a new language takes a restart, done here unless the game is running."""

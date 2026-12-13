@@ -742,5 +742,14 @@
  "{severity} ({code}): {headline}",
  "{headline} ({code})",
  "{problem} Click Set up... for what to do.",
- "Also: {problem}"
+ "Also: {problem}",
+ "Warning",
+ "Voices in {count} languages are missing from your copy.",
+ "{language} voices are missing from your copy, and your game is set to {language}.",
+ "Characters will speak English instead, and some lines may be silent.",
+ "To get them, copy the game again from your own PS4 or disc.",
+ "{l0} voices are missing from your copy.",
+ "{l0} and {l1} voices are missing from your copy.",
+ "When the game is set to {l0}, characters speak English instead, and some lines may be silent.",
+ "When the game is set to one of these languages, characters speak English instead, and some lines may be silent."
 ]

@@ -360,7 +360,8 @@ def main(argv):
                  'Choose the 1.28 update folder in the launcher (or pass --update <folder>).')
     # The game's files checked (scripts/game_files.py quick check): a broken or incomplete copy is said in the log, with
     # its FC- code (docs/troubleshooting.md), and on the console when the game can't run right.
-    files, files_error = game_files.check_safely(game, update=update)
+    # BB_LANGUAGE (the launcher's Language): the voices of the game's own language named when they are missing (FC-18).
+    files, files_error = game_files.check_safely(game, update=update, language=os.environ.get('BB_LANGUAGE'))
     if files:
         outcome = files.outcome()
         # The outcomes in English, then the problems, each with what was expected and found, for support.

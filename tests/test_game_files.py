@@ -405,6 +405,12 @@ try:
         one = G.Result()
         one.executables, one.damaged = {'eboot.bin': (kind, 'x')}, ['eboot.bin']
         samples[kind] = one
+    for language in ('', 'French'):  # a whole language's voices missing (FC-17), the game set to it (FC-18)
+        one = G.Result()
+        names = [f'gamedata/audio/dialogue/french/{i}.mp3' for i in range(G.LANGUAGE_SET_MIN)]
+        one.voice_files, one.voices_missing, one.voices = {'French': len(names)}, {'French': names}, {'French': names}
+        one.language = language
+        samples[f'language {language}'] = one
     for key in ('gone', 'unchecked_edition'):
         one = G.Result()
         setattr(one, key, 'CUSA00693' if key == 'unchecked_edition' else True)
