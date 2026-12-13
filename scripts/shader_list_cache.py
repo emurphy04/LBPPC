@@ -15,8 +15,8 @@ From a cache folder the list takes:
   shader's footer. Found by reading the game files (locate), once per program.
 Never the .spv files (translated code), never anything else in the folder.
 
-A permutation name (program hash + index) is per cache: a name with different metadata in two caches keeps the first
-one's, and the later caches' pipelines that use it are left out.
+A permutation name (program hash + index) is per cache: a name with different metadata (another identity) in two
+caches keeps the first one's, and the later caches' pipelines that use it are left out.
 """
 import glob
 import os
@@ -194,7 +194,9 @@ def from_caches(caches, game=None, update=None, *, locations=None, progress=None
         refused += theirs_refused
         versions |= theirs_versions
         for name, blob in theirs_metas.items():
-            if name in metas and metas[name] != blob:
+            # The same entry is the same identity (shader_list_format.identity: two sessions' recordings of one
+            # shader differ in their memory's addresses); the first cache's bytes are kept.
+            if name in metas and F.identity('meta', name, metas[name]) != F.identity('meta', name, blob):
                 dropped.add((cache, name))
                 continue
             metas.setdefault(name, blob)
