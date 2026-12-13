@@ -124,6 +124,33 @@ static void test_binding_evaluation(void) {
 
 /* Combos: all inputs held, and a held combo takes its inputs from the bindings on fewer of
  * them (shadPS4): Shift + left click is r2 only, not also r1 (left click) or circle (Shift). */
+/* Alt+Enter switches the window (upstream issue 20): that Enter isn't Options until it is released, whichever key
+ * goes up first; a plain Enter still is, and Alt alone changes nothing. */
+static void test_alt_enter_hidden(void) {
+    InputConfig cfg;
+    input_config_parse(&cfg,"options = enter\n");
+    assert(cfg.warnings==0);
+    bool keys[SDL_SCANCODE_COUNT]={0};
+    HostState host={keys,NULL,0,0,0,0,{0},0};
+    keys[SDL_SCANCODE_RETURN]=true; alt_enter_update(keys);
+    assert(button_output_held(&host,&cfg,OUT_OPTIONS)); /* plain Enter: Options */
+    keys[SDL_SCANCODE_RETURN]=false; alt_enter_update(keys);
+    keys[SDL_SCANCODE_LALT]=true; alt_enter_update(keys);
+    keys[SDL_SCANCODE_RETURN]=true; alt_enter_update(keys);
+    assert(!button_output_held(&host,&cfg,OUT_OPTIONS)); /* Alt+Enter */
+    keys[SDL_SCANCODE_LALT]=false; alt_enter_update(keys);
+    assert(!button_output_held(&host,&cfg,OUT_OPTIONS)); /* Alt up first: still hidden */
+    keys[SDL_SCANCODE_RETURN]=false; alt_enter_update(keys);
+    keys[SDL_SCANCODE_RETURN]=true; alt_enter_update(keys);
+    assert(button_output_held(&host,&cfg,OUT_OPTIONS)); /* the next plain press is the game's again */
+    keys[SDL_SCANCODE_RETURN]=false; alt_enter_update(keys);
+    keys[SDL_SCANCODE_RETURN]=true; alt_enter_update(keys);
+    keys[SDL_SCANCODE_RALT]=true; alt_enter_update(keys);
+    assert(button_output_held(&host,&cfg,OUT_OPTIONS)); /* Alt after Enter: Enter stays held */
+    keys[SDL_SCANCODE_RETURN]=keys[SDL_SCANCODE_RALT]=false; alt_enter_update(keys);
+    puts("PASS: Alt+Enter is the window's, not Options, until Enter is released");
+}
+
 static void test_combos(void) {
     InputConfig cfg;
     input_config_parse(&cfg,
@@ -1037,6 +1064,7 @@ static void test_console_joining(SDL_Joystick *p1_joystick) {
 
 int main(void) {
     test_binding_evaluation();
+    test_alt_enter_hidden();
     test_combos();
     test_socd_and_release_delay();
     test_digital_stick_shape();

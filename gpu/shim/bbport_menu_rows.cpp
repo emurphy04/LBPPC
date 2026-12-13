@@ -77,6 +77,12 @@ Status ThisSession(const Values&) {
 Status DrawnAtStatus(const Values&) {
     return {State::Info, "Resolution is set in the launcher."};
 }
+Status VsyncStatus(const Values& v) {
+    if (v.vsync_fixed) {
+        return {State::Greyed, v.vsync_fixed};
+    }
+    return {State::Live, "Applies at once."};
+}
 Status MotionStatus(const Values& v) {
     if (v.motion_sensors_off) {
         return {State::Greyed, "Motion sensors are off for this session (LBPPC_MOTION_SENSORS=0)."};
@@ -192,6 +198,10 @@ const Row Rows[RowCount] = {
     {Monitor, PageDisplay, "Monitor", "The monitor the game is shown on.", ThisSession},
     {ExclusiveMode, PageDisplay, "Exclusive mode",
      "Resolution and refresh rate in exclusive fullscreen; the desktop's mode by default.", ThisSession},
+    {VSync, PageDisplay, "V-Sync",
+     "On: each picture waits for the display, so there is no tearing. Off: pictures are shown at once, with a little "
+     "less input latency and some tearing.",
+     VsyncStatus},
     {DrawnAt, PageDisplay, "Drawn at",
      "The size the game draws at and the size it is shown at. Upscaling (FSR 1) only works when the first is smaller.",
      DrawnAtStatus},

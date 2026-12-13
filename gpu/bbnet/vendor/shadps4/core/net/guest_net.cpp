@@ -5,6 +5,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <cstdio>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -1525,6 +1526,7 @@ static NetResult EpollWaitOn(const std::shared_ptr<GuestEpoll>& ep, std::span<Gu
         return n;
     };
 
+    u64 idle_rounds = 0;
     for (;;) {
         {
             std::scoped_lock lock{ep->mutex};
@@ -1597,6 +1599,23 @@ static NetResult EpollWaitOn(const std::shared_ptr<GuestEpoll>& ep, std::span<Gu
         }
         if (r.count == 0 && !r.woken) {
             return NetResult::Ok(0); // timed out
+        }
+        // lbppc (diagnostics): host events that give the guest nothing, over and over, spin this loop.
+        if (r.count > 0 && ++idle_rounds == 100000) {
+            std::scoped_lock lock{ep->mutex};
+            for (s32 i = 0; i < r.count; ++i) {
+                const auto socket_id = static_cast<s32>(host_out[i].tag & 0x7fffffffu);
+                const auto it = ep->regs.find(socket_id);
+                const auto s = g_objects.Get<GuestSocket>(socket_id);
+                std::printf("Online: epoll %p: 100000 wakes with nothing for the game: socket %d host events "
+                            "%#x registered %#x p2p %d writable handle %d state %#x\n",
+                            static_cast<const void*>(ep.get()), socket_id, host_out[i].events,
+                            it != ep->regs.end() ? it->second.events : 0u,
+                            it != ep->regs.end() && it->second.p2p ? 1 : 0,
+                            it != ep->regs.end() && it->second.has_writable ? 1 : 0,
+                            s ? s->P2PEvents() : 0u);
+                std::fflush(stdout);
+            }
         }
     }
 }
