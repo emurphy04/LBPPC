@@ -189,4 +189,177 @@ void GpuProfiler::Print() {
     frames = 0;
 }
 
+void GpuFrameTime::Init(const Instance& instance, Scheduler& scheduler) {
+    const char* stats = std::getenv("BB_FRAME_STATS");
+    const char* off = std::getenv("LBPPC_GPU_TIME");
+    if (frame_time_ptr || !stats || stats[0] != '1' || (off && off[0] == '0')) {
+        return;
+    }
+    const auto physical = instance.GetPhysicalDevice();
+    const auto families = physical.getQueueFamilyProperties();
+    const u32 family = instance.GetGraphicsQueueFamilyIndex();
+    const u32 bits = family < families.size() ? families[family].timestampValidBits : 0;
+    // The device enables hostQueryReset where offered (vk_instance.cpp).
+    const auto chain =
+        physical.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan12Features>();
+    const bool host_reset = chain.get<vk::PhysicalDeviceVulkan12Features>().hostQueryReset;
+    if (!bits || !host_reset) {
+        std::printf("GPU time: not measured (%s)\n",
+                    !bits ? "the graphics queue has no timestamps" : "no host query reset");
+        return;
+    }
+    frame_time_ptr = new GpuFrameTime(instance, scheduler, bits);
+}
+
+GpuFrameTime::GpuFrameTime(const Instance& instance, Scheduler& scheduler_, u32 valid_bits_)
+    : device{instance.GetDevice()}, scheduler{&scheduler_}, valid_bits{valid_bits_} {
+    const vk::QueryPoolCreateInfo info = {
+        .queryType = vk::QueryType::eTimestamp,
+        .queryCount = NumPairs * 2,
+    };
+    auto [result, created] = device.createQueryPoolUnique(info);
+    if (result != vk::Result::eSuccess) {
+        broken = true;
+        std::printf("GPU time: not measured (no query pool)\n");
+        return;
+    }
+    pool = std::move(created);
+    device.resetQueryPool(*pool, 0, NumPairs * 2);
+    period_ns = instance.GetPhysicalDevice().getProperties().limits.timestampPeriod;
+    mask = valid_bits >= 64 ? ~0ull : (1ull << valid_bits) - 1;
+    samples.reserve(1024);
+    std::printf("GPU time: measured per frame (timestamp period %.2f ns, %u bits)\n", period_ns,
+                valid_bits);
+}
+
+s64 GpuFrameTime::Signed(u64 a, u64 b) const noexcept {
+    // a - b in the timestamps' valid bits, as a signed number (they wrap there).
+    const u64 d = (a - b) & mask;
+    if (valid_bits < 64 && ((d >> (valid_bits - 1)) & 1)) {
+        return s64(d) - s64(mask) - 1;
+    }
+    return s64(d);
+}
+
+void GpuFrameTime::OnBegin(vk::CommandBuffer cmdbuf) {
+    std::scoped_lock lock{mutex};
+    if (broken) {
+        return;
+    }
+    if (in_use[next_pair]) {
+        open_pair = -1; // every pair still waits for the GPU: this submission is not measured
+        return;
+    }
+    open_pair = s32(next_pair);
+    in_use[next_pair] = true;
+    next_pair = (next_pair + 1) % NumPairs;
+    cmdbuf.writeTimestamp2(vk::PipelineStageFlagBits2::eTopOfPipe, *pool, u32(open_pair) * 2);
+}
+
+void GpuFrameTime::OnEnd(vk::CommandBuffer cmdbuf) {
+    std::scoped_lock lock{mutex};
+    if (broken) {
+        return;
+    }
+    if (open_pair < 0) {
+        unmeasured_frame = frame;
+        return;
+    }
+    cmdbuf.writeTimestamp2(vk::PipelineStageFlagBits2::eAllCommands, *pool, u32(open_pair) * 2 + 1);
+    ended.push_back({u32(open_pair), frame});
+    open_pair = -1;
+}
+
+void GpuFrameTime::FrameBoundary() {
+    std::scoped_lock lock{mutex};
+    if (broken) {
+        return;
+    }
+    ++frame;
+    Collect();
+}
+
+void GpuFrameTime::Collect() {
+    while (!ended.empty()) {
+        const Ended next = ended.front();
+        std::array<u64, 2> stamps{};
+        // No wait: a submission the GPU has not finished is read at a later frame.
+        const auto result = device.getQueryPoolResults(*pool, next.pair * 2, 2, sizeof(stamps),
+                                                       stamps.data(), sizeof(u64),
+                                                       vk::QueryResultFlagBits::e64);
+        if (result == vk::Result::eNotReady) {
+            break;
+        }
+        if (result != vk::Result::eSuccess) {
+            broken = true; // a lost device: no more timestamps
+            std::printf("GPU time: stopped (query results %d)\n", int(result));
+            return;
+        }
+        ended.pop_front();
+        device.resetQueryPool(*pool, next.pair * 2, 2);
+        in_use[next.pair] = false;
+        if (next.frame != acc_frame) {
+            Finish();
+            acc_frame = next.frame;
+            acc_ticks = 0;
+        }
+        const s64 span = Signed(stamps[1], stamps[0]);
+        if (span < 0) {
+            continue;
+        }
+        if (!have_prev) {
+            acc_ticks += u64(span);
+            prev_end = stamps[1];
+            have_prev = true;
+            continue;
+        }
+        // The union with the submissions before it: the GPU may start one before the last ends.
+        const s64 start = std::max<s64>(Signed(stamps[0], prev_end), 0);
+        const s64 end = Signed(stamps[1], prev_end);
+        if (end > start) {
+            acc_ticks += u64(end - start);
+        }
+        if (end > 0) {
+            prev_end = stamps[1];
+        }
+    }
+    // Every submission of the frame being summed has been read once a later frame has begun.
+    if (ended.empty() && acc_frame && acc_frame < frame) {
+        Finish();
+    }
+}
+
+void GpuFrameTime::Finish() {
+    if (acc_frame && acc_frame != unmeasured_frame && samples.size() < 8192) {
+        samples.push_back(float(double(acc_ticks) * period_ns / 1e6));
+    }
+    acc_frame = 0;
+    acc_ticks = 0;
+}
+
+bool GpuFrameTime::TakeWindow(double& mean_ms, double& p99_ms, u32& count) {
+    GpuFrameTime* self = frame_time_ptr;
+    if (!self) {
+        return false;
+    }
+    std::vector<float> taken;
+    {
+        std::scoped_lock lock{self->mutex};
+        taken.swap(self->samples);
+        self->samples.reserve(1024);
+    }
+    if (taken.empty()) {
+        return false;
+    }
+    double sum = 0;
+    for (const float ms : taken) {
+        sum += ms;
+    }
+    std::sort(taken.begin(), taken.end());
+    count = u32(taken.size());
+    mean_ms = sum / taken.size();
+    p99_ms = taken[std::min(taken.size() - 1, taken.size() * 99 / 100)];
+    return true;
+}
+
 } // namespace Vulkan

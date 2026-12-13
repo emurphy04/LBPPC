@@ -286,6 +286,7 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
     memory->SetRasterizer(this);
 
     GpuProfiler::Init(instance, scheduler);
+    GpuFrameTime::Init(instance, scheduler);
     Crumbs::Init(instance);
     if (DrawPipeWanted()) {
         constant_ring = std::make_unique<ConstantRing>(instance, scheduler);
@@ -7529,6 +7530,8 @@ void Rasterizer::NoteFrameStart() {
     if (auto* profiler = GpuProfiler::Get()) {
         profiler->BeginFrame();
     }
+    // lbppc (BB_FRAME_STATS): the GPU busy frame boundary is at the flip (VideoOutDriver::SubmitFlip),
+    // not here: this runs only with camera motion on (not with BB_UPSCALER=none).
     const u64 frame = Lbp3Stats::gpu_frames.fetch_add(1, std::memory_order_relaxed) + 1;
     // LBP3_BUFFER_STATS=1: how many earlier frames the GPU has not finished when the GPU thread
     // starts a frame — the lag that decides whether guest memory can be read in place.

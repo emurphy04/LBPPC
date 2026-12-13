@@ -8,7 +8,8 @@ The launcher runs it in a process of its own (a broken driver ends that one, not
 prints one JSON object:
 
     {"ok": true/false, "problem": null | "loader" | "loader_version" | "devices" | "device",
-     "loader": "1.3.280", "device": {"name", "api", "type", "missing": [...]}, "devices": [...]}
+     "loader": "1.3.280", "device": {"name", "api", "type", "missing": [...], "memory_mb",
+     ["intel_driver", "intel_driver_bad"]}, "devices": [...]}
 
 tests/test_vulkan_check.py keeps API, REQUIRED_EXTENSIONS and REQUIRED_FEATURES equal to the renderer's."""
 import ctypes
@@ -20,12 +21,33 @@ API = (1 << 22) | (3 << 12)  # VK_API_VERSION_1_3: the loader and the card need 
 REQUIRED_EXTENSIONS = ('VK_KHR_swapchain', 'VK_KHR_push_descriptor', 'VK_EXT_vertex_attribute_divisor',
                        'VK_EXT_robustness2')
 REQUIRED_FEATURES = ('robustBufferAccess2', 'robustImageAccess2', 'nullDescriptor')  # of VK_EXT_robustness2
-DISCRETE, CPU = 2, 4  # VkPhysicalDeviceType
+INTEGRATED, DISCRETE, CPU = 1, 2, 4  # VkPhysicalDeviceType
 TYPES = {0: 'other', 1: 'integrated', 2: 'discrete', 3: 'virtual', 4: 'cpu'}
+INTEL = 0x8086  # VkPhysicalDeviceProperties vendorID
+# Intel's Windows drivers whose shader compiler (igc64.dll) crashed LBPPC: HD 620/630 on 101.2140 to 101.2145, and a
+# device loss on UHD (Gen11) with 101.2141 (support tickets, December 2026). Kept conservative: those builds and every
+# older one (the tickets show nothing newer failing). Intel's Windows driverVersion is (build << 14) | number, the last
+# two parts of "31.0.101.2141"; elsewhere (Mesa on Linux) it is a Vulkan version, so this is checked on Windows only.
+INTEL_BAD_UP_TO = (101, 2145)
+# Frame generation on a card with less video memory than this (or an integrated GPU) gets a warning. 5.5 GiB, not 6:
+# a "6 GB" card lists a little under 6 GiB of device-local memory.
+FRAME_GEN_MEMORY = 5.5 * (1 << 30)
 
 
 def version_text(version):
     return f'{(version >> 22) & 0x7f}.{(version >> 12) & 0x3ff}.{version & 0xfff}'
+
+
+def intel_driver(version):
+    """(build, number) of an Intel Windows driverVersion: 101.2141 from (101 << 14) | 2141."""
+    return version >> 14, version & 0x3fff
+
+
+def intel_driver_bad(device, windows=os.name == 'nt'):
+    """An Intel card on Windows with a driver in or under the range that crashed in Intel's shader compiler."""
+    if not windows or device.get('vendor') != INTEL or not device.get('driver'):
+        return False
+    return intel_driver(device['driver']) <= INTEL_BAD_UP_TO
 
 
 def ranked(devices):
@@ -44,12 +66,19 @@ def missing(device):
     return lacking
 
 
-def evaluate(loader, devices, gpu_id=None):
+def evaluate(loader, devices, gpu_id=None, windows=os.name == 'nt'):
     """The verdict from what the loader said (pure: tests give it made-up cards). loader: the loader's
-    version, or None without a usable vulkan-1.dll; gpu_id: BB_GPU_ID as the game reads it."""
+    version, or None without a usable vulkan-1.dll; gpu_id: BB_GPU_ID as the game reads it. Each card's
+    entry also says how much video memory it has (memory_mb) and, for an Intel driver on Windows, its
+    version (intel_driver) and whether it is one that crashed (intel_driver_bad): warnings, not problems."""
     result = {'ok': False, 'problem': None, 'loader': version_text(loader) if loader else None, 'device': None,
               'devices': [{'name': d['name'], 'api': version_text(d['api']), 'type': TYPES.get(d['type'], '?'),
-                           'missing': missing(d)} for d in devices]}
+                           'missing': missing(d), 'memory_mb': int(d.get('memory', 0)) >> 20}
+                          for d in devices]}
+    for entry, d in zip(result['devices'], devices):
+        if windows and d.get('vendor') == INTEL and d.get('driver'):
+            entry['intel_driver'] = '%d.%d' % intel_driver(d['driver'])
+            entry['intel_driver_bad'] = intel_driver_bad(d, windows)
     if loader is None:
         result['problem'] = 'loader'
     elif loader < API:
@@ -76,10 +105,49 @@ DRIVER_ADVICE = ('Install the latest driver for your graphics card (Intel, AMD o
                  'LBPPC again.')
 
 
-def explain(result):
+def explain(result, frame_gen='off'):
     """(stop, message) for run.py from evaluate()'s answer: stop is True only when the game can't start at all (no
     Vulkan, or a driver older than Vulkan 1.3: Windows then refuses the game with 0xC0000139, "entry point not
-    found", naming LBPPC-Game.exe). A card the check doubts is a warning: the game starts and says for itself."""
+    found", naming LBPPC-Game.exe). A card the check doubts is a warning: the game starts and says for itself. An
+    Intel driver known to crash, or frame generation (lbppc.ini frame_gen) on a weak card, adds a warning line
+    (warnings())."""
+    stop, message = verdict(result)
+    lines = [message] if message else []
+    if not stop:
+        lines += warnings(result, frame_gen)
+    return stop, '\n'.join(lines) or None
+
+
+def weak_for_frame_gen(device):
+    """An integrated GPU, or a card with under 6 GB of video memory (FRAME_GEN_MEMORY): where players saw frame
+    generation do nothing or make the game feel worse (support tickets)."""
+    if device.get('type') == TYPES[INTEGRATED]:
+        return True
+    memory = device.get('memory_mb')
+    return memory is not None and 0 < memory * (1 << 20) < FRAME_GEN_MEMORY
+
+
+def warnings(result, frame_gen='off'):
+    """Lines that change nothing: the game starts as it would have, with the settings it has (no setting is changed
+    for a weak PC: the player can lower their own)."""
+    device = (result or {}).get('device') or {}
+    lines = []
+    if frame_gen not in ('', 'off') and device and weak_for_frame_gen(device):
+        what = 'is an integrated GPU' if device.get('type') == TYPES[INTEGRATED] else \
+            f"has {device['memory_mb'] / 1024:.1f} GB of video memory"
+        lines.append(f"Graphics: frame generation is on, and {device['name']} {what}. Frame generation needs a "
+                     "steady base frame rate and may make the game feel worse on this PC; if it does, turn it off "
+                     "(Frame generation: Off).")
+    if device.get('intel_driver_bad'):
+        lines.append(f"Graphics: {device['name']} has Intel driver {device['intel_driver']}, which has crashed LBPPC "
+                     "inside Intel's shader compiler (igc64.dll) on other PCs. If the game crashes or the picture "
+                     "stops, update the Intel graphics driver (Intel's driver download page, or your PC maker's), "
+                     "restart the PC and start LBPPC again.")
+    return lines
+
+
+def verdict(result):
+    """(stop, message) for what stops or may stop the game (explain() without the warnings)."""
     problem = (result or {}).get('problem')
     if problem == 'loader':
         return True, "Can't start: no Vulkan graphics driver was found, and LBPPC needs Vulkan 1.3. " + DRIVER_ADVICE
@@ -173,6 +241,7 @@ def query():
             properties = (c.c_ubyte * 2048)()  # VkPhysicalDeviceProperties: 824 bytes; only its start is read
             vk.vkGetPhysicalDeviceProperties(handle, properties)
             api, device_type = c.c_uint32.from_buffer(properties, 0).value, c.c_uint32.from_buffer(properties, 16).value
+            driver, vendor = c.c_uint32.from_buffer(properties, 4).value, c.c_uint32.from_buffer(properties, 8).value
             name = bytes(properties[20:276]).split(b'\0', 1)[0].decode('utf-8', 'replace')
             memory = MemoryProperties()
             vk.vkGetPhysicalDeviceMemoryProperties(handle, c.byref(memory))
@@ -190,7 +259,8 @@ def query():
                 chain = Features2(FEATURES_2, c.cast(c.pointer(robustness), c.c_void_p))
                 vk.vkGetPhysicalDeviceFeatures2(handle, c.byref(chain))
                 features = {name: bool(getattr(robustness, name)) for name in REQUIRED_FEATURES}
-            devices.append({'name': name, 'api': api, 'type': device_type, 'memory': local,
+            devices.append({'name': name, 'api': api, 'type': device_type, 'memory': local, 'vendor': vendor,
+                            'driver': driver,
                             'extensions': extensions, 'features': features})
         return version.value, devices
     finally:

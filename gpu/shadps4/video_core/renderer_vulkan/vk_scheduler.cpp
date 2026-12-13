@@ -537,6 +537,9 @@ void Scheduler::AllocateWorkerCommandBuffers() {
 
     current_cmdbuf = command_pool.Commit();
     Check(current_cmdbuf.begin(begin_info));
+    if (auto* gpu_time = GpuFrameTime::Get(this)) {
+        gpu_time->OnBegin(current_cmdbuf); // lbppc (BB_FRAME_STATS): GPU busy time per frame
+    }
 
     // Invalidate dynamic state so it gets applied to the new command buffer.
     dynamic_state.Invalidate();
@@ -588,6 +591,9 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
     SyncRecording();
     // Guest memory copies into staging read by this submission (copy threads).
     WaitHostCopies();
+    if (auto* gpu_time = GpuFrameTime::Get(this)) {
+        gpu_time->OnEnd(current_cmdbuf); // the recorder is idle (SyncRecording), no render pass open
+    }
     Check(current_cmdbuf.end());
 
     // Queue operations of the submit callback (sparse binds), in queue order before this

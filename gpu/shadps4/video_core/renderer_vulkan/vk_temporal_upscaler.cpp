@@ -250,6 +250,19 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
         }
     }
     ResolveLbpChoice();
+    // lbppc: with the Upscaler Off (or FSR 1) LBP3 has no LBP3 profile, and BbSettings' upscaler keeps its default
+    // (FSR 3.1) with Bloodborne's trigger compute shader, which LBP3 never runs: Active() stayed true and the
+    // Halton jitter moved the scene's draws every frame with nothing to resolve it (crawling edges). The jitter now
+    // runs only where something resolves it. LBPPC_JITTER_UNRESOLVED=1: as before.
+    {
+        const char* old = std::getenv("LBPPC_JITTER_UNRESOLVED");
+        const char* trigger = std::getenv("BB_UPSCALE_BEFORE_CS");
+        jitter_resolvable = profile || (trigger && trigger[0]) || (old && old[0] == '1');
+        if (enabled && !jitter_resolvable) {
+            std::printf("Upscaler: no temporal upscaler this session: sub-pixel jitter off "
+                        "(LBPPC_JITTER_UNRESOLVED=1: on)\n");
+        }
+    }
     if (enabled && profile) {
         std::printf("Upscaler: %s (%s) on the LBP3 scene colour before pixel shader %016llx (%s)\n",
                     BbSettings::UpscalerName(BbSettings::Get().upscaler),
@@ -425,7 +438,7 @@ bool TemporalUpscaler::OnFrameStart() {
     const int scene_preset = profile ? int(BbSettings::NativeAA) : preset;
     if (applied_preset != preset || settings.upscaler == BbSettings::UpscalerOff) failed = false;
     const bool active = Active();
-    const bool jitter_on = active && settings.jitter && !BbToggle::Disabled(1u << 25);
+    const bool jitter_on = active && jitter_resolvable && settings.jitter && !BbToggle::Disabled(1u << 25);
     const int upscaler = settings.upscaler.load();
     const int backend = settings.fsr411_backend;
     const bool method_changed = (upscaler == BbSettings::UpscalerFsr411 ||
