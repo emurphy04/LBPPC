@@ -145,7 +145,8 @@ public:
 
     bool LoadComputePipeline(Serialization::Archive& ar);
     bool LoadGraphicsPipeline(Serialization::Archive& ar);
-    bool LoadPipelineStage(Serialization::Archive& ar, size_t stage);
+    bool LoadPipelineStage(Serialization::Archive& ar, size_t stage,
+                           const std::vector<u32>* made = nullptr);
 
     /// `indirect` (merge G1): their rasterizer passes it for their async policy (A4); LBPPC's
     /// background builds do not use it.

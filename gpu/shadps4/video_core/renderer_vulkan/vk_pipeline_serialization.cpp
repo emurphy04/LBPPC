@@ -442,7 +442,8 @@ bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
     return true;
 }
 
-bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage) {
+bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage,
+                                      const std::vector<u32>* made) {
     auto program = std::make_unique<Program>();
     Shader::StageSpecialization spec{};
     spec.info = &program->info;
@@ -452,17 +453,23 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage) 
         return false;
     }
 
+    // lbppc (0.2.1): `made`: code this process just translated for this meta (the shader list in
+    // play), used as it is instead of read back from the cache.
     std::vector<u32> spv{};
-    Storage::DataBase::Instance().Load(Storage::BlobType::ShaderBinary,
-                                       Serialization::ShaderBinaryName(program->info.pgm_hash, perm_idx),
-                                       spv);
+    if (made) {
+        spv = *made;
+    } else {
+        Storage::DataBase::Instance().Load(
+            Storage::BlobType::ShaderBinary,
+            Serialization::ShaderBinaryName(program->info.pgm_hash, perm_idx), spv);
+    }
     if (spv.empty()) {
         return false;
     }
     // lbppc (#68/#82/#46): code that is not SPIR-V, or not the code its meta was written with (a
     // meta and code from different writes: the write queue cut short at exit, or a pruned half),
     // is refused; the permutation compiles from the game's code in play and is saved again.
-    if (CacheVerify()) {
+    if (CacheVerify() && !made) {
         const auto verdict = CacheIntegrity::Check(expected_spv, spv);
         if (verdict == CacheIntegrity::Verdict::Mismatch ||
             verdict == CacheIntegrity::Verdict::NotSpirv) {
@@ -1403,6 +1410,7 @@ void PipelineCache::TranslateListedPrograms() {
             auto& blob = program.blobs[program.next++];
             u64 perm_hash{};
             std::memcpy(&perm_hash, blob.data() + 8, 8);
+            std::vector<u32> made; // this translation's code, loaded without reading it back
             if (!list_ready.contains(perm_hash)) {
                 Shader::Info recorded{};
                 std::optional<Shader::Gcn::FetchShaderData> fetch{};
@@ -1423,18 +1431,20 @@ void PipelineCache::TranslateListedPrograms() {
                 auto meta_out = WithSrt(blob, recorded.srt_info);
                 CacheIntegrity::AppendTrailer(meta_out, CacheIntegrity::SpirvHash(spv));
                 blob = meta_out;
+                made = spv;
+                // Written in the background, never waited for here: a Flush in play waits for
+                // every write queued before it, the game's own too (a cold start's first level:
+                // a 943 ms frame, 750 ms of it waiting).
                 Storage::DataBase::Instance().SavePair(
                     Serialization::ShaderBinaryName(recorded.pgm_hash, perm_idx), std::move(spv),
                     CachePairing::MetaName(perm_hash), std::move(meta_out));
                 list_ready.insert(perm_hash);
                 ++program.translated;
-                // LoadPipelineStage reads the code back from the cache: written first.
-                Storage::DataBase::Instance().Flush();
             }
             // Into the program cache at its recorded index, as the preload puts them.
             std::unique_lock lk{programs_mutex};
             Serialization::Archive ar{std::vector<u8>(blob)};
-            if (LoadPipelineStage(ar, 0)) {
+            if (LoadPipelineStage(ar, 0, made.empty() ? nullptr : &made)) {
                 ++program.loaded;
                 loaded_any = true;
             }
