@@ -434,6 +434,35 @@ private:
     VAddr sr_scene_address = 0;    ///< sr_scene_color's guest address
     u64 sr_tails = 0, sr_tail_passes = 0;
     int sr_tail_dump = -1; ///< LBPPC_UI_HUDLESS_DUMP: the dump index of this frame's tail
+    /// LBPPC_SR_UI_DEPTH (0 nearest blit of the jittered scene depth, 1 unjittered nearest, 2 colour-guided
+    /// unjittered with last frame's choice kept on near-ties, default; 3: 2 without that history) and LBPPC_SR_UI_BACK (bit 0: the tail's depth writes go back into the game's scene depth,
+    /// bit 1: its colour into the game's scene colour; default 3). LBPPC_SR_UI_SWITCH=<file> (diagnostics): the file's
+    /// "after=A depth=D back=B" (each optional) overrides LBPPC_SR_UI_AFTER and these at run time.
+    u32 SrTailDepthMode() const;
+    u32 SrTailBack() const;
+    bool SrUiAfterNow() const;
+    void ReadSrUiSwitch();
+    int sw_after = -1, sw_depth = -1, sw_back = -1;
+    /// The tail's helpers (sr_tail.comp): the output-size depth (op 0) and the write-backs (op 1, 2, OnDisplayPass).
+    bool EnsureSrTailResources(u32 rw, u32 rh);
+    void RecordSrTail(vk::CommandBuffer cmdbuf, u32 op, u32 mode, u32 groups_w, u32 groups_h);
+    void SrTailWriteBack();
+    struct SrBuffer {
+        VkBuffer buffer{};
+        VmaAllocation allocation{};
+        VkDeviceSize size = 0;
+    };
+    SrBuffer sr_pre_depth, sr_post_depth, sr_guest_depth; ///< output, output, render size floats
+    void DestroySrBuffers();
+    VideoCore::UniqueImage sr_pre_image; ///< sr_image before the tail (RGBA8, output size)
+    vk::UniqueImageView sr_pre_view;
+    u32 sr_pre_width = 0, sr_pre_height = 0, sr_tail_rw = 0, sr_tail_rh = 0;
+    bool sr_pre_valid = false; ///< sr_pre_image holds this frame's upscaled image
+    u64 sr_tail_hist_pass = ~0ull - 1; ///< display pass whose tail depth (mode 2) is in sr_pre_depth
+    vk::UniqueDescriptorSetLayout sr_tail_desc_layout;
+    vk::UniquePipelineLayout sr_tail_pipeline_layout;
+    vk::UniquePipeline sr_tail_pipeline;
+    u64 sr_tail_backs = 0;
     VideoCore::UniqueImage sr_image;
     vk::UniqueImageView sr_storage_view;
     std::vector<MirrorView> sr_views;

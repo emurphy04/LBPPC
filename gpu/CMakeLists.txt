@@ -128,6 +128,8 @@ add_host_shader(upscale_merge.comp upscale_merge_comp)
 # lbppc (M-R13): LBP3's RGBA8 scene colour (native AA) and the F108 super-resolution compose.
 add_host_shader(upscale_merge.comp upscale_merge_ldr_comp LDR_SCENE=1)
 add_host_shader(sr_compose.comp sr_compose_comp)
+# lbppc (0.2.1, LBPPC_SR_UI_AFTER): the tail's unjittered depth and its write-backs into the game's scene targets.
+add_host_shader(sr_tail.comp sr_tail_comp)
 add_host_shader(upscale_reactive.comp upscale_reactive_comp)
 add_host_shader(fsr4vk_prepare.comp fsr4vk_prepare_comp)
 add_host_shader(test_fsr411_consume.comp test_fsr411_consume_comp)

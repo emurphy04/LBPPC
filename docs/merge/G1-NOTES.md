@@ -2875,3 +2875,99 @@ change (0-255). One row per launch sample.
 marker scope, targets, scene colour/depth, viewport/scissor, jitter, depth/stencil test, whether it samples the scene
 colour, tail). `LBPPC_UI_HUDLESS_DUMP=1` with `BB_FRAME_DUMP_TRIGGER`/`BB_FRAME_DUMP_COUNT`: the display buffer where
 FinalComp ends (`hudless_NNN`) and the upscaled image before/after the tail (`fNNN_tailpre/tailpost`), numbers only.
+
+### The tail's depth: unjittered, colour-guided (map badge flicker) and the write-back (2026-12-13, later)
+
+**Cause of the border flicker, measured.** On the map the flickering 1-px ring is where the tail's coverage flips from
+frame to frame (4.2-4.6k pixels covered in some of the 8 frames, not all), and those pixels sit on a small scene-depth
+edge (3x3 depth range 2e-5 against 2e-6 inside the badges): scene geometry 0.99903 deep in front of the tail's UI,
+which is drawn on the 0.99906 side. So the UI is really occluded there by scene geometry, and that occlusion edge moved
+with the jitter of the render-size depth. Reading the depth at `uv + jitter` (the proposed fix, `LBPPC_SR_UI_DEPTH=1`)
+does not help much: any single jittered sample of an edge is off by up to a render pixel, only centred differently
+(DLSS map ring 7.35 -> 6.61 a frame, pixels changing > 4 a frame 4,686 -> 3,990).
+
+**Fix (`sr_tail.comp`, `LBPPC_SR_UI_DEPTH`, default 2).** At the tail's first depth pass the output-size depth is
+built by a compute pass (then copied over F114's nearest blit, whose stencil stays): for each output pixel, of the 4x4
+render texels around `uv * render + jitter` (tent weight, radius 1.5), the depth of the texel whose colour is nearest
+the upscaled colour at that pixel (the upscaled image before the tail, `sr_pre_image`; sigma 0.1 as sr_compose's guided
+alpha). The occlusion edge then follows the upscaler's own stable, anti-aliased edge. Near-ties keep last frame's
+choice: of the texels whose weight is at least a tenth of the best, the one within 3e-6 of last frame's depth at that
+pixel is taken (always one of this frame's texels, so nothing stale when the scene moves; history only when the
+previous frame built a mode-2 tail depth of the same size). Tuned offline on the map's dumps (the pass replayed in
+numpy on 8 frames of render colour, depth, jitter and DLSS output; depth changes > 1e-5 near the tail: nearest 2,210,
+unjittered nearest 2,195, guided 522, guided + history 159). `=0`: abd4ef9's nearest blit, `=1`: unjittered nearest,
+`=3`: guided without history (diagnostics).
+
+**Write-back (`LBPPC_SR_UI_BACK`, default 3).** When the tail ends (the display pass) the game's own render-size
+targets get what the tail drew, as in 0.2.0: bit 0 the depth (output-size tail depth where it differs from the depth
+the tail started with, nearest, into the scene depth's depth aspect; stencil not written back), bit 1 the colour (box
+average over each render texel's output footprint of after minus before, added to the scene colour where the tail drew).
+Cost: two small compute passes and three 8 MB buffer copies in frames with a tail (not measurable in frame times:
+p50 33.3 ms at the 30 fps cap in every launch).
+
+**Measurements** (RTX 4090, 1920x1080 from 1280x720, Quality, 30 fps; one launch per upscaler: route Pod -> Pod
+computer menu held 110 s -> Prologue map held 110 s; the UI path switched at run time (`LBPPC_SR_UI_SWITCH`, a file
+read each frame: `after=A depth=D back=B`), one 8-frame dump per setting ~9.5 s apart, so every setting sees the same
+scene in the same launch. Off reference: 12 dumps from two Off launches; static = pixels where all 12 agree and are
+still (35.8% of the Pod frame: the Pod animates between launches and over time; Off vs Off across launches at the same
+second was only ~25 dB without that mask, so earlier cross-launch "rest" comparisons were noise-bound); UI = static
+pixels the tail drew, edges = UI pixels with a strong reference gradient, ring = the tail mask's outer pixel, rest =
+static pixels 6+ px from the tail where the upscaler inputs of the settings agree; pixels > 32 grey off the reference
+in a setting's median (something passing in front of the menu) are counted apart and left out. 0.2.0 = `after=0` in the
+same launch. Two dumps per setting where shown.)
+
+| Pod menu | UI dB | UI edges dB (mad) | UI f2f | ring f2f | px > 4 a frame | rest dB |
+|---|---|---|---|---|---|---|
+| Off vs Off (11 dumps) | 51.1-68.3 | 54.6-69.1 (0.01-0.18) | 0.007-0.016 | 0.01-0.04 | 0 | 49.1-63.6 |
+| DLSS 0.2.0 | 41.4-41.9 | 28.4-29.0 (5.1-5.8) | 0.17-0.18 | 1.76-2.31 | 731-802 | 48.2-48.8 |
+| DLSS abd4ef9 (depth 0, no write-back) | 47.3 | 49.4 (0.17) | 0.09 | 0.07 | 743 | 49.5 |
+| DLSS new default | 47.1-51.9 | 51.1-54.0 (0.13-0.19) | 0.03-0.04 | 0.04-0.05 | 34-229 | 48.1-49.5 |
+| FSR 3.1 0.2.0 | 37.9-38.3 | 26.2-27.8 (6.5-8.5) | 0.24-0.27 | 1.58-1.89 | 1,610-2,180 | 47.7-48.9 |
+| FSR 3.1 abd4ef9 | 45.5 | 48.7 (0.22) | 0.07 | 0.03 | 614 | 48.0 |
+| FSR 3.1 new default | 49.3-49.5 | 51.1-51.3 (0.13-0.18) | 0.02-0.03 | 0.03 | 23-156 | 48.2-49.3 |
+
+| Prologue map (still) | UI dB | UI edges dB | ring f2f | interior f2f | px > 4 a frame | rest dB |
+|---|---|---|---|---|---|---|
+| DLSS 0.2.0 | 35.3 | 27.7 | 1.03-1.08 | 0.29-0.30 | 1,254-1,288 | 35.8 |
+| DLSS abd4ef9 | 34.6 | 27.7 | 6.59 | 0.09 | 3,454 | 35.9 |
+| DLSS guided, no history (`=3`) | 38.1 | 30.9 | 1.68 | 0.09 | 1,029 | 35.9 |
+| DLSS new default | 38.9 | 32.1-32.4 | 0.94-0.96 | 0.08 | 615-641 | 35.9 |
+| FSR 3.1 0.2.0 | 34.0 | 27.2 | 0.55-0.56 | 0.09 | 336-355 | 34.6 |
+| FSR 3.1 abd4ef9 | 34.1 | 27.6 | 6.49 | 0.03 | 3,533 | 34.5 |
+| FSR 3.1 guided, no history | 37.5 | 31.1 | 1.06 | 0.02 | 595 | 34.6 |
+| FSR 3.1 new default | 37.7-38.1 | 31.6-32.1 | 0.36-0.37 | 0.02 | 243-252 | 34.6 |
+
+(The map's absolute dB are low for every setting, 0.2.0 included: this launch's map view differs from the Off
+launches' in ~15k pixels; the stability columns need no reference.) A second DLSS launch gave the same Pod picture
+(0.2.0 UI 42.0-42.4 / edges 28.8-29.6, new default 47.6-53.7 / 51.5-55.2, rest 48.2-49.6 vs 48.4-50.6).
+
+- **Item 1:** the map's ring flicker is now below 0.2.0's with both upscalers (DLSS 0.95 vs 1.05, FSR 0.37 vs 0.56 a
+  frame; unstable pixels 615-641 vs 1,254-1,288 and 243-252 vs 336-355), and the text sharpness is kept (Pod edges
+  51-54 dB vs 0.2.0's 26-30; map edges 32 vs 27).
+- **Item 2 (Pod rest +0.15-0.19 grey): not reproduced.** In the same launch the rest is the same for 0.2.0, abd4ef9
+  and every write-back setting within the ~1.5 dB time-to-time spread (DLSS 48.2-48.8 vs 48.1-49.5; FSR 47.7-48.9 vs
+  47.9-49.3; signed mean +0.02/+0.04 DLSS, -0.09/-0.12 FSR for all settings). The depth-write hypothesis was tested
+  directly (`back=1` alone): no change. The earlier 2 dB came from comparing launches (the Pod animates between them).
+  The write-back stays on for consistency with 0.2.0 (the game's scene colour and depth hold the tail as the game drew
+  it), not because it was measured to matter.
+- **Photos / thumbnails:** they do not read the scene colour. The `F111 THUMBWAIT: capture source` of the Pod captures
+  in the DLSS launches is 0x107cf50000 (1280x720, the post target written before the tail); the tail's scene colour is
+  0x1071940000 (new log line `Upscaler: UI after the upscale: scene colour ...`). With the colour write-back the scene
+  colour also holds the tail again, as in 0.2.0.
+- **Frame generation:** DLSS FG launch (Newton's Airship walking, its pause menu, Popit; 0.2.0 and new path switched in
+  the launch): no errors, 30 fps game frames (p99 34.6-35.1 ms); in the level and the pause menu no tail is drawn (no
+  `tailpre/tailpost`, display identical, f2f 0.031 in both paths in the pause menu); Popit draws a tail (3.1% of the
+  frame): FG's hudless input equals the shown frame in the same share inside and outside the tail in both paths
+  (14-18%), and the generated frames' tail changes as much as with 0.2.0 (f2f 7.1 vs 5.7-10.2). FSR FG (Performance):
+  no errors, 30 fps, see below.
+- **Other scale factors:** at Performance (960x540 -> 1080p) the path is never taken: `LbpCamera` ignores scene depths
+  narrower than 1280 (`Rasterizer::LbpRecordMatrix`), so there is no camera, no `OnCameraTaken` and the upscale stays at
+  the display pass as in 0.2.0 (FSR FG launch: no tail, map UI f2f 0.001). That also means Performance and Balanced at
+  1080p get no LBP camera at all (no frame start from the camera, no camera motion vectors): older than this change,
+  worth its own look. 1440p output (DLSS Quality, 1706x960 -> 2560x1440, one launch, no Off reference at that size;
+  static mask from one new-default dump): the path is taken (tail helpers 2560x1440, 0 passes not redirected); map
+  ring f2f 0.2.0 1.19-1.27, abd4ef9 2.66, new default 0.17-0.21; pixels changing > 4 a frame 2,688-2,729 / 2,105 / 0-50;
+  the map's UI edges of 0.2.0 are 7.1 grey from the new default's, abd4ef9's 0.5. The Pod menu kept animating in that
+  launch (interior f2f 0.5-0.75 in every setting), no conclusion there.
+- Pause menu and Popit: not affected (no tail in the pause menu; Popit's tail drawn through the new path without
+  passes "not redirected").

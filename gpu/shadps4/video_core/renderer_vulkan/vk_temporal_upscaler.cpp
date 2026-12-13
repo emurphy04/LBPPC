@@ -353,7 +353,8 @@ void TemporalUpscaler::ResolveLbpChoice() {
 }
 
 TemporalUpscaler::~TemporalUpscaler() {
-    if (resources_ready) scheduler.Finish();
+    if (resources_ready || sr_pre_depth.buffer) scheduler.Finish();
+    DestroySrBuffers(); // LBPPC_SR_UI_AFTER's tail helpers
     if (context) {
         scheduler.Finish();
         ffxVkPortableUpscaleContextDestroy(context);
@@ -417,6 +418,7 @@ bool TemporalUpscaler::OnFrameStart() {
     }
     sr_captured = false; // lbp3: F108: a new frame (OnDisplayPass has used it)
     sr_tail = sr_tail_possible = camera_taken = false; // LBPPC_SR_UI_AFTER
+    ReadSrUiSwitch(); // LBPPC_SR_UI_SWITCH (diagnostics)
     const auto& settings = BbSettings::Get();
     // The guest's startup resolution patch remains in effect until restart. Keep the FSR
     // model at the applied preset while the menu saves the requested one for run.sh.
