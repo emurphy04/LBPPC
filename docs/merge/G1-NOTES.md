@@ -2799,3 +2799,79 @@ lines. The tool is git-ignored.
 - **No game start to the Pod:** no LBPPC process was running, but the PC was in use (idle 0 s; Ethan's ~10 minute rule).
 
 - **Game start of the packaged 0.2.0 build (after the list above):** the first try was closed while loading (free memory below 6 GB, a build in WSL). The second reached the Pod in 30 s and stayed there 65 s at 59-60 FPS; closed by its window, launcher exit 0. Offline, own data folder.
+
+## UI smear with DLSS / FSR (0.2.1, branch staging-ui; 2026-12-13)
+
+Report: menu and UI text smears with DLSS (less with FSR, gone with no upscaling); #119 (a wrong-looking face icon in the
+level rating UI that went away with another upscaler), maybe #118/#120/#121.
+
+**Cause.** LittleBigPlanet 3 draws part of its UI into the render-size scene colour after the scene, before the display
+pass: the frame's tail after the `ClearStuffWhileWaitingForMLAA` marker (`RenderPlanets`, `RenderPod`: the Pod computer
+menu and the Prologue map's globe, badges and labels; in levels `RenderAdditionalUIItems`). In super resolution (the
+default since 0.2.0: DLSS Quality, 1280x720 -> 1920x1080) the upscaler ran at the display pass (`OnDisplayPass`), so that UI
+went through DLSS/FSR at the render size, partly jittered (the overlay jitter) and partly not, with the scene's motion
+vectors under it. The UI after `FinalComp` (`RenderPostCompUI`, into the display buffer) was always drawn at the output
+size and is not affected. Draw trace (`LBPPC_UI_TRACE`, below), Pod menu, one frame: 2 `RenderPlanets` + 22 `RenderPod`
+draws with the scene depth (14+2+2+11 of them jittered), 40 `RenderPod` draws without depth, all into the 1280x720 scene
+colour; the map: 115 depth-tested `RenderPlanets` draws (unjittered: small draws) + 6 without depth + 9 `RenderPod`.
+
+**Fix (`LBPPC_SR_UI_AFTER`, on by default; `=0`: as 0.2.0).** `TemporalUpscaler::OnSrTail` (vk_temporal_upscaler_lbp.cpp):
+at the first draw into the scene colour after the trigger pixel shader noted it and after `LbpEndScene` took this frame's
+camera (the motion vectors are final there), the upscale runs; the tail's draws into the scene colour are redirected to the
+output-size upscaled image (`RedirectColor`; viewports and scissors scaled 1.5x by the existing redirect path) with F114's
+output-size copy of the scene depth (`RedirectDepth`, copied once at the tail's first depth pass and kept for the display
+pass's UI), no jitter. The display pass then reads that image as before (`sr_redirect`). Not taken (as 0.2.0) without a
+D32S8 blit, with `LBPPC_F114_UIDEPTH=0`, `LBPPC_SR_DEBUG=1`, when the camera is not taken before the tail (no marker) or the
+upscale does not dispatch. A pass into another target with the scene depth keeps both at the render size. Tried and dropped:
+starting the tail only at the first draw without the scene depth test (2D UI) and leaving depth-tested tail draws in the
+upscaled scene: the Pod's menu text and the map's labels are depth-tested, so it measured as bad as 0.2.0 (below).
+
+**Measurements** (RTX 4090, 1920x1080 output, DLSS Quality (model M) / FSR 3.1 Quality from 1280x720, 30 fps; route Pod ->
+Pod computer menu (still) -> Prologue map; 8 consecutive presenter dumps per stop; numbers only, no picture viewed).
+Reference: upscaler off at the same output (its per-pixel median). UI = pixels the tail drew (the upscaled image before and
+after the tail, `LBPPC_UI_HUDLESS_DUMP`) that are identical in three Off samples (two launches) and still; edges = UI pixels
+with a strong gradient (text and outlines); rest = the same still pixels 6+ px away from the tail where the upscaler inputs
+of the compared launches agree (the Pod animates between launches). dB = PSNR to the reference; f2f = mean frame-to-frame
+change (0-255). One row per launch sample.
+
+| Pod menu | UI dB | UI edges dB (mean abs diff) | UI f2f | rest dB |
+|---|---|---|---|---|
+| Off, other launches (noise floor) | 49.7-51.4 | 53.4-55.2 | 0.014-0.019 | 48.3-49.7 |
+| DLSS 0.2.0 (3 samples) | 30.8-31.3 | 17.5-19.5 (13.7-18.2) | 0.20-0.28 | 45.5-47.7 |
+| DLSS fixed (3) | 33.3-37.3 | 35.4-39.5 (0.33-0.75) | 0.08-0.18 | 44.1-45.1 |
+| DLSS, depth-tested tail kept upscaled (2) | 24.5-37.5 | 19.6-24.2 (5.1-8.9) | 0.14-0.37 | 47.0-47.6 |
+| FSR 3.1 0.2.0 (2) | 25.2-29.1 | 13.9-16.8 (23.4-35.3) | 0.20-0.35 | 46.2-47.8 |
+| FSR 3.1 fixed (2) | 36.1-42.2 | 38.9-42.1 (0.23-0.69) | 0.05-0.15 | 45.6-45.7 |
+
+| Prologue map (camera nearly still) | UI dB | UI f2f: 1 px UI border / interior | UI px changing > 4 a frame | rest dB |
+|---|---|---|---|---|
+| DLSS 0.2.0 | 23.2 | 1.09 / 4.08 | 48,193 | 30.5-31.4 |
+| DLSS fixed | 25.0 | 6.8 / 0.08 | 4,218 | 31.7-32.3 |
+| FSR 3.1 0.2.0 | 24.5 | 0.57 / 0.10 | 476 | 28.1 |
+| FSR 3.1 fixed | 23.4 | 7.1 / 0.03 | 4,509 | 28.1 |
+
+- The Pod menu's text: DLSS's text edges went from 13.7-18.2 to 0.3-0.75 grey from the Off picture, FSR's from 23-35 to
+  0.2-0.7; both now within ~15 dB of the Off-vs-Off floor instead of ~35 dB.
+- The map with DLSS: the 0.2.0 UI shimmered all over (4.08 a frame inside the shapes, 48k pixels > 4); now the inside is
+  still (0.08) but the **1-px border of the depth-tested map badges/labels flickers** (6.8-7.1 a frame on ~14k pixels, both
+  upscalers): they are tested against the jittered render-size scene depth, upscaled nearest, so the occlusion edge moves
+  with the jitter (with FSR 3.1 in 0.2.0 that edge was jittered with the scene and accumulated: 0.57). **Next step:** an
+  unjittered output-size depth for the tail (a full-screen depth pass reading the scene depth at `uv + jitter`, as
+  sr_compose.comp reads the alpha; the stencil keeps the blit), then measure the map again.
+- Rest of the frame: edges unchanged (FSR 3.73 -> 3.61, DLSS 3.19 -> 3.20 grey from Off); flat areas +0.15-0.19 grey mean
+  with the fix (one-level differences), Pod only (map rest equal or better). It goes away when the depth-tested tail draws
+  stay in the scene (the dropped variant), so it likely comes from those draws' depth writes now landing in the output-size
+  copy instead of the guest scene depth that later passes read (a nearest blit of the copy back to the guest depth after
+  the tail would test that). Not visible at these levels; not done without a launch to check it.
+- Levels (Newton's Airship, DLSS, walking): only `RenderAdditionalUIItems` (3 small depth-tested draws) is in the tail; the
+  HUD is `RenderPostCompUI` in the display buffer as before. 0 passes "not redirected" in any fixed launch.
+- Cost: the same frame times (p50 33.3 ms at the 30 fps cap in every launch); GPU busy within launch-to-launch noise. Extra
+  work: one 1920x1080 D32S8 nearest blit in frames whose tail tests depth (it replaces F114's copy of that frame), and the
+  tail's draws rasterised at 2.25x the pixels.
+- Frame generation: unchanged (its picture before the UI is still taken where FinalComp ends; the tail's UI is in it, as
+  before). Photos/thumbnails that read the guest scene colour no longer contain the tail's UI (untested).
+
+**Diagnostics added:** `LBPPC_UI_TRACE=<file>`: once the file exists, every draw of the next 3 frames is printed (`UITR`:
+marker scope, targets, scene colour/depth, viewport/scissor, jitter, depth/stencil test, whether it samples the scene
+colour, tail). `LBPPC_UI_HUDLESS_DUMP=1` with `BB_FRAME_DUMP_TRIGGER`/`BB_FRAME_DUMP_COUNT`: the display buffer where
+FinalComp ends (`hudless_NNN`) and the upscaled image before/after the tail (`fNNN_tailpre/tailpost`), numbers only.

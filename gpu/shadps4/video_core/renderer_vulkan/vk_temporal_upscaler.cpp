@@ -416,6 +416,7 @@ bool TemporalUpscaler::OnFrameStart() {
         }
     }
     sr_captured = false; // lbp3: F108: a new frame (OnDisplayPass has used it)
+    sr_tail = sr_tail_possible = camera_taken = false; // LBPPC_SR_UI_AFTER
     const auto& settings = BbSettings::Get();
     // The guest's startup resolution patch remains in effect until restart. Keep the FSR
     // model at the applied preset while the menu saves the requested one for run.sh.
@@ -2312,6 +2313,24 @@ vk::ImageView TemporalUpscaler::Mirror(vk::Image image, std::vector<MirrorView>&
 
 bool TemporalUpscaler::RedirectColor(VideoCore::ImageId color,
                                      const VideoCore::ImageViewInfo& view_info, Target& target) {
+    if (sr_tail && color == sr_source && sr_image) {
+        // lbppc (LBPPC_SR_UI_AFTER): the frame's tail draws into the upscaled image, scaled by output / render.
+        ++sr_tail_passes;
+        target = {Mirror(vk::Image(sr_image), sr_views, view_info.format, {}), vk::ImageLayout::eGeneral,
+                  sr_width, sr_height, false};
+        return true;
+    }
+    if (sr_tail && texture_cache.GetImage(color).info.guest_address == sr_scene_address) {
+        static u32 told = 0;
+        if (told < 8) {
+            ++told;
+            const auto& image = texture_cache.GetImage(color);
+            std::printf("Upscaler: UI after the upscale: a pass into the scene colour's memory through another "
+                        "image (%s %ux%u) is not redirected\n",
+                        vk::to_string(image.info.pixel_format).c_str(), image.info.size.width,
+                        image.info.size.height);
+        }
+    }
     if (ui_phase && color == ui_color) {
         target = {Mirror(vk::Image(ui_image), ui_views, view_info.format, {}),
                   vk::ImageLayout::eGeneral, ui_width, ui_height, true};
@@ -2374,7 +2393,20 @@ bool TemporalUpscaler::RedirectColor(VideoCore::ImageId color,
     return true;
 }
 
-bool TemporalUpscaler::RedirectDepth(VideoCore::ImageId depth, Target& target) {
+bool TemporalUpscaler::RedirectDepth(VideoCore::ImageId depth, Target& target, bool tail_ok) {
+    if (sr_tail && depth == sr_scene_depth && tail_ok) {
+        // lbppc (LBPPC_SR_UI_AFTER): F114's output-size copy of the scene depth, copied once at the tail's first depth
+        // pass; the tail's own depth writes stay in it for the display pass's UI (no second copy this frame).
+        if (sr_tail_depth) {
+            sr_depth_pass = display_passes; // copied at this tail's first depth pass: no second copy
+        }
+        if (!SrDisplayDepth(depth, sr_width, sr_height, target)) {
+            return false;
+        }
+        sr_tail_depth = true;
+        sr_depth_pass = display_passes + 1; // OnDisplayPass's increment makes it this display pass's copy
+        return true;
+    }
     if (!ui_phase || depth != ui_depth) {
         return false;
     }
@@ -2422,6 +2454,14 @@ bool TemporalUpscaler::RedirectSampled(VideoCore::ImageId image,
     view = Mirror(vk::Image(ui_image), ui_views, info.format, info.mapping);
     layout = vk::ImageLayout::eGeneral;
     return true;
+}
+
+void TemporalUpscaler::DumpSrImage(int index, const char* name) {
+    if (!sr_image) {
+        return;
+    }
+    DumpImages(instance, scheduler, scheduler.CommandBuffer(), index,
+               {{vk::Image(sr_image), sr_width, sr_height, 4, name, "rgba"}});
 }
 
 bool TemporalUpscaler::DisplayOverride(VAddr address, Display& display) {

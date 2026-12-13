@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <utility>
 
 #include "bbport_settings.h"
@@ -41,6 +42,22 @@ void TemporalUpscaler::OnPixelShader(u64 ps_hash) {
         sr_captured = true;
         sr_scene_color = camera_motion.SceneColor();
         sr_scene_depth = camera_motion.Depth();
+        // LBPPC_SR_UI_AFTER: the tail can be drawn at the output size when the scene depth can be copied to it (F114's
+        // output-size depth: a blit of D32S8; without it the UI would lose its depth test).
+        sr_tail_possible = false;
+        static const bool sr_debug = [] {
+            const char* v = std::getenv("LBPPC_SR_DEBUG"); // 1: no upscale (OnDisplayPass)
+            return v && std::atoi(v) == 1;
+        }();
+        if (SrUiAfterOn() && !sr_debug && sr_scene_color && sr_scene_depth && depth_blit && SrDisplayDepthOn() &&
+            Active()) {
+            const auto& color = texture_cache.GetImage(sr_scene_color);
+            const auto& depth = texture_cache.GetImage(sr_scene_depth);
+            sr_scene_address = color.info.guest_address;
+            sr_tail_possible = depth.info.pixel_format == vk::Format::eD32SfloatS8Uint &&
+                               depth.info.size.width == color.info.size.width &&
+                               depth.info.size.height == color.info.size.height;
+        }
         return;
     }
     if (!profile || sr_session || ps_hash != trigger_ps || done_this_frame || failed) {
@@ -56,9 +73,91 @@ void TemporalUpscaler::OnPixelShader(u64 ps_hash) {
     Run();
 }
 
+bool TemporalUpscaler::SrUiAfterOn() {
+    static const bool on = [] {
+        const bool r = !EnvOff("LBPPC_SR_UI_AFTER", "LBP3_SR_UI_AFTER");
+        std::printf("Upscaler: UI drawn into the scene colour after the scene: %s (LBPPC_SR_UI_AFTER)\n",
+                    r ? "at the output size, after the upscale" : "upscaled with the scene");
+        return r;
+    }();
+    return on;
+}
+
+void TemporalUpscaler::OnSrTail() {
+    // The scene is complete (the trigger noted its colour and depth, LbpEndScene took the camera): upscale it now, and
+    // let the tail draw into the result (RedirectColor / RedirectDepth) instead of the render-size scene colour.
+    done_this_frame = true;
+    sr_captured = false;
+    sr_tail_possible = false;
+    scene_color = sr_scene_color;
+    if (!scene_color || !sr_scene_depth || !camera_motion.Ready() || !Active()) {
+        reset = true;
+        return;
+    }
+    sr_tail_upscale = true;
+    Run();
+    sr_tail_upscale = false;
+    if (!sr_tail) {
+        return; // not dispatched: the tail draws into the scene colour; the display pass shows it unscaled
+    }
+    // F114's output-size depth is copied again from the scene depth at the tail's first depth pass.
+    sr_depth_pass = ~0ull;
+    sr_tail_depth = false;
+    if (++sr_tails == 1 || sr_tails % 3600 == 0) {
+        std::printf("Upscaler: UI after the upscale: tail %llu (%llu passes drawn at %ux%u so far)\n",
+                    static_cast<unsigned long long>(sr_tails), static_cast<unsigned long long>(sr_tail_passes),
+                    sr_width, sr_height);
+    }
+    // LBPPC_UI_HUDLESS_DUMP=1 with the presenter's frame dump: the upscaled image before the tail (tailpre) and at the
+    // display pass (tailpost); they differ where the tail drew. Numbers only.
+    static const bool dump_on = [] {
+        const char* env = std::getenv("LBPPC_UI_HUDLESS_DUMP");
+        return env && env[0] == '1';
+    }();
+    static const char* trigger = std::getenv("BB_FRAME_DUMP_TRIGGER");
+    static int remaining = 0, index = 0;
+    sr_tail_dump = -1;
+    if (dump_on && trigger) {
+        std::error_code ec;
+        if (remaining == 0 && std::filesystem::exists(trigger, ec)) {
+            const char* count = std::getenv("BB_FRAME_DUMP_COUNT");
+            remaining = count ? std::max(1, std::atoi(count)) : 1;
+            index = 0;
+        }
+        if (remaining > 0) {
+            --remaining;
+            sr_tail_dump = index++;
+            scheduler.EndRendering();
+            DumpSrImage(sr_tail_dump, "tailpre");
+        }
+    }
+}
+
 void TemporalUpscaler::OnDisplayPass() {
     ++display_passes; // F114: the scene depth copy is refreshed once per display pass
     sr_redirect = false;
+    if (sr_tail) {
+        // LBPPC_SR_UI_AFTER: the tail is drawn: the display pass reads the upscaled image with it.
+        sr_tail = false;
+        scheduler.EndRendering();
+        const vk::ImageMemoryBarrier2 b{
+            .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+            .srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite,
+            .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .dstAccessMask = vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eTransferRead,
+            .oldLayout = vk::ImageLayout::eGeneral,
+            .newLayout = vk::ImageLayout::eGeneral,
+            .image = vk::Image(sr_image),
+            .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+        };
+        scheduler.CommandBuffer().pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &b});
+        if (sr_tail_dump >= 0) {
+            DumpSrImage(sr_tail_dump, "tailpost");
+            sr_tail_dump = -1;
+        }
+        sr_redirect = true;
+        return;
+    }
     if (!sr_session || !profile || failed || done_this_frame) {
         return;
     }
@@ -345,11 +444,17 @@ void TemporalUpscaler::RecordSrCompose(vk::CommandBuffer cmdbuf, vk::ImageView o
     } const pc{mode, alpha_mode, jitter[0], jitter[1]};
     cmdbuf.pushConstants(*sr_pipeline_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pc), &pc);
     cmdbuf.dispatch((ow + 7) / 8, (oh + 7) / 8, 1);
+    // (LBPPC_SR_UI_AFTER: the tail's draws blend into it as a colour attachment first.)
     barrier(vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eComputeShader,
             vk::AccessFlagBits2::eShaderWrite, vk::PipelineStageFlagBits2::eAllCommands,
-            vk::AccessFlagBits2::eShaderRead);
+            vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eColorAttachmentRead |
+                vk::AccessFlagBits2::eColorAttachmentWrite | vk::AccessFlagBits2::eTransferRead);
     sr_source = scene_color;
-    sr_redirect = true;
+    if (sr_tail_upscale) {
+        sr_tail = true; // the display pass (OnDisplayPass) starts the redirect after the tail
+    } else {
+        sr_redirect = true;
+    }
     if (++sr_runs == 1 || sr_runs % 3600 == 0) {
         std::printf("Upscaler: F108 super resolution %ux%u -> %ux%u, run %llu (jitter %.3f %.3f)\n", w, h, ow, oh,
                     static_cast<unsigned long long>(sr_runs), jitter[0], jitter[1]);

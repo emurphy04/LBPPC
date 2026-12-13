@@ -594,6 +594,11 @@ private:
     u64 proxy_samples = 0; ///< texture bindings that read a scene proxy (statistics)
     float sampler_lod_bias = 0.0f; ///< bbport: extra bias of this draw's samplers
     u32 b5_trace_frames = 0; ///< lbp3 B5-CULL TRACE: frames left to print
+    u32 ui_trace_frames = 0; ///< lbppc LBPPC_UI_TRACE: frames left to print
+    /// lbppc LBPPC_UI_TRACE: one UITR line for this draw (`kind` 0 direct, 1 indirect).
+    void TraceUiDraw(const GraphicsPipeline* pipeline, int kind);
+    /// lbppc LBPPC_UI_HUDLESS_DUMP: the display buffer where FinalComp ends, beside the presenter's frame dump.
+    void DumpUiHudless();
     bool scene_debug_frame = false; ///< BB_SCENE_DEBUG: this frame's passes are printed
     /// lbppc: render targets a compute shader wrote over, by address: the shader and the size it wrote.
     struct PendingClear {
