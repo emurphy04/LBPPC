@@ -509,6 +509,8 @@ static int teardown_check_window(void);
 static volatile uint32_t tf_load_flips; /* loading-screen flips (lbp3_paced_flip), any mode */
 static unsigned tf_flushes, tf_in_pass; /* flushes so far; of them inside a pass (UI60 window close or 0xbc16) */
 static int comp_bounds; /* lbppc: COMPBOUNDS (defined with comp_field_ok) */
+static unsigned fe_sets_dead; /* lbppc: (defined with fe_sets_restore) */
+static unsigned comp_oob_words, comp_oob_array; /* lbppc: COMPBOUNDS: words the old whitelist would have blended beyond the object; of them at the next block's +0x50..+0x5f */
 
 /* ---- camera interpolation ---- */
 typedef struct { float x, y, z, w; } Quat;
@@ -2389,8 +2391,10 @@ static void stats_tick(uint64_t game) {
         if (fr_on) { /* lbppc: FREERING / TEARDOWN */
             static unsigned tf_seen;
             const unsigned tf_now = tf_flushes;
-            printf("LBP3 60fps: FREERING: %llu game frees in this window, at most %llu in one pass; TEARDOWN flushes %u (%u in all, %u inside a pass)%c",
-                   (unsigned long long)(fr_seq - fr_win_start), (unsigned long long)fr_pass_max, tf_now - tf_seen, tf_now, tf_in_pass, 10);
+            printf("LBP3 60fps: FREERING: %llu game frees in this window, at most %llu in one pass; TEARDOWN flushes %u (%u in all, %u inside a pass); "
+                   "frontend script sets not restored (thing gone) %u; COMPBOUNDS: component words not blended beyond the object %u (%u at the next block's +0x50..+0x5f)%c",
+                   (unsigned long long)(fr_seq - fr_win_start), (unsigned long long)fr_pass_max, tf_now - tf_seen, tf_now, tf_in_pass, fe_sets_dead,
+                   comp_oob_words, comp_oob_array, 10);
             tf_seen = tf_now; fr_win_start = fr_seq; fr_pass_max = 0;
         }
         if (memq_fast || memq_slow) {
@@ -6214,8 +6218,19 @@ static void fe_sets_mid(int interpolate) {
     fe_sets_mod = out > 0;
 }
 static FeSet fe_sets_x[64]; static int fe_nsets_x, fe_sets_x_mod; /* lbp3: F94: for the extra frames of the next pass */
+static unsigned fe_sets_dead; /* lbppc: script-set frontend things gone by 0xbc16 (not restored) */
 static void fe_sets_restore(void) {
-    for (int k = 0; k < fe_nsets; ++k) ((PposSetFn)GADDR(G_PPOS_SET_WORLD))(fe_sets[k].ppos, &fe_sets[k].now, 0, 0);
+    for (int k = 0; k < fe_nsets; ++k) {
+        /* lbppc: TEARDOWN (with LBP3_60FPS_TEARDOWN_FLUSH): the setter writes the matrix and walks the thing's attachments; between the
+         * window and here run #4 (deferred deletes), #6, #9 and the scene draw, and a level load frees the frontend world inside a pass
+         * (F59). Only a PPos whose thing still points back at it and whose current-buffer word is its own (F96's rule for the extras). */
+        const uint64_t pp = fe_sets[k].ppos;
+        if (tf_on) {
+            const uint64_t th = mem_readable(pp, 0xe0) ? RD64(pp + 8) : 0, cur = th ? RD64(pp + 0x10) : 0;
+            if (!th || (th & 7) || !mem_readable(th + 0x40, 8) || RD64(th + 0x40) != pp || (cur != pp + 0x20 && cur != pp + 0xa0)) { ++fe_sets_dead; continue; }
+        }
+        ((PposSetFn)GADDR(G_PPOS_SET_WORLD))(pp, &fe_sets[k].now, 0, 0);
+    }
     if (dj_on) { fe_nsets_x = fe_nsets; memcpy(fe_sets_x, fe_sets, sizeof(FeSet) * (size_t)fe_nsets); }
     fe_nsets = 0;
     fe_sets_mod = 0;
@@ -9356,6 +9371,14 @@ static void ui_comps_mid(int interpolate) {
             const uint32_t a = e->prev[w], b = e->now[w];
             if (a == b || !comp_float_ok(a) || !comp_float_ok(b)) continue;
             if (!comp_field_ok(e->vt, w * 4)) { /* COMPDBG=3: candidates outside the whitelist (logged, not blended) */
+                if (comp_bounds) { /* lbppc: COMPBOUNDS statistics: what the old whitelist would have written beyond the object */
+                    comp_bounds = 0; const int old_ok = comp_field_ok(e->vt, w * 4); comp_bounds = 1;
+                    if (old_ok) {
+                        ++comp_oob_words;
+                        const uint32_t rel = (uint32_t)(w * 4) - comp_class_size(e->vt - (uintptr_t)g); /* offset in the next block if packed */
+                        if (rel >= 0x50 && rel < 0x60) ++comp_oob_array;
+                    }
+                }
                 if (comp_dbg == 3 && node_dbg_lines < 300000 && (!f102_dbg || page_dbg_left > 0)) { /* lbp3: F102: only in the PAGEDBG window with F102DBG */
                     float x, y; memcpy(&x, &a, 4); memcpy(&y, &b, 4); ++node_dbg_lines;
                     printf("COMPX p%u c %llx vt %llx +%x %g -> %g\n", pose_pass, (unsigned long long)e->comp, (unsigned long long)(e->vt - (uintptr_t)g), w * 4, x, y);
