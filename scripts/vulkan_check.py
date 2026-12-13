@@ -105,22 +105,39 @@ DRIVER_ADVICE = ('Install the latest driver for your graphics card (Intel, AMD o
                  'LBPPC again.')
 
 
-def explain(result):
+def explain(result, frame_gen='off'):
     """(stop, message) for run.py from evaluate()'s answer: stop is True only when the game can't start at all (no
     Vulkan, or a driver older than Vulkan 1.3: Windows then refuses the game with 0xC0000139, "entry point not
     found", naming LBPPC-Game.exe). A card the check doubts is a warning: the game starts and says for itself. An
-    Intel driver known to crash adds a warning line (warnings())."""
+    Intel driver known to crash, or frame generation (lbppc.ini frame_gen) on a weak card, adds a warning line
+    (warnings())."""
     stop, message = verdict(result)
     lines = [message] if message else []
     if not stop:
-        lines += warnings(result)
+        lines += warnings(result, frame_gen)
     return stop, '\n'.join(lines) or None
 
 
-def warnings(result):
-    """Lines that change nothing: the game starts as it would have."""
+def weak_for_frame_gen(device):
+    """An integrated GPU, or a card with under 6 GB of video memory (FRAME_GEN_MEMORY): where players saw frame
+    generation do nothing or make the game feel worse (support tickets)."""
+    if device.get('type') == TYPES[INTEGRATED]:
+        return True
+    memory = device.get('memory_mb')
+    return memory is not None and 0 < memory * (1 << 20) < FRAME_GEN_MEMORY
+
+
+def warnings(result, frame_gen='off'):
+    """Lines that change nothing: the game starts as it would have, with the settings it has (no setting is changed
+    for a weak PC: the player can lower their own)."""
     device = (result or {}).get('device') or {}
     lines = []
+    if frame_gen not in ('', 'off') and device and weak_for_frame_gen(device):
+        what = 'is an integrated GPU' if device.get('type') == TYPES[INTEGRATED] else \
+            f"has {device['memory_mb'] / 1024:.1f} GB of video memory"
+        lines.append(f"Graphics: frame generation is on, and {device['name']} {what}. Frame generation needs a "
+                     "steady base frame rate and may make the game feel worse on this PC; if it does, turn it off "
+                     "(Frame generation: Off).")
     if device.get('intel_driver_bad'):
         lines.append(f"Graphics: {device['name']} has Intel driver {device['intel_driver']}, which has crashed LBPPC "
                      "inside Intel's shader compiler (igc64.dll) on other PCs. If the game crashes or the picture "

@@ -119,7 +119,11 @@ def driver_check(env):
                               creationflags=subprocess.CREATE_NO_WINDOW)
         lines = done.stdout.decode('utf-8', 'replace').strip().splitlines()
         import vulkan_check
-        return vulkan_check.explain(json.loads(lines[-1]) if lines else None)
+        # Frame generation as the game reads it (a tester's BB_FRAME_GEN, else lbppc.ini frame_gen): a warning on an
+        # integrated or small card, nothing changed.
+        import frame_rate_env
+        frame_gen = env.get('BB_FRAME_GEN') or frame_rate_env.read_key(DATA / 'lbppc.ini', 'frame_gen', 'off')
+        return vulkan_check.explain(json.loads(lines[-1]) if lines else None, frame_gen)
     except (OSError, ValueError, KeyError, AttributeError, subprocess.SubprocessError):
         return False, None
 

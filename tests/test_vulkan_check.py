@@ -88,6 +88,32 @@ class VulkanCheckTest(unittest.TestCase):
         self.assertFalse(stop)
         self.assertEqual(len(message.splitlines()), 2)
 
+    def test_frame_gen_on_weak_cards_warns(self):
+        integrated = card(name='Small iGPU')  # card(): integrated, 1 GiB
+        small = dict(card(name='GTX 1650'), type=vk.DISCRETE, memory=4 << 30)
+        for device in (integrated, small):
+            for frame_gen in ('fsr3', 'dlss'):
+                stop, message = vk.explain(vk.evaluate(V1_3, [device], windows=True), frame_gen)
+                self.assertFalse(stop)
+                self.assertTrue(message.startswith('Graphics: frame generation is on'), message)
+                self.assertIn(device['name'], message)
+                self.assertIn('steady base frame rate', message)
+        self.assertIn('integrated GPU', vk.explain(vk.evaluate(V1_3, [integrated]), 'fsr3')[1])
+        self.assertIn('4.0 GB', vk.explain(vk.evaluate(V1_3, [small]), 'fsr3')[1])
+
+    def test_frame_gen_on_a_big_card_or_off_is_silent(self):
+        big = dict(card(name='RTX 4070'), type=vk.DISCRETE, memory=12 << 30)
+        six = dict(card(name='RTX 2060'), type=vk.DISCRETE, memory=(6 << 30) - (100 << 20))  # a "6 GB" card
+        for device in (big, six):
+            self.assertEqual(vk.explain(vk.evaluate(V1_3, [device]), 'fsr3'), (False, None))
+        self.assertEqual(vk.explain(vk.evaluate(V1_3, [card()]), 'off'), (False, None))
+        self.assertEqual(vk.explain(vk.evaluate(V1_3, [card()])), (False, None))
+
+    def test_frame_gen_no_warning_without_a_card(self):
+        self.assertEqual(vk.explain(None, 'fsr3'), (False, None))
+        self.assertFalse(vk.explain(vk.evaluate(V1_3, []), 'fsr3')[0])
+        self.assertEqual(len(vk.explain(vk.evaluate(V1_3, []), 'fsr3')[1].splitlines()), 1)
+
 
 def intel_version(build, number):
     return (build << 14) | number
