@@ -1881,6 +1881,36 @@ static void net_log_install(void) {
     }
     printf("Net: message log %s\n",ok ? "on" : "not added (unexpected game code)");
 }
+/* lbppc: online co-op, the guest whose players stand still after a load (rexyness/LBPPC#18). Each game decodes the
+ * host's frames of combined inputs as deltas from the frame before it (0x357890 against lockstep+0x2040): a key frame
+ * starts over, a delta keeps each input's player id from the frame before. Frames that come while a game (re)loads are
+ * skipped by their message handler (0xba7ba0 -> 0x3599d0), which keeps them as "the frame before" (0x3ae590) without
+ * decoding them: no inputs, so no ids. If the next frame read is a delta, all its inputs get player id 0xffffffff,
+ * match no controller (0x248a60) and are never applied: the world steps, its players never move. Skipped frames are
+ * decoded first here, as the frame reader 0x3ae1d0 does, so the next delta finds the ids. */
+enum { FRAME_SKIP_SITE=0x359a3f, FRAME_KEEP=0x3ae590, FRAME_DECODE=0x357890, LOCAL_USERS=0x33efd0, LOCAL_USER=0x33efe0,
+       NET_GLOBALS=0x130d5b8 };
+static ABI void (*frame_keep)(uint64_t,uint64_t);
+static ABI void (*frame_decode)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
+static ABI uint64_t (*local_users)(uint64_t,uint64_t);
+static ABI uint64_t (*local_user)(uint64_t);
+static ABI void frame_skip_hook(uint64_t lockstep,uint64_t frame) {
+    const uint64_t user=local_user(local_users((uint64_t)(uintptr_t)(image+NET_GLOBALS),0));
+    frame_decode(frame,0,1,(uint32_t)user,lockstep+0x2040);
+    frame_keep(lockstep,frame);
+}
+static void frame_skip_install(void) {
+    const char *online=getenv("BB_ONLINE");
+    if (!online || online[0]!='1') return;
+    unsigned char *s=near_image_alloc();
+    if (!s) return;
+    frame_keep=(ABI void (*)(uint64_t,uint64_t))(uintptr_t)(image+FRAME_KEEP);
+    frame_decode=(ABI void (*)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t))(uintptr_t)(image+FRAME_DECODE);
+    local_users=(ABI uint64_t (*)(uint64_t,uint64_t))(uintptr_t)(image+LOCAL_USERS);
+    local_user=(ABI uint64_t (*)(uint64_t))(uintptr_t)(image+LOCAL_USER);
+    if (!net_hook_call(s,FRAME_SKIP_SITE,FRAME_KEEP,(void *)frame_skip_hook))
+        printf("Online: frames skipped during a load are not decoded (unexpected game code)\n");
+}
 /* lbppc: online play runs both players' worlds in lockstep and compares them ("The game diverged"). rcpps and rsqrtps
  * are approximations whose results differ between CPU makers, harmless on a console where every machine is alike:
  * online, each site in the game and its spu.prx (exact_math_sites.inc, CUSA00473 1.28; checked first, else nothing
@@ -3560,6 +3590,7 @@ int main(int argc, char **argv) {
     quit_menu_install();
     friend_log_install();
     net_log_install();
+    frame_skip_install();
     lbp2_log_install();
     guards_install();
     hooks_install(getenv("BB_HOOK"));
