@@ -35,5 +35,7 @@ bool GuardedCompile(void (*fn)(void*), void* ctx);
 constexpr int kCompilerFault = -0x10000;
 /// Pipelines given up on after a compiler fault this run.
 unsigned CompilerFaults();
+/// Called on the faulted thread after such a fault, before GuardedCompile returns (bbport_intel_pipelines.cpp).
+void SetFaultHook(void (*hook)());
 }
 extern "C" void bbgpu_report_compiles(void);

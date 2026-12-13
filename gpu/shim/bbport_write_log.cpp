@@ -233,6 +233,11 @@ void End(int slot) {
 
 namespace {
 std::atomic<unsigned> compiler_faults{0};
+std::atomic<void (*)()> fault_hook{nullptr};
+}
+
+void SetFaultHook(void (*hook)()) {
+    fault_hook.store(hook);
 }
 
 bool GuardedCompile(void (*fn)(void*), void* ctx) {
@@ -247,6 +252,9 @@ bool GuardedCompile(void (*fn)(void*), void* ctx) {
         if (bb_setjmp(recover)) {
             runtime_driver_fault_recover = nullptr;
             compiler_faults.fetch_add(1, std::memory_order_relaxed);
+            if (auto* hook = fault_hook.load()) {
+                hook();
+            }
             return true;
         }
         runtime_driver_fault_recover = &recover;

@@ -960,7 +960,8 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
 
     // bbport: a minimized window has no pixels on Windows (0x0); keep the swapchain and skip
     // presenting until the window is restored.
-    if (window.GetWidth() == 0 || window.GetHeight() == 0) {
+    // lbppc (#114): SDL can still give the old size then (exclusive fullscreen): the surface itself says so.
+    if (window.GetWidth() == 0 || window.GetHeight() == 0 || swapchain.IsPaused()) {
         free_frame();
         return;
     }
@@ -1500,13 +1501,17 @@ void Presenter::SetExpectedGameSize(s32 width, s32 height) {
     }
     const float ratio = (float)width / (float)height;
 
-    expected_frame_height = height;
-    expected_frame_width = width;
+    s32 frame_width = width, frame_height = height;
     if (ratio > expected_ratio) {
-        expected_frame_width = static_cast<s32>(height * expected_ratio);
+        frame_width = static_cast<s32>(height * expected_ratio);
     } else {
-        expected_frame_height = static_cast<s32>(width / expected_ratio);
+        frame_height = static_cast<s32>(width / expected_ratio);
     }
+    if (frame_width <= 0 || frame_height <= 0) {
+        return; // lbppc (#114): 1 x 1 gives 1 x 0, an image no driver makes: as above
+    }
+    expected_frame_width = frame_width;
+    expected_frame_height = frame_height;
 }
 
 } // namespace Vulkan

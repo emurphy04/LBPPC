@@ -376,6 +376,13 @@ if (WIN32)
     target_compile_options(driver-fault-guard-test PRIVATE -UNDEBUG
         $<$<COMPILE_LANGUAGE:CXX>:-include ${CMAKE_CURRENT_SOURCE_DIR}/shim/bb_win_compat.h>)
     target_link_libraries(driver-fault-guard-test PRIVATE bcrypt -pthread)
+    # lbppc (#114): pipeline builds on Intel's driver with a made-up driver that faults (no GPU).
+    add_executable(intel-pipelines-test EXCLUDE_FROM_ALL ../tests/test_intel_pipelines.cpp
+        shim/bbport_intel_pipelines.cpp shim/bbport_write_log.cpp ../src/compat_win.c)
+    target_include_directories(intel-pipelines-test PRIVATE ../src shim)
+    target_compile_options(intel-pipelines-test PRIVATE -UNDEBUG
+        $<$<COMPILE_LANGUAGE:CXX>:-include ${CMAKE_CURRENT_SOURCE_DIR}/shim/bb_win_compat.h>)
+    target_link_libraries(intel-pipelines-test PRIVATE Vulkan::Headers bcrypt -pthread)
     # The PS4 range (64 GiB - 1 TiB) must stay free: no high-entropy ASLR for heaps and stacks.
     # The guest main thread runs on the process stack: 16 MiB, committed (no stack probes).
     target_link_options(LBPPC-Game PRIVATE -Wl,--disable-high-entropy-va "SHELL:-Xlinker --stack -Xlinker 16777216,16777216")

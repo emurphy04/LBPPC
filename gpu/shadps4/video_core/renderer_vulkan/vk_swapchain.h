@@ -30,6 +30,12 @@ public:
     /// Recreates the swapchain with a given size and current surface.
     void Recreate(u32 width, u32 height);
 
+    /// lbppc (#114): the window had no pixels (minimized) when the swapchain was to be made again, and still has none:
+    /// nothing is presented until it has. False at once (no call) in every other case.
+    bool IsPaused() const {
+        return paused && !SurfaceHasSize();
+    }
+
     /// Acquires the next image in the swapchain.
     bool AcquireNextImage();
 
@@ -118,6 +124,9 @@ private:
     /// Sets the surface properties according to device capabilities
     void SetSurfaceProperties();
 
+    /// Whether the window has pixels now (the surface's extent; the client area without a Vulkan swapchain).
+    bool SurfaceHasSize() const;
+
     /// lbppc: a swapchain the driver accepts after it refused `info` (more conservative ones in turn)
     vk::SwapchainKHR CreateFallback(vk::SwapchainCreateInfoKHR info, vk::Result first);
     // lbppc: presenting without a Vulkan swapchain (Windows), when the driver refuses every one: the images are
@@ -160,6 +169,7 @@ private:
     u32 image_index = 0;
     u32 frame_index = 0;
     bool needs_recreation = true;
+    bool paused = false; // IsPaused
     bool needs_hdr = false;    // The game requested HDR swapchain
     bool supports_hdr = false; // SC supports HDR output
     std::unique_ptr<HostPresent> host_present; // set once presenting without a Vulkan swapchain

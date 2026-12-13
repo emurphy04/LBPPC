@@ -2799,3 +2799,51 @@ lines. The tool is git-ignored.
 - **No game start to the Pod:** no LBPPC process was running, but the PC was in use (idle 0 s; Ethan's ~10 minute rule).
 
 - **Game start of the packaged 0.2.0 build (after the list above):** the first try was closed while loading (free memory below 6 GB, a build in WSL). The second reached the Pod in 30 s and stayed there 65 s at 59-60 FPS; closed by its window, launcher exit 0. Offline, own data folder.
+
+## #114 black picture on an HD 620 (2026-12-02): cause inferred, fix written, GAME NOT BUILT OR STARTED WITH IT
+
+Logs: out/tester-reports/114 (git-ignored). Driver 101.2141, 4 hardware threads, so **one** background build thread.
+
+**From the logs (proven):**
+- The builder does not stall for good. The same thread (13044) had both caught faults of last_run.log and then built all the rest:
+  the "draws skipped while building" lines end about 3 s after the second one. "27 open ... until the end" was the
+  last such line, not the state (it is printed once per pipeline, 20 at most).
+- What held the queue was the driver call itself: pipeline 65c908bbc04f014f (vs 461c4e6d9a93c15b, no pixel shader) kept the only
+  thread about 20-25 s and then faulted. In last_run.log that was the second visit (the first faulted at once); in
+  run-20261202-183208.log (134-155 open) the first, so the skips began **before** a fault was caught.
+- The second visit is ours: FinishAsyncBuilds drops the pipeline object with its kCompilerFault mark, and the #68 rule
+  ("unusable (empty), made again") sends it to the driver once more.
+- Then nothing is skipped as "building" for over 2 minutes, with that one pipeline missing.
+
+**Why it faults (inferred, strong):** it is a rect list, so it gets our tessellation stages. Those are made from
+runtime_infos[Fragment], which keeps an **earlier** draw's pixel shader when the draw has none. Cached keys on this PC: 65c908bb's
+stages read location 2, the vertex shader writes only 0 (VUID-RuntimeSpirv-OpEntryPoint-08743). d1d0a8ea841f75f2 is the same
+vertex shader and state apart from cb_shader_mask, with leftover locations 0 and 1, and a pipeline of that vertex shader did
+build on the HD 620 ("Empty draw (skipped): vs 461c..."). The rect list with a pixel shader has no inputs at all.
+
+**Why the picture is black (not shown):** the missing pipeline is the only thing left out after the queue emptied. What its draws do
+(a depth or stencil clear?) was not looked at in a run.
+
+**Fix** (gpu/shim/bbport_intel_pipelines.*): vkCreateShaderModule and vkCreateGraphicsPipelines are wrapped on Intel's Windows driver
+only (`LBPPC_INTEL_PIPELINES=0` off, `=1` on any driver). Our stages without a pixel shader pass positions only; a pipeline the compiler
+faulted in is refused the second time. It is a wrapper because vk_graphics_pipeline.* and vk_pipeline_* are in the shader
+build fingerprint: unchanged, 67a4cf61c7becb7f. **At the next change of the fingerprint: give EmitAuxilaryTessShader an empty fs_info
+when there is no pixel shader, keep the kCompilerFault pipeline in FinishAsyncBuilds, and drop the first half of the wrapper.**
+
+**Minimised window (all three logs end with it, exit 0x17):** the surface was 0 x 0, Intel refused the swapchain, the port went over to DXGI at
+1 x 1, and 1 x 1 at 16:9 is a frame image of 1 x 0. Now Recreate keeps the old swapchain while the surface (or the client area) has no pixels,
+Present skips, and SetExpectedGameSize keeps the last size. This part is on every driver: one more surface query per resize,
+otherwise the same calls while the window has pixels.
+
+**Tests:** intel-pipelines-test (made-up driver, 300 ms then a real access violation, one thread, newest first): without the
+wrappers 2 visits and 311 ms of waiting, with them 0 and 0 ms; another faulting pipeline 1 visit, 2 ms. driver-fault-guard-test passes.
+Both compiled by hand into out/build-114. Python 18 of 19 (test_icons: MSYS2's Pillow, known).
+
+**NOT done:** the full build, the other C++ tests and any launch: the session's permission check refused ninja. vk_instance.cpp, vk_presenter.cpp
+and vk_swapchain.* have **never been compiled** with this change. To do: full build, all C++ tests, then one launch with
+`LBPPC_INTEL_PIPELINES=1` and the window minimised and restored (windowed and exclusive fullscreen; also `LBPPC_PRESENT=dxgi`).
+
+**Cannot be guaranteed:** a fault jumps out of the driver without unwinding; a lock it held stays held. At igc64.dll+0x1b05289 it
+evidently held none. A first visit to some other bad pipeline can still hold the one build thread for as long as the driver takes.
+
+**On staging (2026-12-12, branch staging-tickets, for 0.2.1):** cherry-picked onto origin/staging 3642f14. Full build (build.sh) passes; bbport_intel_pipelines.h now comes after vk_common.h in vk_instance.cpp (before it, vulkan_core.h came without VK_ENABLE_BETA_EXTENSIONS and vulkan.hpp failed). The 28 CI C++ tests, intel-pipelines-test and driver-fault-guard-test pass. **Still no launch.**

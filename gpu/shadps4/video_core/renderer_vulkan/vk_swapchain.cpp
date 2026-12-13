@@ -211,6 +211,7 @@ void Swapchain::Create(u32 width_, u32 height_) {
     width = width_;
     height = height_;
     needs_recreation = false;
+    paused = false;
 
     Destroy();
 
@@ -227,6 +228,13 @@ void Swapchain::Create(u32 width_, u32 height_) {
     }
 
     SetSurfaceProperties();
+    if (extent.width == 0 || extent.height == 0) {
+        // lbppc (#114): minimized since Recreate looked: no swapchain is possible now (a refused one would
+        // also switch to the DXGI present path for good). Made when the window has pixels again.
+        swapchain = vk::SwapchainKHR{};
+        paused = needs_recreation = true;
+        return;
+    }
 
     const std::array queue_family_indices = {
         instance.GetGraphicsQueueFamilyIndex(),
@@ -387,6 +395,17 @@ vk::SwapchainKHR Swapchain::CreateFallback(vk::SwapchainCreateInfoKHR info, vk::
 void Swapchain::Recreate(u32 width_, u32 height_) {
     LOG_DEBUG(Render_Vulkan, "Recreate the swapchain: width={} height={} HDR={}", width_, height_,
               needs_hdr);
+    if (!SurfaceHasSize()) {
+        // lbppc (#114): a minimized window (exclusive fullscreen that lost the focus): the old swapchain and the
+        // frames stay. Intel's driver refuses 0 x 0; the game then went on at 1 x 1 through DXGI and stopped on a
+        // frame image without a height.
+        if (!paused) {
+            std::printf("Present: the window has no pixels (minimized): nothing is shown until it has\n");
+            std::fflush(stdout);
+        }
+        paused = needs_recreation = true;
+        return;
+    }
     Create(width_, height_);
 }
 
@@ -402,6 +421,20 @@ void Swapchain::UpdatePresentMode() {
                 vk::to_string(present_mode).c_str());
     std::fflush(stdout);
     Recreate(width, height);
+}
+
+bool Swapchain::SurfaceHasSize() const {
+#ifdef _WIN32
+    if (host_present) {
+        RECT client{};
+        return !GetClientRect(host_present->hwnd, &client) ||
+               (client.right > client.left && client.bottom > client.top);
+    }
+#endif
+    const auto [result, capabilities] =
+        instance.GetPhysicalDevice().getSurfaceCapabilitiesKHR(surface);
+    return result != vk::Result::eSuccess ||
+           (capabilities.currentExtent.width != 0 && capabilities.currentExtent.height != 0);
 }
 
 void Swapchain::SetHDR(bool hdr) {
@@ -422,6 +455,9 @@ void Swapchain::SetHDR(bool hdr) {
 }
 
 bool Swapchain::AcquireNextImage() {
+    if (paused) {
+        return false; // out of date, or none: the presenter makes it again first
+    }
     if (host_present) {
         return AcquireHostImage();
     }
