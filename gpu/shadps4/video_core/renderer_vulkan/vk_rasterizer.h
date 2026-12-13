@@ -426,6 +426,11 @@ public:
     void LbpFinalCompEnd();
 private:
     bool scene_drawn = false;          ///< lbppc: a depth-buffered pass since TakeSceneDrawn
+    /// lbppc: this draw is a movie frame on a screen wider than 16:9 (drawn in a centred 16:9 area)
+    mutable bool movie_pillarbox_draw = false;
+    mutable std::array<vk::Rect2D, 2> movie_bars{}; ///< lbppc: the bars beside that 16:9 area (cleared black)
+    mutable bool movie_bars_set = false;
+    void ClearMovieBars(const RenderState& state);
     // lbp3: scene_profile.h games: this draw's constants may hold the camera (first buffer of
     // the vertex shader), and a scene draw happened since the last display pass.
     bool profile_camera_draw = false;
