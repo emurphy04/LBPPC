@@ -382,6 +382,10 @@ private:
     bool profile = false;     ///< SceneProfile::UpscaleProfile()
     u64 trigger_ps = 0;       ///< the pixel shader the native AA runs before (the post composite)
     int lbp_choice = 0;       ///< LbpUpscaling::Choice of this session (LBPPC_UPSCALING)
+    /// Something can resolve the sub-pixel jitter this session: the LBP3 profile, or a tester's trigger compute
+    /// shader (BB_UPSCALE_BEFORE_CS). Without either (Upscaler Off or FSR 1) the jitter is off
+    /// (LBPPC_JITTER_UNRESOLVED=1: on, as before).
+    bool jitter_resolvable = true;
     vk::UniquePipeline merge_ldr_pipeline; ///< RGBA8 scene colour (the profile)
     VideoCore::ImageId resolve_copy{};     ///< F51 RESOLVEDCOPY: this frame's SMAA blend target
     /// Camera cut (CUTRESET, their F90): history starts over when the camera jumps.
