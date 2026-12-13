@@ -792,5 +792,13 @@
  "Start once with safe settings",
  "What's new in LBPPC {version}",
  "Updated",
- "Files you had put in LBPPC's program folders were kept in {folder}."
+ "Files you had put in LBPPC's program folders were kept in {folder}.",
+ "To get them, install the language pack on your own PS4 and copy the game again.",
+ "Voices in {count} languages in your copy are placeholders.",
+ "{language} voices in your copy are placeholders, and your game is set to {language}.",
+ "The {language} language pack wasn't installed on the PS4 when the copy was made. Characters will speak English instead.",
+ "{l0} voices in your copy are placeholders.",
+ "{l0} and {l1} voices in your copy are placeholders.",
+ "The {l0} language pack wasn't installed on the PS4 when the copy was made. When the game is set to {l0}, characters speak English instead.",
+ "Those language packs weren't installed on the PS4 when the copy was made. When the game is set to one of these languages, characters speak English instead."
 ]

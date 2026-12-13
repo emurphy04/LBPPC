@@ -11,7 +11,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(ROOT / 'launcher'))
+sys.path.insert(0, str(ROOT / 'tests'))
 import game_files as G  # noqa: E402
+import audio_samples as A  # noqa: E402  (voice files laid out as real audio)
 
 REAL_LIST = G.MANIFEST
 
@@ -34,8 +36,8 @@ FRENCH = [f'gamedata/audio/lbp3/dialogue/languages/french/line{i:03}.mp3' for i 
 PORTUGUESE = [f'gamedata/audio/lbp3/dialogue/languages/portuguese/line{i:03}.mp3' for i in range(110)]
 GAME = {'base_001.farc': b'base' * 50, 'patch_001.farc': b'patch' * 40,
         'gamedata/audio/dialogue/hub/hub01_eve.mp3': b'english voice',
-        'gamedata/audio/german/lbp3_vo_new_ui_ger.fsb': b'german menu voices',
-        **{rel: f'fr {rel}'.encode() for rel in FRENCH}, **{rel: f'pt {rel}'.encode() for rel in PORTUGUESE}}
+        'gamedata/audio/german/lbp3_vo_new_ui_ger.fsb': A.fsb5('german menu voices'),
+        **{rel: A.mp3(rel) for rel in FRENCH}, **{rel: A.mp3(rel, id3=False) for rel in PORTUGUESE}}
 
 work = Path(tempfile.mkdtemp(prefix='lbppc-languages-'))
 try:
@@ -109,8 +111,8 @@ try:
     check(codes(r) == ['FC-17'], 'almost all French voices missing (108 of 120, 90%): FC-17')
     r = G.check(copy('some_french', removes=FRENCH[:60]))
     check(codes(r) == ['FC-01'] and r.severity == 'note', 'half the French voices missing: still the note (FC-01)')
-    r = G.check(copy('other_french', changes=[(rel, b'other size') for rel in FRENCH]))
-    check(codes(r) == ['FC-01'], 'French voices there but different: the note (FC-01), not "missing"')
+    r = G.check(copy('other_french', changes=[(rel, A.mp3('other ' + rel, count=6)) for rel in FRENCH]))
+    check(codes(r) == ['FC-01'], 'French voices there but different (other audio): the note (FC-01), not "missing"')
 
     r = G.check(copy('no_voices', removes=FRENCH + PORTUGUESE))
     check(codes(r) == ['FC-17'] and r.text(G.english).splitlines()[0].endswith(
@@ -123,6 +125,46 @@ try:
     r = G.check(copy('both', removes=FRENCH + ['gamedata/audio/german/lbp3_vo_new_ui_ger.fsb']))
     check(codes(r) == ['FC-17', 'FC-01'] and r.outcomes()[1].files == ['gamedata/audio/german/lbp3_vo_new_ui_ger.fsb'],
           'French set and German file missing: FC-17, then the note for German only')
+
+    # Placeholders: the French files there, the right names and sizes, but not audio (a copy made on a PS4 without the
+    # French language pack). What real placeholders hold isn't known: several kinds of filler.
+    rng_bytes = A.noise('filler', 1 << 20)
+    fillers = {
+        'zeros': lambda rel, n: bytes(n),
+        'random': lambda rel, n: A.noise(rel, n),
+        '0xFF': lambda rel, n: b'\xff' * n,
+        'another game file': lambda rel, n: (GAME['base_001.farc'] * (n // 200 + 1))[:n],
+        'a real start cut short, then zeros': lambda rel, n: GAME[rel][:60] + bytes(n - 60),
+        'noise': lambda rel, n: rng_bytes[:n],
+    }
+    for kind, make in fillers.items():
+        folder = copy(f'fake_{kind}', changes=[(rel, make(rel, len(GAME[rel]))) for rel in FRENCH])
+        r = G.check(folder)
+        check(codes(r) == ['FC-19'] and r.severity == 'warn' and r.ok and r.languages_placeholder() == ['French'],
+              f'French voices there but {kind}: placeholders, a warning (FC-19)')
+    text = r.text(G.english)
+    check(text.startswith('Warning (FC-19): French voices in your copy are placeholders.') and
+          "language pack wasn't installed on the PS4" in text and 'install the language pack on your own PS4' in text,
+          '... saying why (the language pack) and what to do')
+    check('download' not in text.lower() and 'voices not audio (placeholders) as a whole: French, 120 of 120' in
+          '\n'.join(r.details()), '... never where to download; the log line counts them')
+    check(r.to_dict()['languages_placeholder'] == ['French'] and r.audio_checked == len(FRENCH) + len(PORTUGUESE) + 1,
+          '... in the report zip; every voice file there was read')
+    r = G.check(folder, language='2')
+    check(codes(r) == ['FC-20'] and 'your game is set to French' in r.text(G.english), 'set to French: FC-20')
+    check(codes(G.check(folder, audio=False)) == ['FC-00'], 'audio=False: not read (sizes only)')
+    r = G.check(copy('fake_half', changes=[(rel, bytes(len(GAME[rel]))) for rel in FRENCH[:60]]))
+    check(codes(r) == ['FC-01'] and 'voice files not audio: French 60' in '\n'.join(r.details()),
+          'half the French files placeholders: the note (FC-01), the log says how many')
+    r = G.check(copy('fake_and_gone', removes=FRENCH[:70],
+                     changes=[(rel, bytes(len(GAME[rel]))) for rel in FRENCH[70:]]))
+    check(codes(r) == ['FC-17'], '70 missing and 50 placeholders: missing (FC-17), the larger part')
+    r = G.check(copy('gone_and_fake', removes=FRENCH[:40],
+                     changes=[(rel, bytes(len(GAME[rel]))) for rel in FRENCH[40:]]))
+    check(codes(r) == ['FC-19'], '40 missing and 80 placeholders: placeholders (FC-19)')
+    r = G.check(copy('fake_pt', changes=[(rel, A.noise(rel, len(GAME[rel]))) for rel in PORTUGUESE]), language='7')
+    check(codes(r) == ['FC-20'] and r.languages_placeholder() == ['Portuguese'],
+          'raw-MPEG Portuguese lines replaced by noise: FC-20 when set to Portuguese')
 
     r = G.check(no_french, strict=True)
     check(not r.ok and codes(r) == ['FC-17'], 'strict mode (support): an error')

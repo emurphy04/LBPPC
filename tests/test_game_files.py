@@ -16,7 +16,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(ROOT / 'launcher'))
+sys.path.insert(0, str(ROOT / 'tests'))
 import game_files as G  # noqa: E402
+import audio_samples  # noqa: E402  (voice files laid out as real audio)
 import i18n  # noqa: E402
 
 SEGMENT = 200 << 10  # 4 blocks of 64 KiB
@@ -96,8 +98,8 @@ GAME = {  # the known-good copy
     'gamedata_orbis/sku.txt': b'CUSA00473_00',
     'gamedata_orbis/videos/lbp3/lbp3_attract.bik': code('bik', 2 << 20),
     'gamedata/audio/dialogue/theme_05/level5_s020_010_eve.mp3': code('en', 3000),
-    'gamedata/audio/lbp3/dialogue/languages/french/a.mp3': code('fr', 2000),
-    'gamedata/audio/dialogue/portuguese/b.mp3': code('pt', 2000),
+    'gamedata/audio/lbp3/dialogue/languages/french/a.mp3': audio_samples.mp3('fr'),
+    'gamedata/audio/dialogue/portuguese/b.mp3': audio_samples.mp3('pt'),
     'sce_discmap.plt': code('disc', 1000),
     'sce_discmap_patch.plt': code('disc2', 1000),
     'sce_sys/param.sfo': sfo('CUSA00473'),
@@ -411,6 +413,11 @@ try:
         one.voice_files, one.voices_missing, one.voices = {'French': len(names)}, {'French': names}, {'French': names}
         one.language = language
         samples[f'language {language}'] = one
+        fake = G.Result()  # the same files there but placeholders, not audio (FC-19, FC-20)
+        fake.voice_files, fake.voices_placeholder, fake.voices = {'French': len(names)}, {'French': names}, \
+            {'French': names}
+        fake.language = language
+        samples[f'placeholder {language}'] = fake
     for key in ('gone', 'unchecked_edition'):
         one = G.Result()
         setattr(one, key, 'CUSA00693' if key == 'unchecked_edition' else True)
