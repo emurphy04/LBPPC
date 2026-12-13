@@ -18,6 +18,8 @@ void lbp3_record_marker(int player) { (void)player; }
 void bbgpu_input_note_read(void) {}
 void bbgpu_mouse_frame(BbMouseFrame *out) { memset(out,0,sizeof(*out)); }
 int bbgpu_overlay_captures_input(void) { return capture; }
+static int stub_alt_enter; /* bbgpu_alt_enter_held: the Enter of an Alt+Enter still held */
+int bbgpu_alt_enter_held(void) { return stub_alt_enter; }
 /* The menu's Players page (merge M-R8): LBPPC's defaults (every player "auto", keyboard player 1, background on). */
 int lbp3gpu_pad_background(void) { return 1; }
 static int stub_local_coop=1; /* the "Local co-op" switch */
@@ -120,6 +122,38 @@ static void test_binding_evaluation(void) {
     assert(!button_output_held(&host,&cfg,OUT_LEFTJOYSTICK_HALFMODE));
 
     puts("PASS: binding evaluation (remap OR, deadzone ramp and saturation, halfmode binding)");
+}
+
+/* Alt+Enter is the window's (windowed / fullscreen): the game never sees that Enter, while Alt is held or, once Alt
+ * is let go, until the window says the Enter of the press is up. Enter alone and Alt alone stay the game's. */
+static void test_alt_enter(void) {
+    InputConfig cfg;
+    input_config_parse(&cfg, "options = enter\noptions = kpenter\ncircle = lalt\n");
+    assert(cfg.warnings==0);
+    bool keys[SDL_SCANCODE_COUNT]={0};
+    HostState host={NULL,NULL,0,0,0,0,{0},0};
+    keys[SDL_SCANCODE_RETURN]=true;
+    host.keys=keys_for_game(keys);
+    assert(host.keys==keys && button_output_held(&host,&cfg,OUT_OPTIONS)); /* Enter alone: Options */
+    keys[SDL_SCANCODE_LALT]=true;
+    host.keys=keys_for_game(keys);
+    assert(!button_output_held(&host,&cfg,OUT_OPTIONS) && button_output_held(&host,&cfg,OUT_CIRCLE));
+    assert(keys[SDL_SCANCODE_RETURN]); /* SDL's own array is left alone */
+    keys[SDL_SCANCODE_LALT]=false; keys[SDL_SCANCODE_RETURN]=false; keys[SDL_SCANCODE_KP_ENTER]=true;
+    keys[SDL_SCANCODE_RALT]=true;
+    host.keys=keys_for_game(keys);
+    assert(!button_output_held(&host,&cfg,OUT_OPTIONS)); /* keypad Enter, right Alt */
+    keys[SDL_SCANCODE_RALT]=false;
+    stub_alt_enter=2; /* Alt let go first: the keypad Enter of the press is still down */
+    host.keys=keys_for_game(keys);
+    assert(!button_output_held(&host,&cfg,OUT_OPTIONS) && !button_output_held(&host,&cfg,OUT_CIRCLE));
+    keys[SDL_SCANCODE_RETURN]=true; /* another Enter pressed meanwhile is the game's */
+    host.keys=keys_for_game(keys);
+    assert(button_output_held(&host,&cfg,OUT_OPTIONS));
+    stub_alt_enter=0; keys[SDL_SCANCODE_RETURN]=false;
+    host.keys=keys_for_game(keys);
+    assert(host.keys==keys && button_output_held(&host,&cfg,OUT_OPTIONS)); /* released and pressed again */
+    puts("PASS: Alt+Enter stays the window's");
 }
 
 /* Combos: all inputs held, and a held combo takes its inputs from the bindings on fewer of
@@ -1038,6 +1072,7 @@ static void test_console_joining(SDL_Joystick *p1_joystick) {
 int main(void) {
     test_binding_evaluation();
     test_combos();
+    test_alt_enter();
     test_socd_and_release_delay();
     test_digital_stick_shape();
     test_mouse_to_axis();

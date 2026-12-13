@@ -76,6 +76,9 @@ public:
     /// Any thread: 1 once after the reload hotkey was pressed, then clears back to 0. The pad
     /// thread polls this once per sample() to know when to re-read input.ini (CFG-008).
     int TakeInputReloadRequested();
+    /// lbppc: Alt+Enter (bbgpu_alt_enter_held): bit 0 Enter, bit 1 keypad Enter, set while the Enter of an Alt+Enter
+    /// is still held. Any thread.
+    int AltEnterHeld() const { return alt_enter_held.load(std::memory_order_relaxed); }
 
 private:
     std::atomic<s32> width, height;
@@ -108,6 +111,7 @@ private:
     std::atomic<int32_t> reload_scancode{0};
     std::atomic<bool> reload_requested{false};      // HOT-003, drained by TakeInputReloadRequested
     std::atomic<bool> window_focused{true};
+    std::atomic<int> alt_enter_held{0}; // lbppc: AltEnterHeld; written by the window thread
     /// Window thread, every PollEvents: MOU-003. True iff mouse mode is on, the window has
     /// focus, and neither the menu nor the text dialog is capturing input.
     bool WantsMouseCapture() const;

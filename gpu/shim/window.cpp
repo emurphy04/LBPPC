@@ -220,6 +220,17 @@ void PublishDisplays(SDL_Window* window) {
     Lbp3Display::Publish(std::move(state));
 }
 
+// lbppc: Alt+Enter goes back and forth between windowed and this fullscreen mode: 1 borderless, 2 exclusive. The one the
+// game started in, or the one chosen in the menu last.
+int g_fullscreen_choice = 1;
+// lbppc: where the window was and its size in pixels the last time it left windowed mode, so going back puts it there
+// again (Alt+Enter or the menu). Not kept when it was on another monitor or the menu chose another size meanwhile.
+struct WindowedPlace {
+    bool valid = false, maximized = false;
+    SDL_DisplayID display = 0;
+    int x = 0, y = 0, width = 0, height = 0;
+} g_windowed_place;
+
 // lbp3 (merge M-R6; their Display tab, window.cpp ApplyDisplay): the menu's window mode and windowed size, live.
 // merge M-R8: and the monitor and exclusive fullscreen mode (their ApplyDisplay's rules: off fullscreen before a move,
 // centred on the chosen monitor; the closest exclusive mode SDL has, else the desktop's).
@@ -237,6 +248,21 @@ void ApplyDisplay(SDL_Window* window) {
                                       ? ids[std::clamp(s.monitor.load(), 0, int(ids.size()) - 1)]
                                       : SDL_GetDisplayForWindow(window);
     const bool display_changes = display && SDL_GetDisplayForWindow(window) != display;
+    if (mode != 0 && !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)) { // lbppc: leaving windowed mode
+        auto& place = g_windowed_place;
+        place.maximized = (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0;
+        place.display = SDL_GetDisplayForWindow(window);
+        place.valid = SDL_GetWindowPosition(window, &place.x, &place.y);
+        if (!place.maximized) { // a size dragged by hand counts (a maximized window gets its old size back first)
+            SDL_GetWindowSizeInPixels(window, &place.width, &place.height);
+            if (place.width > 0 && place.height > 0) {
+                s.windowed_width = place.width;
+                s.windowed_height = place.height;
+            }
+        }
+        place.width = s.windowed_width;
+        place.height = s.windowed_height;
+    }
     if ((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) && (mode == 0 || display_changes)) {
         SDL_SetWindowFullscreen(window, false);
         SDL_SyncWindow(window);
@@ -287,14 +313,29 @@ void ApplyDisplay(SDL_Window* window) {
                                   std::max(1, int(std::lround(double(lh) * h / ph))));
                 SDL_SyncWindow(window);
             }
+            // lbppc: back where it was before fullscreen, when that is still this monitor and size. A maximized window
+            // is maximized again (its place before that isn't known: centred, as before, for when it's restored).
+            auto& place = g_windowed_place;
+            const bool back = place.valid && place.display == SDL_GetDisplayForWindow(window) &&
+                              place.width == s.windowed_width && place.height == s.windowed_height;
+            const bool maximize = back && place.maximized;
+            if (back && !maximize) {
+                SDL_SetWindowPosition(window, place.x, place.y);
+                SDL_SyncWindow(window);
+            }
+            place.valid = false;
             // Centred in the work area, title bar included (SDL centres the client area).
-            if (!Lbp3WindowFit::CenterInWorkArea(NativeHandle(window))) {
+            if (!(back && !maximize) && !Lbp3WindowFit::CenterInWorkArea(NativeHandle(window))) {
                 SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED_DISPLAY(display),
                                       SDL_WINDOWPOS_CENTERED_DISPLAY(display));
             }
+            if (maximize) {
+                SDL_MaximizeWindow(window);
+                SDL_SyncWindow(window);
+            }
             // The size the window really has is the windowed size from now on (as dragging its edge).
             SDL_GetWindowSizeInPixels(window, &pw, &ph);
-            if (pw > 0 && ph > 0) {
+            if (pw > 0 && ph > 0 && !maximize) {
                 s.windowed_width = pw;
                 s.windowed_height = ph;
             }
@@ -326,8 +367,27 @@ void ApplyDisplay(SDL_Window* window) {
     std::fflush(stdout);
     if (ok) {
         s.display_applied = mode;
+        if (mode != 0) {
+            g_fullscreen_choice = mode;
+        }
     }
     PublishDisplays(window);
+}
+
+// lbppc: Alt+Enter (either Alt, Enter or keypad Enter), as in RPCS3: windowed to fullscreen in the mode chosen (borderless
+// unless the game started in exclusive fullscreen or the menu chose it) and back. Applied as a menu change (the menu's
+// Display mode follows); like the menu's, only for this session: lbppc.ini and the launcher keep the player's choice.
+void ToggleFullscreen() {
+    auto& s = BbSettings::Get();
+    const int mode = s.display_applied != 0 ? 0 : g_fullscreen_choice;
+    std::printf("Window: Alt+Enter, %s\n", mode == 0 ? "windowed" : mode == 2 ? "exclusive fullscreen" : "borderless");
+    std::fflush(stdout);
+    s.display_mode = mode;
+    ++s.display_request;
+}
+
+bool IsEnter(SDL_Scancode scancode) {
+    return scancode == SDL_SCANCODE_RETURN || scancode == SDL_SCANCODE_KP_ENTER;
 }
 
 // MOU-007: each wheel step keeps its direction's bit set for 33 ms (shadPS4's pulse length,
@@ -446,6 +506,7 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title) : width{width_}
     { // lbp3 (merge M-R6): the menu's Display rows start from what the launcher opened
         auto& s = BbSettings::Get();
         s.display_mode = exclusive ? 2 : full ? 1 : 0;
+        g_fullscreen_choice = exclusive ? 2 : 1;
         s.display_applied = s.display_mode.load();
         if (!full) {
             // merge M-R9: centred in the work area, title bar included (Lbp3WindowFit; SDL centred the client area),
@@ -581,6 +642,27 @@ bool WindowSDL::PollEvents() {
             break;
         default:
             break;
+        }
+        // lbppc: Alt+Enter switches between windowed and fullscreen, menu or text box open or not. Neither its Enter
+        // (Options by default, OK in menus) nor that Enter's release reach the game or the menu; runtime_pad.c also
+        // hides an Enter held with Alt from the game, as the keyboard state already has it before this event is read.
+        // Alt itself stays the game's. A held Enter repeats without switching again.
+        if (event.type == SDL_EVENT_KEY_DOWN && IsEnter(event.key.scancode) && (event.key.mod & SDL_KMOD_ALT) &&
+            !(event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI))) {
+            alt_enter_held.fetch_or(event.key.scancode == SDL_SCANCODE_RETURN ? 1 : 2, std::memory_order_relaxed);
+            if (!event.key.repeat) {
+                ToggleFullscreen();
+            }
+            continue;
+        }
+        if ((event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) && IsEnter(event.key.scancode)) {
+            const int bit = event.key.scancode == SDL_SCANCODE_RETURN ? 1 : 2;
+            if (alt_enter_held.load(std::memory_order_relaxed) & bit) {
+                if (event.type == SDL_EVENT_KEY_UP) {
+                    alt_enter_held.fetch_and(~bit, std::memory_order_relaxed);
+                }
+                continue; // still the Alt+Enter press (its repeats after Alt was let go, then its release)
+            }
         }
         // HOT-003: the toggle/reload hotkeys work regardless of the menu or text dialog (F8
         // must reload input.ini even with the menu open), so they are handled before anything
