@@ -119,6 +119,8 @@ void runtime_discord_start(void);
 int runtime_lbp3_report_context(char *out, size_t size);
 /* One line for the fault report: the 60 fps pass phase (extra / real frame / logic); empty when not installed. */
 int runtime_lbp3_fault_context(char *out, size_t size);
+/* Fault report: game blocks freed lately (FREERING) that contain addr, with their guest callers; 0 = none, -1 = the ring is off. */
+int runtime_lbp3_free_lookup(uint64_t addr, char *out, size_t size);
 const char *runtime_thread_name(void);
 /* LBP3_60FPS_PROBE: which memory the extra frame writes and who writes it (runtime_lbp3_probe.c). */
 void lbp3_probe_init(unsigned char *image, uint64_t size);

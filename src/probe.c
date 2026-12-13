@@ -2583,6 +2583,20 @@ static LONG fatal_exception(EXCEPTION_POINTERS *info) {
                     (unsigned long long)words[3],(unsigned long long)words[4],(unsigned long long)words[5],(unsigned long long)words[6],
                     (unsigned long long)words[7],first[0] ? " word 0 = " : "",first);
         }
+        /* lbppc: FREERING (runtime_lbp3_60fps.c): a register into a block the game freed lately = use after free (tickets #122, #137) */
+        int any_freed=0, ring_on=0;
+        for (int i=0; i<15; ++i) {
+            const uintptr_t at=(uintptr_t)regs[i];
+            if (at<0x1000000000ull || at>=0xfc00000000ull) continue;
+            int seen=0;
+            for (int j=0; j<i; ++j) if ((uintptr_t)regs[j]==at) seen=1;
+            if (seen) continue;
+            char line[512];
+            const int got=runtime_lbp3_free_lookup(at,line,sizeof(line));
+            if (got>=0) ring_on=1;
+            if (got>0) { fprintf(stderr,"  [%s] %s\n",names[i],line); any_freed=1; }
+        }
+        if (ring_on && !any_freed) fprintf(stderr,"  FREERING: no register points into a block among the game's last frees\n");
     }
     if (gpu_enabled) bbgpu_dump_guest_writes(info);
     if (gpu_enabled) bbgpu_report_compiles(); /* a crash in the driver's shader compiler (igc64.dll) */
