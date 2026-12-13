@@ -358,14 +358,19 @@ def main(argv):
     if title in SUPPORTED and version != SUPPORTED[title]:
         sys.exit(f'LBPPC: this copy of LittleBigPlanet 3 is version {version}; LBPPC needs version {SUPPORTED[title]}. '
                  'Choose the 1.28 update folder in the launcher (or pass --update <folder>).')
-    # Every file of the game at the right size (scripts/game_files.py): a broken or incomplete copy is said in the log.
-    try:
-        files = game_files.check(game, update=update)
-        # The problems, each with what was expected and found, for support (game_files.Result.details).
-        files_line = 'Game files: ' + ('all present' if files.ok and not files.voices else files.summary(False))
+    # The game's files checked (scripts/game_files.py quick check): a broken or incomplete copy is said in the log, with
+    # its FC- code (docs/troubleshooting.md), and on the console when the game can't run right.
+    files, files_error = game_files.check_safely(game, update=update)
+    if files:
+        outcome = files.outcome()
+        # The outcomes in English, then the problems, each with what was expected and found, for support.
+        files_line = 'Game files: ' + ('all present (FC-00)' if outcome.code == 'FC-00' else
+                                       files.text(game_files.english).replace('\n', ' '))
         files_line = '\n'.join([files_line] + files.details(10))
-    except (OSError, ValueError):
-        files_line = 'Game files: not checked (no file list)'
+        if files.severity in ('block', 'warn'):
+            print(f'LBPPC: {files.text(game_files.english)}')
+    else:
+        files_line = f'Game files: not checked ({files_error})'
     # Packaged releases keep the runtime in bin/; development builds in out/.
     # A release ships the game as bin/LBPPC-Game.exe; a checkout builds out/LBPPC-Game.exe (out/LBPPC-Game elsewhere).
     name = 'LBPPC-Game.exe' if os.name == 'nt' else 'LBPPC-Game'

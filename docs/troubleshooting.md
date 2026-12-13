@@ -8,7 +8,8 @@
 3. Attach the zip to your report and say what you were doing, which level, and roughly when it went
    wrong.
 
-The report holds the last game logs, `lbppc.ini`, `input.ini` and the launcher's settings, and no
+The report holds the last game logs, `lbppc.ini`, `input.ini`, the launcher's settings and
+`file_check.json` (the game file check's result: its codes and the names and sizes of any problem files), and no
 game files.
 
 The launcher keeps the last ten logs in `out/logs/` (`run-<date>-<time>.log`). The current one is
@@ -72,11 +73,7 @@ A single long frame when a level starts is normal: the level's textures are uplo
 | Message | Meaning |
 |---|---|
 | `Game exited with 0xC0000005` | The game crashed (access violation). Please send a report. |
-| `Game files: N missing, N the wrong size ...` | Files LBPPC needs are missing or cut short; the lines below it name each one with the size expected and found. Extract the game and the 1.28 update again. Extra files (DLC put into the game folder) are never counted. |
-| `eboot.bin is still encrypted` | The game or update came straight from the PlayStation Store and can't run on a PC: dump it from your own PS4. |
-| `eboot.bin isn't the one of LittleBigPlanet 3 1.28` | The update in use isn't 1.28 (or its eboot.bin was mixed up with the base game's): choose the 1.28 update folder. |
-| `eboot.bin is 1.28's, but changed in places` | A patched or rebuilt eboot.bin (the line below says how many 64 KiB blocks differ). Use an unmodified 1.28 update. An eboot.bin that is only in another wrapper (a plain ELF from a PS4 dump, or a package rebuilt by another tool) is the same code and passes. |
-| `... voice files are missing or different` | Voices in a language other than English. Only a note: the game plays, and speaks English where a recording is missing. |
+| `Game files: ... (FC-06)` and other `FC-` codes | The game file check's result: see [Game file check codes](#game-file-check-codes) below. The lines under it name each problem file with the size expected and found. |
 | `Watchdog: N s passed; threads:` | A test run reached its time limit (`--timeout`), or the game hung. |
 | `(STUBBED) called` | The game used a PS4 function the port does not implement yet. One-off lines are harmless; send a report if one repeats constantly. |
 | `DLSS: ... missing` / `frame generation uses FSR 3.1` | The DLSS files are not installed; FSR 3.1 frame generation is used instead. |
@@ -87,6 +84,50 @@ A single long frame when a level starts is normal: the level's textures are uplo
 | `Image sync in the last 30 s: ...` | Normal. The game wrote over memory that also holds pictures, and the pictures were updated to match, as on the PS4. |
 | `Clear: target ... dropped (blended: check this one)` | Only appears with the image sync switched off for testing. If effects build up or leave trails, send a report. |
 | `Clear warning: shader ...` | The same: only worth a look if something draws wrongly. |
+
+## Game file check codes
+
+Set up, the launcher and every game start check the game's files against a list made from a complete, untouched
+LittleBigPlanet 3 1.28 (US). Every result has a code, shown with it ("Can't play (FC-06): ..."), so a player can
+quote it and support can answer in one line. **Copy details** in Set up copies the whole result (every code, file
+and size, in English) for a help post; **Make a report** puts it in the zip as `file_check.json`.
+
+Two depths:
+
+- **Quick check** (a second or two, automatic): every file is there at the right size, the game's programs (eboot.bin,
+  .prx) hold 1.28's code, and every file of 1 MiB or more (95% of the game's bytes) has its middle and last 64 KiB
+  compared. It catches missing files, cut-short files, another version, an encrypted or modified program, and a
+  copy that stopped partway on a drive that sets the file's size first (zeros at the end).
+- **Check files** in Set up (about a minute): every byte. Run it when the quick check passes but the game crashes or
+  draws wrongly: only it finds a few changed bytes in the middle of a large file (a failing drive, a mod).
+
+Severity: **Can't play** (Set up stops; fix it first), **May crash** (Set up goes on; the game may misbehave),
+**Note** (nothing to do), **Not checked** (no verdict).
+
+| Code | Severity | The player sees | What it means / what to answer |
+|---|---|---|---|
+| FC-00 | OK | Your game copy is complete. / Your game copy is fine: every file matches LittleBigPlanet 3 1.28. | All good. If the game still crashes, it isn't the files: ask for a report. A plain-ELF or re-wrapped eboot.bin/.prx (another size, same code) passes. Extra files (DLC put into the game folder) are never counted. |
+| FC-01 | Note | Some voice recordings in French ... are missing or different. | Voices in another language than English (FTP dumps often leave out 2,109 French files). Only used when the game is played in that language; English plays instead. Nothing to do. |
+| FC-02 | Can't play | The 1.28 update is missing from this copy. | Only the base game was chosen (no patch_001.farc). Choose the complete 1.28 update folder (about 1.3 GB, eboot.bin and patch_001.farc inside), not a delta or system-files-only update. |
+| FC-03 | Can't play | The update in this copy is not version 1.28. | eboot.bin's code is another version's (most of its 64 KiB code blocks differ; the details say how many). Wrong update, or an older eboot.bin over the 1.28 one. Re-dump the 1.28 update. |
+| FC-04 | Can't play | This copy is still encrypted, so it can't run on a PC. | eboot.bin/.prx still encrypted: a PlayStation Store .pkg extracted on a PC. It must be dumped from a PS4 (which decrypts it). |
+| FC-05 | Can't play | The game's main program has been modified. | eboot.bin is 1.28's code with some places changed (patch, mod, backport, a tool that rebuilt the package). Changed copies crash at the start. Use an unmodified 1.28 eboot.bin. |
+| FC-06 | Can't play | Your game copy is incomplete. Missing files: N. | Files the game needs aren't there: an interrupted copy or extraction, a full drive. Re-copy the game. (Many missing and nothing else: check it's the right folder.) |
+| FC-07 | Can't play | Some game files are incomplete or don't belong to this game. | Files of the wrong size: cut short, from another version, or tiny stand-ins (a few hundred bytes in place of a large video: a copy with files removed to make it smaller, #150). The details give both sizes. Re-copy. |
+| FC-08 | Can't play | Some game files are damaged. | Right size, wrong contents (the samples or, after Check files, the full hash differ; or a program that can't be read as one). An interrupted copy with zeros at the end, a failing drive, a mod. Re-copy; if it comes back, check the drive. |
+| FC-09 | Can't play / May crash | This copy (may) mix(es) two regions: a US update with European game files. | The update's param.sfo names one edition and the game's own sku.txt the other (#140). Can't play when the region's own files (SPU plugins, maps) differ too; a warning when only sku.txt says so. Use game and update of the same region (CUSA00473 + its update, or CUSA00063 + its update). |
+| FC-10 | Can't play | Your PC wouldn't let LBPPC read some game files. | Access denied, a file in use (antivirus scanning, another emulator), or blocked as a virus. Close other programs, check again; move the game out of protected folders (Program Files). |
+| FC-11 | Can't play | Some game files can't be read because of a drive error. | Read errors (I/O, CRC), or the drive went away during the check. Copy the game to another drive. |
+| FC-12 | May crash / Can't play | Some game files are stored only online in OneDrive. | OneDrive "online-only" files (not read by the check: that would download them). The game downloads them as it reads them (stutters; fails offline). Can't play when OneDrive couldn't fetch a file. Answer: right-click the folder, "Always keep on this device", or move it out of OneDrive. |
+| FC-13 | Can't play | The game folder is too deep for Windows to open some files. | A path over 260 characters while Windows' long paths are off. Move the game to a short folder such as C:\Games\LBP3. |
+| FC-14 | Can't play | Some file names differ from the game's in capital letters only. | Windows folder made case-sensitive (WSL). Copy the game into a normal folder. (On Linux such names are fine: the game finds them, and the check only logs them.) |
+| FC-15 | Not checked | This edition of the game (CUSA...) can't be checked. | An edition with no reference list (only US CUSA00473 and European CUSA00063 are supported). Set up already refuses other editions. |
+| FC-16 | Can't play | The game folder can't be reached. | The folder or drive disappeared (USB drive unplugged, folder renamed). Reconnect it or choose the folder again. |
+| FC-99 | Not checked | The game files couldn't be checked. | A fault in the checker itself (the error is shown). Ask for a report; it never stops Set up. |
+
+What the check can't promise: the European edition's own files (its French and Portuguese voices, sku.txt, SPU
+plugins, maps) are only checked for being there, since there is no list made from a European copy; and the quick
+check reads two 64 KiB samples of each large file, so a change between them is only found by Check files.
 
 ## Debug page switches
 
