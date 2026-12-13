@@ -530,6 +530,20 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage,
     return true;
 }
 
+bool PipelineCache::ListStageReady(u64 perm_hash) const {
+    const auto it = loaded_perms.find(perm_hash);
+    if (it == loaded_perms.end()) {
+        return false;
+    }
+    const auto program = program_cache.find(it->second.first);
+    if (program == program_cache.end()) {
+        return false;
+    }
+    const auto& modules = program.value()->modules;
+    const size_t idx = it->second.second;
+    return idx < modules.size() && modules[idx].spec.Valid() && modules[idx].module;
+}
+
 bool PipelineCache::StageFromProgramCache(u64 perm_hash, size_t stage) {
     const auto it = loaded_perms.find(perm_hash);
     if (it == loaded_perms.end()) {
@@ -1300,6 +1314,10 @@ void PipelineCache::InstallShaderList(ListChoice& choice) {
         if (cached) {
             listed = have_meta;
             list_ready.insert(perm_hash); // this cache already has it
+            // Into the program cache now (as the preload loads cached programs): the list's
+            // pipelines are set up in play from there, never from disk (ListStageReady).
+            Serialization::Archive load{std::vector<u8>(have_meta)};
+            LoadPipelineStage(load, 0);
             ++present;
             continue;
         }
@@ -1329,6 +1347,11 @@ void PipelineCache::InstallShaderList(ListChoice& choice) {
         auto meta_out = WithSrt(blob, recorded.srt_info);
         CacheIntegrity::AppendTrailer(meta_out, CacheIntegrity::SpirvHash(spv));
         listed = meta_out;
+        {
+            // Into the program cache now, from the code just made (see above).
+            Serialization::Archive load{std::vector<u8>(meta_out)};
+            LoadPipelineStage(load, 0, &spv);
+        }
         Storage::DataBase::Instance().SavePair(spv_name, std::move(spv), name, std::move(meta_out));
         list_ready.insert(perm_hash);
         ++translated;
@@ -1575,6 +1598,16 @@ void PipelineCache::BuildListedPipelines() {
             }
             if (graphics_pipelines.contains(key)) {
                 return true; // the game got there first
+            }
+            // lbppc (0.2.1): only from stages the program cache holds: a stage read from disk in
+            // play waited for the drive while the game loaded a level (a cold start with a list:
+            // 185 pipelines set up in 1.5 s, 1.4 s of it reading their stages; the frame reaching
+            // the Pod 905 ms against 336 without a list). A stage play compiled at another index
+            // never is in the cache at the list's: such a pipeline is left to play.
+            for (const auto hash : key.stage_hashes) {
+                if (hash && !ListStageReady(hash)) {
+                    return false;
+                }
             }
             Serialization::Archive load{std::vector<u8>(blob)};
             Serialization::Reader header{load};

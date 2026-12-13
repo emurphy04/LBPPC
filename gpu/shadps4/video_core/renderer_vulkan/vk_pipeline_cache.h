@@ -288,6 +288,7 @@ private:
     /// loaded is set up from the program cache, without reading the stages from disk again.
     std::unordered_map<u64, std::pair<u64, size_t>> loaded_perms;
     bool StageFromProgramCache(u64 perm_hash, size_t stage);
+    bool ListStageReady(u64 perm_hash) const;
     std::chrono::steady_clock::duration list_stage_time{}, list_pipeline_time{};
 public:
     void OnGuestFlip() {
