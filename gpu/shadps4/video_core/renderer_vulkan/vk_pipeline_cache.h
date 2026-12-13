@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <filesystem>
 #include <thread>
 #include <unordered_map>
@@ -226,10 +227,24 @@ private:
     std::vector<PreloadJob>* preload_jobs{};
     u32 BuildPreloaded(std::vector<PreloadJob>& jobs); ///< the number that failed
 
-    /// lbppc: the shader list shipped with LBPPC (pipelines recorded in play: their state and
-    /// shader metadata, no game code): the shaders it names are translated from the player's own
-    /// game files into the cache, once per list, so the preload builds them before play.
-    void InstallShaderList();
+    /// lbppc: the shader list (pipelines recorded in play: their state and shader metadata, no
+    /// game code; shipped with LBPPC, or a newer one the launcher downloaded): the shaders it
+    /// names are translated from the player's own game files into the cache, once per list, so
+    /// the preload builds them before play. BB_SHADER_LIST names one or more lists (';' between
+    /// them on Windows, ':' elsewhere): the first that is for this build and passes its checks
+    /// (video_core/shader_list.h) is used.
+    struct ListChoice;
+    void InstallShaderList(ListChoice& choice);
+
+    /// lbppc: lists come from other players, so a list that ends the game while its entries are
+    /// translated or built is not used again (and a cache that ends the game in its preload is
+    /// rebuilt): a guard file (user/cache/shader_list_guard.txt) is there while that work runs;
+    /// one found at the next start is a strike, two in a row act (ListGuardAtStart).
+    void ListGuardAtStart();
+    void ListGuard(const char* phase, bool on);
+    u64 list_fingerprint = 0; ///< of the list in use, 0 for none
+    u32 listed_builds = 0;    ///< listed pipelines building in the background (GPU thread)
+    bool list_guard_on = false;
 
     /// lbppc: the list's shaders and pipelines that could not be prepared at the start, because
     /// the game makes the shader's code in memory (its vertex shaders are in no file). When the
@@ -252,6 +267,18 @@ private:
                                        Shader::StageSpecialization& spec,
                                        const Shader::Gcn::RecordedSharps* sharps);
     void InstallListedProgram(const Shader::ShaderParams& params);
+    /// lbppc (0.2.1): a listed program first used, its permutations translated a few per frame
+    /// (TranslateListedPrograms, within a budget) from a copy of its code.
+    struct ListedProgram {
+        u64 hash{};
+        std::vector<u32> code;
+        std::vector<std::vector<u8>> blobs;
+        size_t next = 0;
+        u32 translated = 0, loaded = 0;
+        std::chrono::steady_clock::time_point first_used{};
+    };
+    std::deque<ListedProgram> list_programs; ///< GPU thread
+    void TranslateListedPrograms();
     void BuildListedPipelines();
     void SubmitBackgroundBuild(GraphicsPipeline* pipeline); ///< on the build workers
 
@@ -269,6 +296,7 @@ private:
         u64 hash;
         GraphicsPipeline::SerializationSupport sdata;
         GraphicsPipeline* pipeline;
+        bool listed = false; ///< from the shader list (BuildListedPipelines)
     };
     std::vector<AsyncBuild> async_builds;
     std::atomic<u32> async_done{};
