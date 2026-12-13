@@ -2532,6 +2532,15 @@ static LONG fatal_exception(EXCEPTION_POINTERS *info) {
                 (void *)record->ExceptionInformation[1],where,GetCurrentThreadId());
     else
         fprintf(stderr,"Fault: exception 0x%08lx at %s (thread %lu)\n",record->ExceptionCode,where,GetCurrentThreadId());
+    /* Windows reports a non-canonical address (bits 48-63 not a copy of bit 47: a general protection fault) as
+     * ffffffffffffffff. That is not a -1 handle: the pointer the instruction used is in the registers below
+     * (tickets #122, #137: float data read as a pointer). */
+    if (record->ExceptionCode==EXCEPTION_ACCESS_VIOLATION && record->NumberParameters>=2 && record->ExceptionInformation[1]==~(ULONG_PTR)0)
+        fprintf(stderr,"  (address ffffffffffffffff = a non-canonical pointer, not -1: see the instruction's base register below)\n");
+    {
+        char line[256];
+        if (runtime_lbp3_fault_context(line,sizeof(line))>0) fprintf(stderr,"  %s\n",line);
+    }
     fprintf(stderr,"  rax=%016llx rbx=%016llx rcx=%016llx rdx=%016llx\n  rsi=%016llx rdi=%016llx rbp=%016llx rsp=%016llx\n",
             c->Rax,c->Rbx,c->Rcx,c->Rdx,c->Rsi,c->Rdi,c->Rbp,c->Rsp);
     fprintf(stderr,"  r8=%016llx  r9=%016llx  r10=%016llx r11=%016llx\n  r12=%016llx r13=%016llx r14=%016llx r15=%016llx\n",
@@ -2552,6 +2561,28 @@ static LONG fatal_exception(EXCEPTION_POINTERS *info) {
         const CONTEXT *c=info->ContextRecord;
         const DWORD64 regs[]={c->Rbx,c->Rsi,c->Rdi,c->R11,c->R14};
         for (int i=0; i<5; ++i) if (regs[i]>=0x1000000000ull && regs[i]<0xfc00000000ull) runtime_memory_report_aliases((uintptr_t)regs[i]);
+    }
+    {   /* lbppc: the first 0x40 bytes of every guest object a register points to. Word 0 is the object's vtable when it
+         * has one (shown as a guest offset): it names the class whose field held the bad pointer, and a freed object
+         * shows as allocator words or data where the class's pointers should be (tickets #122, #137, #147). */
+        static const char *const names[]={"rax","rbx","rcx","rdx","rsi","rdi","rbp","r8","r9","r10","r11","r12","r13","r14","r15"};
+        const DWORD64 regs[]={c->Rax,c->Rbx,c->Rcx,c->Rdx,c->Rsi,c->Rdi,c->Rbp,c->R8,c->R9,c->R10,c->R11,c->R12,c->R13,c->R14,c->R15};
+        for (int i=0; i<15; ++i) {
+            const uintptr_t at=(uintptr_t)regs[i]&~(uintptr_t)7;
+            if (at<0x1000000000ull || at>=0xfc00000000ull) continue;
+            int seen=0;
+            for (int j=0; j<i; ++j) if (((uintptr_t)regs[j]&~(uintptr_t)7)==at) seen=1;
+            if (seen) continue;
+            uint64_t words[8];
+            SIZE_T got=0;
+            if (!ReadProcessMemory(GetCurrentProcess(),(void *)at,words,sizeof(words),&got) || got!=sizeof(words)) continue;
+            char first[MAX_PATH+64]="";
+            if (image && words[0]-(uintptr_t)image<0x20000000) describe_address(first,sizeof(first),(uintptr_t)words[0]);
+            fprintf(stderr,"  [%s] %016llx: %016llx %016llx %016llx %016llx %016llx %016llx %016llx %016llx%s%s\n",names[i],
+                    (unsigned long long)at,(unsigned long long)words[0],(unsigned long long)words[1],(unsigned long long)words[2],
+                    (unsigned long long)words[3],(unsigned long long)words[4],(unsigned long long)words[5],(unsigned long long)words[6],
+                    (unsigned long long)words[7],first[0] ? " word 0 = " : "",first);
+        }
     }
     if (gpu_enabled) bbgpu_dump_guest_writes(info);
     if (gpu_enabled) bbgpu_report_compiles(); /* a crash in the driver's shader compiler (igc64.dll) */
