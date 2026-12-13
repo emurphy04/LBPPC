@@ -53,6 +53,7 @@
 namespace Libraries::VideoOut { extern std::atomic<bool> g_lbp3_timed_flips; } // lbp3: F96, driver.cpp: variable rate above 60 fixed
 
 extern std::atomic<int> lbppc_particle_depth; // amdgpu/liverpool.cpp (diagnostics, #43)
+extern std::vector<std::string> lbppc_marker_names; // amdgpu/liverpool.cpp (LBPPC_UI_TRACE)
 extern std::atomic<u64> lbppc_particle_draws[2];
 extern std::atomic<int> lbppc_pass_depth; // amdgpu/liverpool.cpp (LBPPC_PASS_LOG diagnostics)
 extern "C" void lbppc_read_trap_set(uint64_t address, uint64_t size); // probe.c (diagnostics, #43)
@@ -2209,6 +2210,8 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             lbp_hudless_pending = true;
         } else {
             frame_start = false;
+            // No frame starts without LbpCamera's scene draws (LBPPC_SR_UI_SWITCH's cam=0): the switch is read here.
+            upscaler->ReadSrUiSwitch();
             // With the game's markers the picture before the UI is taken where FinalComp ends (LbpFinalCompEnd):
             // its second draw (a full-screen pass) came after this point, and the UI composition then counted
             // 68-78% of the frame as UI, so the generated frames showed this frame unchanged.
@@ -2247,6 +2250,15 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
                 std::printf("B5TR frame end: depth %u last %u jitter %.3f %.3f\n", camera_motion->Depth().index,
                             camera_motion->LastDepth().index, upscaler->Jitter()[0], upscaler->Jitter()[1]);
         }
+        // lbppc diagnostics (UI and the upscaler): LBPPC_UI_TRACE=<file>: once the file exists, every draw of the
+        // next 3 frames is printed (UITR lines): its marker scope, targets, viewport/scissor and jitter.
+        {
+            static const char* trace_file = std::getenv("LBPPC_UI_TRACE");
+            if (ui_trace_frames) --ui_trace_frames;
+            if (trace_file && !ui_trace_frames && std::remove(trace_file) == 0) ui_trace_frames = 4;
+            if (ui_trace_frames)
+                std::printf("UITR frame start (display draw into %u)\n", cb_descs[0].first.index);
+        }
         camera_motion->OnDisplayPass(cb_descs[0].first);
         if (upscaler->OnFrameStart()) {
             object_motion->InvalidateHistory();
@@ -2264,6 +2276,12 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     if (upscaler->Profile() && upscaler->Enabled()) {
         if (const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)]) {
             upscaler->OnPixelShader(ps->pgm_hash);
+        }
+        // lbppc (LBPPC_SR_UI_AFTER): the first draw into the scene colour after the scene (the UI the game draws
+        // there): the upscale runs before it and the tail draws at the output size.
+        const auto& r = Regs();
+        if (r.color_buffers[0] && upscaler->SrTailStarts(r.color_buffers[0].Address())) {
+            upscaler->OnSrTail();
         }
     }
     bind_prepared = used_prepared;
@@ -2893,6 +2911,9 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
          SmallSceneDrawJittered(regs, pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash))) {
         draw_jitter = upscaler->JitterFor(cb_descs[0].first, db_desc.first); // lbp3: F108
     }
+    if (ui_trace_frames) {
+        TraceUiDraw(pipeline, 0);
+    }
     if (b5_trace_frames && db_desc.first) {
         const auto& di = texture_cache.GetImage(db_desc.first);
         if (di.info.size.width >= 640) {
@@ -3250,6 +3271,9 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     draw_jitter = {};
     if (upscaler->Enabled() && camera_motion->SceneDepth(db_desc.first)) {
         draw_jitter = upscaler->JitterFor(cb_descs[0].first, db_desc.first); // lbp3: F108
+    }
+    if (ui_trace_frames) {
+        TraceUiDraw(pipeline, 1);
     }
     UpdateDynamicState(pipeline, is_indexed);
     MarkPass(pipeline, state);
@@ -4728,6 +4752,37 @@ static void ScanForProjection(u64 pgm_hash, u32 slot, VAddr address, u32 size) {
     }
 }
 
+bool Rasterizer::LbpCameraSceneDepth(u32 width, u32 height) const {
+    // lbppc: LBPPC_LBP_CAMERA_SIZE: which depth targets LbpCamera takes draws from. 1 (default): the scene depth is
+    // the game's render size (LBPPC_RENDER_RES, 1920x1080 without it), at any upscaler preset. 0: as before 0.2.1,
+    // depth targets at least 1280 wide, which at 1080p output with Performance (960x540) and Balanced (1129x635)
+    // left no camera at all. LBPPC_SR_UI_SWITCH's "cam=N" overrides it at run time (diagnostics).
+    static const int configured = [] {
+        const char* env = std::getenv("LBPPC_LBP_CAMERA_SIZE");
+        const int mode = env && *env ? std::atoi(env) : 1;
+        std::printf("LBP camera: scene depth %s (LBPPC_LBP_CAMERA_SIZE=%d)\n",
+                    mode == 0 ? "at least 1280 wide" : "the render size", mode);
+        return mode;
+    }();
+    static const std::pair<u32, u32> render = [] {
+        u32 w = 1920, h = 1080;
+        if (const char* env = std::getenv("LBPPC_RENDER_RES"); env && *env) {
+            u32 rw = 0, rh = 0;
+            if (std::sscanf(env, "%ux%u", &rw, &rh) == 2 && rw && rh) {
+                w = rw;
+                h = rh;
+            }
+        }
+        return std::pair{w, h};
+    }();
+    const int sw = upscaler->SwLbpCameraSize();
+    const int mode = sw >= 0 ? sw : configured;
+    if (mode == 0) {
+        return width >= 1280;
+    }
+    return width == render.first && height == render.second;
+}
+
 void Rasterizer::LbpRecordMatrix(const Shader::Info& stage, const float* wvp) {
     // The first vertex shader buffer of a draw into a color and a full-size depth target that
     // starts with a world-view-projection (shadow maps, without color, have the light's).
@@ -4740,7 +4795,30 @@ void Rasterizer::LbpRecordMatrix(const Shader::Info& stage, const float* wvp) {
         return;
     }
     const auto& depth = texture_cache.GetImage(db_desc.first);
-    if (depth.info.size.width < 1280) {
+    const bool scene = LbpCameraSceneDepth(depth.info.size.width, depth.info.size.height);
+    static const bool census = [] {
+        const char* env = std::getenv("LBPPC_LBP_CAMERA_TARGETS");
+        return env && env[0] == '1';
+    }();
+    if (census) {
+        // lbppc diagnostics: LBPPC_LBP_CAMERA_TARGETS=1: the targets of draws whose first vertex buffer holds a
+        // world-view-projection, by depth and colour size and colour format: the 1st, 16th, 256th, ... draw.
+        const auto& color = texture_cache.GetImage(cb_descs[0].first);
+        static std::map<std::tuple<u32, u32, u32, u32, u32>, u64> seen;
+        static std::mutex seen_mutex;
+        std::scoped_lock lk{seen_mutex};
+        const u64 n = ++seen[{depth.info.size.width, depth.info.size.height, color.info.size.width,
+                              color.info.size.height, u32(color.info.pixel_format)}];
+        if ((n & (n - 1)) == 0 && (n == 1 || std::countr_zero(n) % 4 == 0)) {
+            std::printf("LBP camera targets: depth %ux%u colour %ux%u %s vs %016llx: %llu draws; scene %d, "
+                        "1280 cutoff %d\n",
+                        depth.info.size.width, depth.info.size.height, color.info.size.width,
+                        color.info.size.height, vk::to_string(color.info.pixel_format).c_str(),
+                        (unsigned long long)stage.pgm_hash, (unsigned long long)n, int(scene),
+                        int(depth.info.size.width >= 1280));
+        }
+    }
+    if (!scene) {
         return;
     }
     lbp_draw_matrix = true;
@@ -6395,7 +6473,14 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
             attachment.image_layout = sr_ui_depth.layout;
         } else if (upscaler->Enabled()) {
             VulkanUpscalerTarget depth_redirect;
-            depth_redirected = upscaler->RedirectDepth(image_id, depth_redirect);
+            // LBPPC_SR_UI_AFTER: the scene depth goes to the output size only with the pass's colour (or without
+            // one); another target drawn with the scene depth keeps both at the render size.
+            bool any_color = false;
+            for (u32 cb = 0; cb < state.num_color_attachments; ++cb) {
+                any_color |= bool(state.color_attachments[cb].image_view);
+            }
+            depth_redirected =
+                upscaler->RedirectDepth(image_id, depth_redirect, color_redirected || !any_color);
             if (depth_redirected) {
                 guest_extent = {image.info.size.width, image.info.size.height};
                 attachment.image_view = depth_redirect.view;
@@ -7157,6 +7242,7 @@ void Rasterizer::LbpEndScene() {
                                  {depth.info.size.width, depth.info.size.height}, camera.continuous);
         camera_motion->OnGBufferPass(camera.depth);
         upscaler->CaptureFrameGenNow();
+        upscaler->OnCameraTaken(); // LBPPC_SR_UI_AFTER: the upscale may run before the frame's tail
     }
 }
 
@@ -7182,7 +7268,112 @@ void Rasterizer::LbpSceneEnd() {
     lbp_scene_ended = true;
 }
 
+void Rasterizer::TraceUiDraw(const GraphicsPipeline* pipeline, int kind) {
+    const auto& r = Regs();
+    const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+    const auto color = cb_descs[0].first;
+    u32 cw = 0, ch = 0, dw = 0;
+    if (color) {
+        const auto& image = texture_cache.GetImage(color);
+        cw = image.info.size.width;
+        ch = image.info.size.height;
+    }
+    if (db_desc.first) {
+        dw = texture_cache.GetImage(db_desc.first).info.size.width;
+    }
+    const auto& vp = r.viewports[0];
+    const auto& ss = r.screen_scissor;
+    const auto scene = upscaler->SrSceneColor();
+    const bool samples_scene = scene && texture_cache.GetImage(scene).binding.is_bound;
+    const std::string& scope = lbppc_marker_names.empty() ? std::string{} : lbppc_marker_names.back();
+    const std::string& outer = lbppc_marker_names.size() < 2 ? std::string{}
+                                                              : lbppc_marker_names[lbppc_marker_names.size() - 2];
+    std::printf("UITR %c vs %016llx ps %016llx col %u %ux%u disp %d scol %d dep %u w%u scenedep %d n %u inst %u "
+                "blend %u mrt %x vp %.0f,%.0f %.0fx%.0f sc %u,%u-%u,%u jit %.3f %.3f res %d ztest %u stencil %u "
+                "sampscene %d tail %d scope %s < %s\n",
+                kind ? 'I' : 'D', (unsigned long long)pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash,
+                (unsigned long long)(ps ? ps->pgm_hash : 0), color.index, cw, ch,
+                int(r.color_buffers[0] && FrameCapture::IsDisplayBuffer(r.color_buffers[0].Address())),
+                int(color && color == upscaler->SrSceneColor()), db_desc.first.index, dw,
+                int(camera_motion->SceneDepth(db_desc.first)), r.num_indices, r.num_instances.NumInstances(),
+                u32(r.blend_control[0].enable), pipeline->GetGraphicsKey().mrt_mask, vp.xoffset - std::fabs(vp.xscale),
+                vp.yoffset - std::fabs(vp.yscale), 2 * std::fabs(vp.xscale), 2 * std::fabs(vp.yscale),
+                u32(ss.top_left_x), u32(ss.top_left_y), u32(ss.bottom_right_x), u32(ss.bottom_right_y),
+                draw_jitter[0], draw_jitter[1], int(upscaler->Resolved()), u32(r.depth_control.depth_enable),
+                u32(r.depth_control.stencil_enable), int(samples_scene), int(upscaler->SrTail()), scope.c_str(),
+                outer.c_str());
+}
+
+void Rasterizer::DumpUiHudless() {
+    // lbppc diagnostics (UI and the upscaler): LBPPC_UI_HUDLESS_DUMP=1 with the presenter's frame dump
+    // (BB_FRAME_DUMP_TRIGGER, BB_FRAME_DUMP_COUNT): the display buffer where FinalComp ends (the picture before the
+    // UI) of the same frames, as BB_DUMP_DIR/hudless_NNN_WxH_<format>.raw; the UI's pixels are where it differs from
+    // the presenter's display_NNN dump. Numbers only.
+    static const bool on = [] {
+        const char* env = std::getenv("LBPPC_UI_HUDLESS_DUMP");
+        return env && env[0] == '1';
+    }();
+    static const char* trigger = std::getenv("BB_FRAME_DUMP_TRIGGER");
+    static int remaining = 0, index = 0;
+    if (!on || !trigger || !lbp_display_image) {
+        return;
+    }
+    if (remaining == 0) {
+        std::error_code ec;
+        if (!std::filesystem::exists(trigger, ec)) {
+            return;
+        }
+        const char* count = std::getenv("BB_FRAME_DUMP_COUNT");
+        remaining = count ? std::max(1, std::atoi(count)) : 1;
+        index = 0;
+    }
+    --remaining;
+    DrainDrawPipe();
+    auto& image = texture_cache.GetImage(lbp_display_image);
+    const auto fmt = image.info.pixel_format;
+    const u32 w = image.info.size.width, h = image.info.size.height;
+    const VkDeviceSize size = VkDeviceSize(w) * h * 4;
+    const VkBufferCreateInfo buffer_ci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                                       .size = size,
+                                       .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    const VmaAllocationCreateInfo alloc_ci{.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT |
+                                                    VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT,
+                                           .usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST};
+    VkBuffer buffer{};
+    VmaAllocation allocation{};
+    VmaAllocationInfo info{};
+    if (vmaCreateBuffer(instance.GetAllocator(), &buffer_ci, &alloc_ci, &buffer, &allocation, &info) !=
+        VK_SUCCESS) {
+        return;
+    }
+    scheduler.EndRendering();
+    runtime.Transit(&image, vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits2::eCopy,
+                    vk::AccessFlagBits2::eTransferRead);
+    runtime.FlushBarriers();
+    const vk::BufferImageCopy region{
+        .imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+        .imageExtent = {w, h, 1},
+    };
+    scheduler.CommandBuffer().copyImageToBuffer(image.GetImage(), vk::ImageLayout::eTransferSrcOptimal,
+                                                vk::Buffer(buffer), region);
+    const char* dir = std::getenv("BB_DUMP_DIR");
+    char path[512];
+    std::snprintf(path, sizeof(path), "%s/hudless_%03d_%ux%u_%s.raw", dir && *dir ? dir : "out/dump", index++, w,
+                  h, vk::to_string(fmt).c_str());
+    std::printf("UI hudless dump: %s\n", path);
+    scheduler.DeferPriorityOperation([allocator = instance.GetAllocator(), buffer, allocation, info, size,
+                                      file = std::string{path}] {
+        vmaInvalidateAllocation(allocator, allocation, 0, VK_WHOLE_SIZE);
+        if (FILE* f = std::fopen(file.c_str(), "wb")) {
+            std::fwrite(info.pMappedData, 1, size, f);
+            std::fclose(f);
+        }
+        vmaDestroyBuffer(allocator, buffer, allocation);
+    });
+}
+
 void Rasterizer::LbpFinalCompEnd() {
+    DumpUiHudless();
     // LBPPC_FG_HUDLESS_AT=draw: the picture before the UI taken at the second display draw, as before 0.1.6.
     static const bool at_draw = [] {
         const char* env = std::getenv("LBPPC_FG_HUDLESS_AT");

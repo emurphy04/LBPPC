@@ -84,7 +84,7 @@ public:
     /// bbport: the state RedirectColor/RedirectDepth/RasterScaling depend on, for memoizing a
     /// draw's render state (Rasterizer::BeginRendering).
     [[nodiscard]] u64 RedirectState() const noexcept {
-        return u64(ui_phase) | u64(display_redirect) << 1 | u64(done_this_frame) << 2 |
+        return u64(ui_phase) | u64(display_redirect) << 1 | u64(done_this_frame) << 2 | u64(sr_tail) << 3 |
                u64(ui_color.index) << 8 | u64(ui_depth.index) << 36;
     }
 
@@ -125,6 +125,20 @@ public:
     [[nodiscard]] bool Resolved() const noexcept {
         return done_this_frame;
     }
+    /// lbp3: F108: the scene colour noted at the trigger pixel shader this frame (none before it).
+    [[nodiscard]] VideoCore::ImageId SrSceneColor() const noexcept {
+        return sr_captured ? sr_scene_color : sr_tail ? sr_source : VideoCore::ImageId{};
+    }
+    /// LBPPC_SR_UI_AFTER: the frame's tail is being drawn at the output size.
+    [[nodiscard]] bool SrTail() const noexcept {
+        return sr_tail;
+    }
+    /// LBPPC_SR_UI_SWITCH's "cam=N" (diagnostics): overrides LBPPC_LBP_CAMERA_SIZE at run time (-1: not set).
+    [[nodiscard]] int SwLbpCameraSize() const noexcept {
+        return sw_camera;
+    }
+    /// Reads LBPPC_SR_UI_SWITCH (diagnostics; each frame start, and each display draw while no frame starts).
+    void ReadSrUiSwitch();
     bool StableDepth(VideoCore::ImageId, vk::ImageView&) const {
         return false;
     }
@@ -154,6 +168,25 @@ public:
     }
     /// lbp3: F114 (LBPPC_F114_UIDEPTH=0 off).
     static bool SrDisplayDepthOn();
+    /// lbppc (0.2.1, UI after the upscale): LittleBigPlanet 3 draws part of its UI (the Pod's menus and planets,
+    /// level badges, prompts: the frame's tail after the scene, from the game's ClearStuffWhileWaitingForMLAA marker)
+    /// into the render-size scene colour before the display pass, so in super resolution that UI went through the
+    /// temporal upscaler at the render size, with the scene's motion vectors under it (smeared text with DLSS). With
+    /// LBPPC_SR_UI_AFTER on (default; =0: as 0.2.0) the upscale runs before the tail's first draw into the scene
+    /// colour, and the tail draws into the output-size upscaled image (and an output-size copy of the scene depth)
+    /// without jitter: UI at the output's pixels, not accumulated over frames. (The Pod's and the map's menu text is
+    /// drawn with the scene depth test: keeping depth-tested tail draws in the upscaled scene measured as bad as 0.2.0.)
+    static bool SrUiAfterOn();
+    /// lbppc: this frame's camera and scene depth are taken (Rasterizer::LbpEndScene): the motion vectors are final.
+    void OnCameraTaken() noexcept {
+        camera_taken = true;
+    }
+    /// lbppc (LBPPC_SR_UI_AFTER): a draw into the colour target at `address` starts the frame's tail: run the
+    /// upscale first (OnSrTail).
+    [[nodiscard]] bool SrTailStarts(VAddr address) const noexcept {
+        return sr_tail_possible && sr_captured && !done_this_frame && camera_taken && address == sr_scene_address;
+    }
+    void OnSrTail();
 
     // Scaled presets.
 
@@ -177,7 +210,8 @@ public:
     /// for sampling, its channel swizzle.
     bool RedirectColor(VideoCore::ImageId color, const VideoCore::ImageViewInfo& view,
                        Target& target);
-    bool RedirectDepth(VideoCore::ImageId depth, Target& target);
+    /// `tail_ok`: the pass's colour is redirected too, or it has none (LBPPC_SR_UI_AFTER's tail).
+    bool RedirectDepth(VideoCore::ImageId depth, Target& target, bool tail_ok = true);
     /// lbp3 F114 UIDEPTH: in a super-resolution session the game draws UI into the output-size display buffer with
     /// the render-size scene depth bound; `target` gets an output-size nearest copy of `depth` (refreshed once per
     /// display pass), layout General. False when not applicable.
@@ -399,6 +433,45 @@ private:
     bool sr_captured = false; ///< the scene colour / depth were noted at the trigger pixel shader
     VideoCore::ImageId sr_scene_color{}, sr_scene_depth{};
     VideoCore::ImageId sr_source{}; ///< the scene colour sr_image stands in for
+    // lbppc (LBPPC_SR_UI_AFTER): the frame's tail is drawn into sr_image.
+    bool camera_taken = false;     ///< Rasterizer::LbpEndScene set this frame's camera
+    bool sr_tail_possible = false; ///< the trigger noted a scene colour/depth the tail can be redirected from
+    bool sr_tail_upscale = false;  ///< OnSrTail's Run: RecordSrCompose starts the tail, not the display redirect
+    bool sr_tail = false;          ///< the upscale ran; draws into sr_source / sr_scene_depth go to the output size
+    bool sr_tail_depth = false;    ///< the tail's output-size depth is copied
+    /// LBPPC_UI_HUDLESS_DUMP: sr_image (General) as BB_DUMP_DIR/fNNN_<name>_WxH_rgba.raw after the commands so far.
+    void DumpSrImage(int index, const char* name);
+    VAddr sr_scene_address = 0;    ///< sr_scene_color's guest address
+    u64 sr_tails = 0, sr_tail_passes = 0;
+    int sr_tail_dump = -1; ///< LBPPC_UI_HUDLESS_DUMP: the dump index of this frame's tail
+    /// LBPPC_SR_UI_DEPTH (0 nearest blit of the jittered scene depth, 1 unjittered nearest, 2 colour-guided
+    /// unjittered with last frame's choice kept on near-ties, default; 3: 2 without that history) and LBPPC_SR_UI_BACK (bit 0: the tail's depth writes go back into the game's scene depth,
+    /// bit 1: its colour into the game's scene colour; default 3). LBPPC_SR_UI_SWITCH=<file> (diagnostics): the file's
+    /// "after=A depth=D back=B" (each optional) overrides LBPPC_SR_UI_AFTER and these at run time.
+    u32 SrTailDepthMode() const;
+    u32 SrTailBack() const;
+    bool SrUiAfterNow() const;
+    int sw_after = -1, sw_depth = -1, sw_back = -1, sw_camera = -1;
+    /// The tail's helpers (sr_tail.comp): the output-size depth (op 0) and the write-backs (op 1, 2, OnDisplayPass).
+    bool EnsureSrTailResources(u32 rw, u32 rh);
+    void RecordSrTail(vk::CommandBuffer cmdbuf, u32 op, u32 mode, u32 groups_w, u32 groups_h);
+    void SrTailWriteBack();
+    struct SrBuffer {
+        VkBuffer buffer{};
+        VmaAllocation allocation{};
+        VkDeviceSize size = 0;
+    };
+    SrBuffer sr_pre_depth, sr_post_depth, sr_guest_depth; ///< output, output, render size floats
+    void DestroySrBuffers();
+    VideoCore::UniqueImage sr_pre_image; ///< sr_image before the tail (RGBA8, output size)
+    vk::UniqueImageView sr_pre_view;
+    u32 sr_pre_width = 0, sr_pre_height = 0, sr_tail_rw = 0, sr_tail_rh = 0;
+    bool sr_pre_valid = false; ///< sr_pre_image holds this frame's upscaled image
+    u64 sr_tail_hist_pass = ~0ull - 1; ///< display pass whose tail depth (mode 2) is in sr_pre_depth
+    vk::UniqueDescriptorSetLayout sr_tail_desc_layout;
+    vk::UniquePipelineLayout sr_tail_pipeline_layout;
+    vk::UniquePipeline sr_tail_pipeline;
+    u64 sr_tail_backs = 0;
     VideoCore::UniqueImage sr_image;
     vk::UniqueImageView sr_storage_view;
     std::vector<MirrorView> sr_views;

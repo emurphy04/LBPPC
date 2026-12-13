@@ -9,11 +9,14 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <filesystem>
 #include <utility>
 
 #include "bbport_settings.h"
 #include "bbport_toggles.h"
 #include "video_core/host_shaders/sr_compose_comp.h"
+#include "video_core/host_shaders/sr_tail_comp.h"
 #include "video_core/renderer_vulkan/scene_profile.h"
 #include "video_core/renderer_vulkan/vk_camera_motion.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -23,6 +26,8 @@
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "video_core/renderer_vulkan/vk_temporal_upscaler.h"
 #include "video_core/texture_cache/texture_cache.h"
+
+#include <vk_mem_alloc.h>
 
 namespace Vulkan {
 
@@ -41,6 +46,30 @@ void TemporalUpscaler::OnPixelShader(u64 ps_hash) {
         sr_captured = true;
         sr_scene_color = camera_motion.SceneColor();
         sr_scene_depth = camera_motion.Depth();
+        // LBPPC_SR_UI_AFTER: the tail can be drawn at the output size when the scene depth can be copied to it (F114's
+        // output-size depth: a blit of D32S8; without it the UI would lose its depth test).
+        sr_tail_possible = false;
+        static const bool sr_debug = [] {
+            const char* v = std::getenv("LBPPC_SR_DEBUG"); // 1: no upscale (OnDisplayPass)
+            return v && std::atoi(v) == 1;
+        }();
+        if (SrUiAfterNow() && !sr_debug && sr_scene_color && sr_scene_depth && depth_blit && SrDisplayDepthOn() &&
+            Active()) {
+            const auto& color = texture_cache.GetImage(sr_scene_color);
+            const auto& depth = texture_cache.GetImage(sr_scene_depth);
+            sr_scene_address = color.info.guest_address;
+            sr_tail_possible = depth.info.pixel_format == vk::Format::eD32SfloatS8Uint &&
+                               depth.info.size.width == color.info.size.width &&
+                               depth.info.size.height == color.info.size.height;
+            static VAddr told = 0;
+            if (sr_tail_possible && told != sr_scene_address) {
+                told = sr_scene_address;
+                std::printf("Upscaler: UI after the upscale: scene colour %#llx (%s %ux%u), scene depth %#llx\n",
+                            static_cast<unsigned long long>(sr_scene_address),
+                            vk::to_string(color.info.pixel_format).c_str(), color.info.size.width,
+                            color.info.size.height, static_cast<unsigned long long>(depth.info.guest_address));
+            }
+        }
         return;
     }
     if (!profile || sr_session || ps_hash != trigger_ps || done_this_frame || failed) {
@@ -56,9 +85,422 @@ void TemporalUpscaler::OnPixelShader(u64 ps_hash) {
     Run();
 }
 
+bool TemporalUpscaler::SrUiAfterOn() {
+    static const bool on = [] {
+        const bool r = !EnvOff("LBPPC_SR_UI_AFTER", "LBP3_SR_UI_AFTER");
+        std::printf("Upscaler: UI drawn into the scene colour after the scene: %s (LBPPC_SR_UI_AFTER)\n",
+                    r ? "at the output size, after the upscale" : "upscaled with the scene");
+        return r;
+    }();
+    return on;
+}
+
+bool TemporalUpscaler::SrUiAfterNow() const {
+    return sw_after >= 0 ? sw_after != 0 : SrUiAfterOn();
+}
+
+u32 TemporalUpscaler::SrTailDepthMode() const {
+    static const u32 mode = [] {
+        const char* v = std::getenv("LBPPC_SR_UI_DEPTH");
+        const u32 r = v && *v ? u32(std::clamp(std::atoi(v), 0, 3)) : 2u;
+        static constexpr const char* names[] = {"the jittered scene depth, nearest", "unjittered, nearest",
+                                                "unjittered, colour-guided, with history",
+                                                "unjittered, colour-guided, no history"};
+        std::printf("Upscaler: UI after the upscale: tail depth %s (LBPPC_SR_UI_DEPTH=%u)\n", names[r], r);
+        return r;
+    }();
+    return sw_depth >= 0 ? u32(std::min(sw_depth, 3)) : mode;
+}
+
+u32 TemporalUpscaler::SrTailBack() const {
+    static const u32 back = [] {
+        const char* v = std::getenv("LBPPC_SR_UI_BACK");
+        const u32 r = v && *v ? u32(std::atoi(v)) & 3u : 3u;
+        std::printf("Upscaler: UI after the upscale: the tail's depth %s, its colour %s the game's scene "
+                    "(LBPPC_SR_UI_BACK=%u)\n", (r & 1) ? "written back to" : "not in", (r & 2) ? "written back to" : "not in",
+                    r);
+        return r;
+    }();
+    return sw_back >= 0 ? u32(sw_back) & 3u : back;
+}
+
+void TemporalUpscaler::ReadSrUiSwitch() {
+    static const char* file = std::getenv("LBPPC_SR_UI_SWITCH");
+    if (!file) {
+        return;
+    }
+    int after = -1, depth = -1, back = -1, camera = -1;
+    if (FILE* f = std::fopen(file, "r")) {
+        char line[128]{};
+        if (std::fgets(line, sizeof(line), f)) {
+            if (const char* p = std::strstr(line, "after=")) after = std::atoi(p + 6);
+            if (const char* p = std::strstr(line, "depth=")) depth = std::atoi(p + 6);
+            if (const char* p = std::strstr(line, "back=")) back = std::atoi(p + 5);
+            if (const char* p = std::strstr(line, "cam=")) camera = std::atoi(p + 4);
+        }
+        std::fclose(f);
+    }
+    if (after != sw_after || depth != sw_depth || back != sw_back || camera != sw_camera) {
+        std::printf("Upscaler: UI switch (LBPPC_SR_UI_SWITCH): after %d depth %d back %d cam %d\n", after, depth,
+                    back, camera);
+        sw_after = after;
+        sw_depth = depth;
+        sw_back = back;
+        sw_camera = camera;
+    }
+}
+
+void TemporalUpscaler::DestroySrBuffers() {
+    for (SrBuffer* b : {&sr_pre_depth, &sr_post_depth, &sr_guest_depth}) {
+        if (b->buffer) {
+            vmaDestroyBuffer(instance.GetAllocator(), b->buffer, b->allocation);
+        }
+        *b = {};
+    }
+}
+
+bool TemporalUpscaler::EnsureSrTailResources(u32 rw, u32 rh) {
+    const auto device = instance.GetDevice();
+    if (!sr_image) {
+        return false;
+    }
+    if (!sr_tail_pipeline) {
+        std::array<vk::DescriptorSetLayoutBinding, 8> bindings{};
+        const vk::DescriptorType types[8] = {
+            vk::DescriptorType::eSampledImage,  vk::DescriptorType::eSampledImage,  vk::DescriptorType::eStorageImage,
+            vk::DescriptorType::eStorageBuffer, vk::DescriptorType::eStorageBuffer, vk::DescriptorType::eStorageBuffer,
+            vk::DescriptorType::eStorageImage,  vk::DescriptorType::eStorageImage};
+        for (u32 i = 0; i < bindings.size(); ++i) {
+            bindings[i] = {.binding = i, .descriptorType = types[i], .descriptorCount = 1,
+                           .stageFlags = vk::ShaderStageFlagBits::eCompute};
+        }
+        sr_tail_desc_layout = Check(device.createDescriptorSetLayoutUnique({
+            .flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR,
+            .bindingCount = u32(bindings.size()),
+            .pBindings = bindings.data(),
+        }));
+        const vk::PushConstantRange push{.stageFlags = vk::ShaderStageFlagBits::eCompute, .offset = 0,
+                                         .size = 4 * sizeof(u32)};
+        sr_tail_pipeline_layout = Check(device.createPipelineLayoutUnique({
+            .setLayoutCount = 1,
+            .pSetLayouts = &*sr_tail_desc_layout,
+            .pushConstantRangeCount = 1,
+            .pPushConstantRanges = &push,
+        }));
+        const auto module = CompileSPV(SR_TAIL_COMP, device);
+        sr_tail_pipeline = Check(device.createComputePipelineUnique(
+            {}, vk::ComputePipelineCreateInfo{
+                    .stage = {.stage = vk::ShaderStageFlagBits::eCompute, .module = module, .pName = "main"},
+                    .layout = *sr_tail_pipeline_layout,
+                }));
+        device.destroyShaderModule(module);
+    }
+    if (sr_pre_image && sr_pre_width == sr_width && sr_pre_height == sr_height && sr_tail_rw == rw &&
+        sr_tail_rh == rh) {
+        return true;
+    }
+    if (sr_pre_image || sr_pre_depth.buffer) {
+        scheduler.Finish();
+    }
+    sr_pre_view.reset();
+    sr_pre_image = VideoCore::UniqueImage(device, instance.GetAllocator());
+    sr_pre_image.Create(vk::ImageCreateInfo{
+        .imageType = vk::ImageType::e2D,
+        .format = vk::Format::eR8G8B8A8Unorm,
+        .extent = {sr_width, sr_height, 1},
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .samples = vk::SampleCountFlagBits::e1,
+        .tiling = vk::ImageTiling::eOptimal,
+        .usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferDst,
+        .initialLayout = vk::ImageLayout::eUndefined,
+    });
+    sr_pre_view = Check(device.createImageViewUnique({
+        .image = vk::Image(sr_pre_image),
+        .viewType = vk::ImageViewType::e2D,
+        .format = vk::Format::eR8G8B8A8Unorm,
+        .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+    }));
+    DestroySrBuffers();
+    const auto make = [&](SrBuffer& b, VkDeviceSize size) {
+        const VkBufferCreateInfo buffer_ci{
+            .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+            .size = size,
+            .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                     VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        };
+        const VmaAllocationCreateInfo alloc_ci{.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        b.size = size;
+        return vmaCreateBuffer(instance.GetAllocator(), &buffer_ci, &alloc_ci, &b.buffer, &b.allocation, nullptr) ==
+               VK_SUCCESS;
+    };
+    const VkDeviceSize out_bytes = VkDeviceSize(sr_width) * sr_height * 4;
+    if (!make(sr_pre_depth, out_bytes) || !make(sr_post_depth, out_bytes) ||
+        !make(sr_guest_depth, VkDeviceSize(rw) * rh * 4)) {
+        DestroySrBuffers();
+        sr_pre_view.reset();
+        sr_pre_image.Destroy();
+        sr_pre_width = sr_pre_height = 0;
+        std::printf("Upscaler: UI after the upscale: no memory for the tail's helpers\n");
+        return false;
+    }
+    sr_pre_width = sr_width;
+    sr_pre_height = sr_height;
+    sr_tail_hist_pass = ~0ull - 1;
+    sr_tail_rw = rw;
+    sr_tail_rh = rh;
+    std::printf("Upscaler: UI after the upscale: tail helpers %ux%u (render %ux%u)\n", sr_width, sr_height, rw, rh);
+    return true;
+}
+
+void TemporalUpscaler::RecordSrTail(vk::CommandBuffer cmdbuf, u32 op, u32 mode, u32 groups_w, u32 groups_h) {
+    auto& depth = texture_cache.GetImage(sr_scene_depth);
+    auto& color = texture_cache.GetImage(sr_scene_color);
+    const vk::ImageView depth_view = CachedView(depth, depth.info.pixel_format, vk::ImageAspectFlagBits::eDepth);
+    const vk::ImageView color_view = CachedView(color, color.info.pixel_format, vk::ImageAspectFlagBits::eColor);
+    const vk::DescriptorImageInfo depth_info{.imageView = depth_view, .imageLayout = vk::ImageLayout::eGeneral};
+    const vk::DescriptorImageInfo color_info{.imageView = color_view, .imageLayout = vk::ImageLayout::eGeneral};
+    const vk::DescriptorImageInfo after_info{.imageView = *sr_storage_view, .imageLayout = vk::ImageLayout::eGeneral};
+    const vk::DescriptorImageInfo before_info{.imageView = *sr_pre_view, .imageLayout = vk::ImageLayout::eGeneral};
+    const vk::DescriptorBufferInfo pre_info{.buffer = sr_pre_depth.buffer, .offset = 0, .range = VK_WHOLE_SIZE};
+    const vk::DescriptorBufferInfo post_info{.buffer = sr_post_depth.buffer, .offset = 0, .range = VK_WHOLE_SIZE};
+    const vk::DescriptorBufferInfo guest_info{.buffer = sr_guest_depth.buffer, .offset = 0, .range = VK_WHOLE_SIZE};
+    const std::array<vk::WriteDescriptorSet, 8> writes{{
+        {.dstBinding = 0, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eSampledImage,
+         .pImageInfo = &depth_info},
+        {.dstBinding = 1, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eSampledImage,
+         .pImageInfo = &color_info},
+        {.dstBinding = 2, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eStorageImage,
+         .pImageInfo = &after_info},
+        {.dstBinding = 3, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eStorageBuffer,
+         .pBufferInfo = &pre_info},
+        {.dstBinding = 4, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eStorageBuffer,
+         .pBufferInfo = &post_info},
+        {.dstBinding = 5, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eStorageBuffer,
+         .pBufferInfo = &guest_info},
+        {.dstBinding = 6, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eStorageImage,
+         .pImageInfo = &before_info},
+        {.dstBinding = 7, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eStorageImage,
+         .pImageInfo = &color_info},
+    }};
+    cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, *sr_tail_pipeline);
+    cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, *sr_tail_pipeline_layout, 0, writes);
+    struct {
+        u32 op, mode;
+        float jx, jy;
+    } const pc{op, mode, jitter[0], jitter[1]};
+    cmdbuf.pushConstants(*sr_tail_pipeline_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pc), &pc);
+    cmdbuf.dispatch((groups_w + 7) / 8, (groups_h + 7) / 8, 1);
+}
+
+void TemporalUpscaler::SrTailWriteBack() {
+    // LBPPC_SR_UI_BACK: the game's own render-size scene targets get what the tail drew, as the game drew it there
+    // (later readers of the scene colour or depth: the game's photos and thumbnails, the next passes).
+    const u32 back = SrTailBack();
+    if (!back || !sr_pre_valid || !sr_scene_color || !sr_scene_depth) {
+        return;
+    }
+    auto& depth = texture_cache.GetImage(sr_scene_depth);
+    auto& color = texture_cache.GetImage(sr_scene_color);
+    const u32 rw = color.info.size.width, rh = color.info.size.height;
+    if (rw != sr_tail_rw || rh != sr_tail_rh || depth.info.size.width != rw || depth.info.size.height != rh ||
+        color.info.pixel_format != vk::Format::eR8G8B8A8Unorm ||
+        !(color.usage_flags & vk::ImageUsageFlagBits::eStorage)) {
+        return;
+    }
+    ++sr_tail_backs;
+    scheduler.EndRendering();
+    if ((back & 1) && sr_tail_depth) {
+        // The tail's depth at its end -> sr_post_depth; where it differs from the depth the tail started with
+        // (sr_pre_depth), into the game's depth (depth aspect; its stencil is not written back).
+        {
+            const auto cmd = scheduler.CommandBuffer();
+            const vk::ImageMemoryBarrier2 b{
+                .srcStageMask = vk::PipelineStageFlagBits2::eEarlyFragmentTests |
+                                vk::PipelineStageFlagBits2::eLateFragmentTests,
+                .srcAccessMask = vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
+                .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                .dstAccessMask = vk::AccessFlagBits2::eTransferRead,
+                .oldLayout = vk::ImageLayout::eGeneral,
+                .newLayout = vk::ImageLayout::eGeneral,
+                .image = vk::Image(sr_depth_image),
+                .subresourceRange = {vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil, 0, 1, 0, 1},
+            };
+            cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &b});
+            const vk::BufferImageCopy region{
+                .imageSubresource = {vk::ImageAspectFlagBits::eDepth, 0, 0, 1},
+                .imageExtent = {sr_width, sr_height, 1},
+            };
+            cmd.copyImageToBuffer(vk::Image(sr_depth_image), vk::ImageLayout::eGeneral, sr_post_depth.buffer, region);
+            const vk::MemoryBarrier2 m{
+                .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+                .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
+            };
+            cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &m});
+        }
+        runtime.Transit(&depth, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eComputeShader,
+                        vk::AccessFlagBits2::eShaderRead);
+        runtime.Transit(&color, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eComputeShader,
+                        vk::AccessFlagBits2::eShaderRead);
+        runtime.FlushBarriers();
+        RecordSrTail(scheduler.CommandBuffer(), 1, 0, rw, rh);
+        {
+            const vk::MemoryBarrier2 m{
+                .srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+                .srcAccessMask = vk::AccessFlagBits2::eShaderWrite,
+                .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                .dstAccessMask = vk::AccessFlagBits2::eTransferRead,
+            };
+            scheduler.CommandBuffer().pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &m});
+        }
+        runtime.Transit(&depth, vk::ImageLayout::eTransferDstOptimal, vk::PipelineStageFlagBits2::eTransfer,
+                        vk::AccessFlagBits2::eTransferWrite);
+        runtime.FlushBarriers();
+        const vk::BufferImageCopy region{
+            .imageSubresource = {vk::ImageAspectFlagBits::eDepth, 0, 0, 1},
+            .imageExtent = {rw, rh, 1},
+        };
+        scheduler.CommandBuffer().copyBufferToImage(sr_guest_depth.buffer, depth.GetImage(),
+                                                    vk::ImageLayout::eTransferDstOptimal, region);
+    }
+    if (back & 2) {
+        // The tail's colour: sr_image (after) minus sr_pre_image (before), box-averaged into the game's scene colour.
+        runtime.Transit(&depth, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eComputeShader,
+                        vk::AccessFlagBits2::eShaderRead);
+        runtime.Transit(&color, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eComputeShader,
+                        vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite);
+        runtime.FlushBarriers();
+        RecordSrTail(scheduler.CommandBuffer(), 2, 0, rw, rh);
+    }
+    if (sr_tail_backs == 1) {
+        std::printf("Upscaler: UI after the upscale: the tail written back into the game's scene (%s%s)\n",
+                    (back & 1) ? "depth " : "", (back & 2) ? "colour" : "");
+    }
+}
+
+void TemporalUpscaler::OnSrTail() {
+    // The scene is complete (the trigger noted its colour and depth, LbpEndScene took the camera): upscale it now, and
+    // let the tail draw into the result (RedirectColor / RedirectDepth) instead of the render-size scene colour.
+    done_this_frame = true;
+    sr_captured = false;
+    sr_tail_possible = false;
+    scene_color = sr_scene_color;
+    if (!scene_color || !sr_scene_depth || !camera_motion.Ready() || !Active()) {
+        reset = true;
+        return;
+    }
+    sr_tail_upscale = true;
+    Run();
+    sr_tail_upscale = false;
+    if (!sr_tail) {
+        return; // not dispatched: the tail draws into the scene colour; the display pass shows it unscaled
+    }
+    // F114's output-size depth is copied again from the scene depth at the tail's first depth pass.
+    sr_depth_pass = ~0ull;
+    sr_tail_depth = false;
+    // The upscaled image before the tail (sr_pre_image): the guide of the tail's depth (LBPPC_SR_UI_DEPTH=2) and,
+    // against the image after the tail, what the tail drew (LBPPC_SR_UI_BACK).
+    sr_pre_valid = false;
+    {
+        const auto& color = texture_cache.GetImage(sr_scene_color);
+        if ((SrTailDepthMode() != 0 || SrTailBack()) &&
+            EnsureSrTailResources(color.info.size.width, color.info.size.height)) {
+            scheduler.EndRendering();
+            const auto cmd = scheduler.CommandBuffer();
+            vk::ImageMemoryBarrier2 b{
+                .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                .srcAccessMask = vk::AccessFlagBits2::eNone,
+                .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                .oldLayout = vk::ImageLayout::eUndefined,
+                .newLayout = vk::ImageLayout::eGeneral,
+                .image = vk::Image(sr_pre_image),
+                .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+            };
+            cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &b});
+            const vk::ImageCopy region{
+                .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                .extent = {sr_width, sr_height, 1},
+            };
+            cmd.copyImage(vk::Image(sr_image), vk::ImageLayout::eGeneral, vk::Image(sr_pre_image),
+                          vk::ImageLayout::eGeneral, region);
+            b.srcStageMask = vk::PipelineStageFlagBits2::eTransfer;
+            b.srcAccessMask = vk::AccessFlagBits2::eTransferWrite;
+            b.dstStageMask = vk::PipelineStageFlagBits2::eComputeShader;
+            b.dstAccessMask = vk::AccessFlagBits2::eShaderRead;
+            b.oldLayout = vk::ImageLayout::eGeneral;
+            cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &b});
+            // The tail draws into sr_image after this copy read it.
+            const vk::MemoryBarrier2 m{
+                .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                .srcAccessMask = vk::AccessFlagBits2::eNone,
+                .dstStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                .dstAccessMask = vk::AccessFlagBits2::eNone,
+            };
+            cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &m});
+            sr_pre_valid = true;
+        }
+    }
+    if (++sr_tails == 1 || sr_tails % 3600 == 0) {
+        std::printf("Upscaler: UI after the upscale: tail %llu (%llu passes drawn at %ux%u so far)\n",
+                    static_cast<unsigned long long>(sr_tails), static_cast<unsigned long long>(sr_tail_passes),
+                    sr_width, sr_height);
+    }
+    // LBPPC_UI_HUDLESS_DUMP=1 with the presenter's frame dump: the upscaled image before the tail (tailpre) and at the
+    // display pass (tailpost); they differ where the tail drew. Numbers only.
+    static const bool dump_on = [] {
+        const char* env = std::getenv("LBPPC_UI_HUDLESS_DUMP");
+        return env && env[0] == '1';
+    }();
+    static const char* trigger = std::getenv("BB_FRAME_DUMP_TRIGGER");
+    static int remaining = 0, index = 0;
+    sr_tail_dump = -1;
+    if (dump_on && trigger) {
+        std::error_code ec;
+        if (remaining == 0 && std::filesystem::exists(trigger, ec)) {
+            const char* count = std::getenv("BB_FRAME_DUMP_COUNT");
+            remaining = count ? std::max(1, std::atoi(count)) : 1;
+            index = 0;
+        }
+        if (remaining > 0) {
+            --remaining;
+            sr_tail_dump = index++;
+            scheduler.EndRendering();
+            DumpSrImage(sr_tail_dump, "tailpre");
+        }
+    }
+}
+
 void TemporalUpscaler::OnDisplayPass() {
     ++display_passes; // F114: the scene depth copy is refreshed once per display pass
     sr_redirect = false;
+    if (sr_tail) {
+        // LBPPC_SR_UI_AFTER: the tail is drawn: the display pass reads the upscaled image with it.
+        sr_tail = false;
+        scheduler.EndRendering();
+        const vk::ImageMemoryBarrier2 b{
+            .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+            .srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite,
+            .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .dstAccessMask = vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eTransferRead,
+            .oldLayout = vk::ImageLayout::eGeneral,
+            .newLayout = vk::ImageLayout::eGeneral,
+            .image = vk::Image(sr_image),
+            .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+        };
+        scheduler.CommandBuffer().pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &b});
+        SrTailWriteBack();
+        sr_pre_valid = false;
+        if (sr_tail_dump >= 0) {
+            DumpSrImage(sr_tail_dump, "tailpost");
+            sr_tail_dump = -1;
+        }
+        sr_redirect = true;
+        return;
+    }
     if (!sr_session || !profile || failed || done_this_frame) {
         return;
     }
@@ -116,7 +558,8 @@ bool TemporalUpscaler::SrDisplayDepth(VideoCore::ImageId depth_id, u32 out_w, u3
             .arrayLayers = 1,
             .samples = vk::SampleCountFlagBits::e1,
             .tiling = vk::ImageTiling::eOptimal,
-            .usage = vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eTransferDst,
+            .usage = vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eTransferDst |
+                     vk::ImageUsageFlagBits::eTransferSrc,
             .initialLayout = vk::ImageLayout::eUndefined,
         });
         sr_depth_view = Check(device.createImageViewUnique({
@@ -138,6 +581,38 @@ bool TemporalUpscaler::SrDisplayDepth(VideoCore::ImageId depth_id, u32 out_w, u3
         sr_depth_src = depth_id;
         ++sr_depth_copies;
         scheduler.EndRendering();
+        // LBPPC_SR_UI_AFTER: the tail's depth (LBPPC_SR_UI_DEPTH 1-3: unjittered, sr_tail.comp op 0 into
+        // sr_pre_depth, copied over the blit's depth below; the stencil stays the blit's).
+        const bool tail = sr_tail && depth_id == sr_scene_depth && sr_pre_valid;
+        const u32 tail_mode = tail ? SrTailDepthMode() : 0u;
+        if (tail_mode != 0) {
+            auto& color = texture_cache.GetImage(sr_scene_color);
+            runtime.Transit(&source, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eComputeShader,
+                            vk::AccessFlagBits2::eShaderRead);
+            runtime.Transit(&color, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eComputeShader,
+                            vk::AccessFlagBits2::eShaderRead);
+            runtime.FlushBarriers();
+            // Mode 2's history: sr_pre_depth holds the previous frame's tail depth of this mode.
+            const bool history = tail_mode == 2 && sr_tail_hist_pass + 1 == display_passes;
+            const vk::MemoryBarrier2 last{
+                .srcStageMask = vk::PipelineStageFlagBits2::eComputeShader | vk::PipelineStageFlagBits2::eTransfer,
+                .srcAccessMask = vk::AccessFlagBits2::eShaderWrite | vk::AccessFlagBits2::eTransferWrite,
+                .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+                .dstAccessMask = vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite,
+            };
+            scheduler.CommandBuffer().pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &last});
+            RecordSrTail(scheduler.CommandBuffer(), 0, tail_mode | (history ? 16u : 0u), out_w, out_h);
+            sr_tail_hist_pass = tail_mode == 2 ? display_passes : ~0ull - 1;
+            const vk::MemoryBarrier2 m{
+                .srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+                .srcAccessMask = vk::AccessFlagBits2::eShaderWrite,
+                .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                .dstAccessMask = vk::AccessFlagBits2::eTransferRead,
+            };
+            scheduler.CommandBuffer().pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &m});
+        } else if (tail) {
+            sr_tail_hist_pass = ~0ull - 1; // sr_pre_depth gets the blit's depth (no history for mode 2)
+        }
         runtime.Transit(&source, vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits2::eTransfer,
                         vk::AccessFlagBits2::eTransferRead);
         runtime.FlushBarriers();
@@ -172,7 +647,37 @@ bool TemporalUpscaler::SrDisplayDepth(VideoCore::ImageId depth_id, u32 out_w, u3
             vk::AccessFlagBits2::eDepthStencilAttachmentRead | vk::AccessFlagBits2::eDepthStencilAttachmentWrite;
         barrier.oldLayout = vk::ImageLayout::eTransferDstOptimal;
         barrier.newLayout = vk::ImageLayout::eGeneral;
+        if (tail) {
+            barrier.dstStageMask |= vk::PipelineStageFlagBits2::eTransfer;
+            barrier.dstAccessMask |= vk::AccessFlagBits2::eTransferRead | vk::AccessFlagBits2::eTransferWrite;
+        }
         cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &barrier});
+        if (tail) {
+            // Mode 1/2: the computed depth over the blit's; mode 0: the blit's depth kept as the tail's start
+            // (sr_pre_depth, for the write-back's "did the tail change it").
+            const vk::BufferImageCopy region{
+                .imageSubresource = {vk::ImageAspectFlagBits::eDepth, 0, 0, 1},
+                .imageExtent = {out_w, out_h, 1},
+            };
+            if (tail_mode != 0) {
+                cmd.copyBufferToImage(sr_pre_depth.buffer, vk::Image(sr_depth_image), vk::ImageLayout::eGeneral,
+                                      region);
+            } else {
+                cmd.copyImageToBuffer(vk::Image(sr_depth_image), vk::ImageLayout::eGeneral, sr_pre_depth.buffer,
+                                      region);
+            }
+            const vk::MemoryBarrier2 m{
+                .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                .dstStageMask = vk::PipelineStageFlagBits2::eEarlyFragmentTests |
+                                vk::PipelineStageFlagBits2::eLateFragmentTests |
+                                vk::PipelineStageFlagBits2::eComputeShader,
+                .dstAccessMask = vk::AccessFlagBits2::eDepthStencilAttachmentRead |
+                                 vk::AccessFlagBits2::eDepthStencilAttachmentWrite |
+                                 vk::AccessFlagBits2::eShaderRead,
+            };
+            cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &m});
+        }
         if (sr_depth_copies == 1) {
             std::printf("Upscaler: F114 UIDEPTH: display-buffer UI passes test an output-size scene depth\n");
         }
@@ -345,11 +850,17 @@ void TemporalUpscaler::RecordSrCompose(vk::CommandBuffer cmdbuf, vk::ImageView o
     } const pc{mode, alpha_mode, jitter[0], jitter[1]};
     cmdbuf.pushConstants(*sr_pipeline_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pc), &pc);
     cmdbuf.dispatch((ow + 7) / 8, (oh + 7) / 8, 1);
+    // (LBPPC_SR_UI_AFTER: the tail's draws blend into it as a colour attachment first.)
     barrier(vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eComputeShader,
             vk::AccessFlagBits2::eShaderWrite, vk::PipelineStageFlagBits2::eAllCommands,
-            vk::AccessFlagBits2::eShaderRead);
+            vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eColorAttachmentRead |
+                vk::AccessFlagBits2::eColorAttachmentWrite | vk::AccessFlagBits2::eTransferRead);
     sr_source = scene_color;
-    sr_redirect = true;
+    if (sr_tail_upscale) {
+        sr_tail = true; // the display pass (OnDisplayPass) starts the redirect after the tail
+    } else {
+        sr_redirect = true;
+    }
     if (++sr_runs == 1 || sr_runs % 3600 == 0) {
         std::printf("Upscaler: F108 super resolution %ux%u -> %ux%u, run %llu (jitter %.3f %.3f)\n", w, h, ow, oh,
                     static_cast<unsigned long long>(sr_runs), jitter[0], jitter[1]);

@@ -11,6 +11,7 @@
 #include "lbp3_copy.h"
 #include "lbp3_toggles.h"
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 #include <cstdlib>
@@ -49,6 +50,9 @@ static std::vector<bool> lbppc_pass_stack;
 // lbppc: which open marker scopes are the game's "FinalComp" (frame generation's picture before the UI is taken
 // where it ends: Rasterizer::LbpFinalCompEnd).
 static std::vector<bool> lbppc_final_comp_stack;
+// lbppc diagnostics: LBPPC_UI_TRACE=<file>: the open marker scopes' names, for the rasterizer's draw trace.
+std::vector<std::string> lbppc_marker_names;
+const bool lbppc_marker_names_on = std::getenv("LBPPC_UI_TRACE") != nullptr;
 
 // lbppc (freeze watchdog, WatchReport): flips (videoout/driver.cpp, gnmdriver.cpp) and guest memory read through
 // the backing view (src/runtime_memory.c: never faults on the GPU's page protection, so the watchdog thread cannot
@@ -1145,6 +1149,13 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                             lbppc_final_comp_stack.clear(); // pushes without pops: start over
                         }
                         lbppc_final_comp_stack.push_back(label.starts_with("FinalComp"));
+                        if (lbppc_marker_names_on) {
+                            if (rasterizer) rasterizer->DrainDrawPipe();
+                            if (lbppc_marker_names.size() > 1024) lbppc_marker_names.clear();
+                            std::string name{label};
+                            name.resize(std::strlen(name.c_str()));
+                            lbppc_marker_names.push_back(std::move(name));
+                        }
                         // lbppc diagnostics: LBPPC_MARKER_ORDER=<n>: the game's markers (nesting up to 4) of one
                         // frame, from the n-th ClearStuffWhileWaitingForMLAA to the next, in submission order.
                         static const int marker_order_at = [] {
@@ -1199,6 +1210,10 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                             lbppc_particle_depth.fetch_sub(1, std::memory_order_relaxed);
                         }
                         lbppc_marker_stack.pop_back();
+                    }
+                    if (lbppc_marker_names_on && !lbppc_marker_names.empty()) {
+                        if (rasterizer) rasterizer->DrainDrawPipe();
+                        lbppc_marker_names.pop_back();
                     }
                     if (!lbppc_final_comp_stack.empty()) {
                         const bool final_comp = lbppc_final_comp_stack.back();
