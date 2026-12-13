@@ -321,6 +321,8 @@ def parse_key(name, blob, metas):
         raise EntryError('vertex buffer format')
     if (depth & 3, (depth >> 2) & 1) not in DEPTH or prim & 0x1f not in PRIM_TYPES or (prim >> 5) & 3 > 2:
         raise EntryError('key depth format or primitive out of range')
+    if not _zeros(key[L['GPK.prim_bits'] + 4:]):
+        raise EntryError('data in the key\'s padding')
     if key[L['GPK.num_samples']] not in SAMPLES or key[L['GPK.depth_samples']] not in SAMPLES or \
             any(s not in SAMPLES | {0} for s in key[L['GPK.color_samples']:L['GPK.color_samples'] + 8]):
         raise EntryError('sample counts')

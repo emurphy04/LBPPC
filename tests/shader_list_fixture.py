@@ -53,7 +53,8 @@ def meta(stage, pgm, idx, attributes=0, walker=b'', slack=0, trailer=None, flat=
 
 
 def graphics_key(fragment, vertex, garbage=False):
-    """A graphics pipeline key blob; garbage: the unused vertex input slots hold old memory, as cache files do."""
+    """A graphics pipeline key blob; garbage: the unused vertex input slots and the padding hold old memory, as
+    cache files do."""
     key = bytearray(L['GraphicsPipelineKey'])
     struct.pack_into('<6Q', key, 0, fragment, 0, 0, vertex, 0, 0)
     struct.pack_into('<I', key, L['GPK.num_color_attachments'], 1)
@@ -64,6 +65,8 @@ def graphics_key(fragment, vertex, garbage=False):
     key[L['GPK.depth_samples']] = 1
     key[L['GPK.depth_bits']] = 3
     key[L['GPK.prim_bits']] = 4 | (2 << 5)
+    if garbage:  # the key's trailing padding as a cache file has it (old memory: "LGVN" in a real one)
+        key[L['GPK.prim_bits'] + 4:] = b'\xcd' * (len(key) - L['GPK.prim_bits'] - 4)
     attrs = bytearray(b'\xcd' * L['SS.vertex_attributes'] if garbage else L['SS.vertex_attributes'])
     attrs[:16] = struct.pack('<4I', 0, 0, 109, 0)
     struct.pack_into('<Q', attrs, len(attrs) - 8, 1)

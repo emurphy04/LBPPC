@@ -461,6 +461,14 @@ bool CheckKey(std::string_view name, const std::vector<u8>& blob,
     if (u32(k.polygon_mode) > u32(AmdGpu::PolygonMode::Fill)) {
         return Fail(why, "polygon mode");
     }
+    // The key's trailing padding (after the primitive's bitfields): zero in a list (the cache
+    // writes old memory there; tools/shader_list.py zeroes it, and the key's hash is of zeros).
+    {
+        constexpr size_t prim_word = offsetof(GraphicsPipelineKey, motion_vectors) + 8;
+        if (!Zeros(key_bytes + prim_word + 4, sizeof(GraphicsPipelineKey) - prim_word - 4)) {
+            return Fail(why, "data in the key's padding");
+        }
+    }
     // SerializationSupport: three vertex input lists (whole static_vectors), the multisample
     // state (a Vulkan struct with two pointers), the tessellation helpers' SPIR-V.
     using SS = GraphicsPipeline::SerializationSupport;

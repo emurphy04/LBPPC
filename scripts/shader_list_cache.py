@@ -127,10 +127,14 @@ def shader_build(cache):
 
 
 def canonical_key(blob):
-    """A cache key blob with the unused slots of its vertex input lists zeroed (the cache writes them whole)."""
-    if len(blob) < 8 or struct.unpack_from('<I', blob, 4)[0] != 0:
+    """A cache key blob with the unused slots of its vertex input lists and the key's trailing padding zeroed (the
+    cache writes them whole, with whatever memory was there: two sessions' keys differed only in those 4 padding
+    bytes, which held "LGVN"; the key's name, its hash, is of the zeroed key)."""
+    if len(blob) < 8 + F.L['GraphicsPipelineKey'] or struct.unpack_from('<I', blob, 4)[0] != 0:
         return blob
     out = bytearray(blob)
+    out[8 + F.L['GPK.prim_bits'] + 4:8 + F.L['GraphicsPipelineKey']] = bytes(
+        F.L['GraphicsPipelineKey'] - F.L['GPK.prim_bits'] - 4)
     at = 8 + F.L['GraphicsPipelineKey']
     for size, elem in ((F.L['SS.vertex_attributes'], 16), (F.L['SS.vertex_bindings'], 12), (F.L['SS.divisors'], 8)):
         if at + size > len(out):
