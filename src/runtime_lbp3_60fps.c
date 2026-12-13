@@ -12617,6 +12617,18 @@ int runtime_lbp3_report_context(char *out, size_t size) {
                       fc.on, fc.pos[0], fc.pos[1], fc.pos[2], fc.yaw, fc.pitch);
     return n;
 }
+/* One line for the fault report (probe.c fatal_exception): which part of the 60 fps pass was running. Tickets #122/#137
+ * faulted under the scene draw at a level exit; this tells an extra frame (our replay) from the game's own frame.
+ * Reads plain statics only (no guest memory): safe in the crash handler. */
+int runtime_lbp3_fault_context(char *out, size_t size) {
+    if (!out || !size) return 0;
+    out[0] = 0;
+    if (!call_phase) return 0; /* the 60 fps mode is not installed */
+    const unsigned phase = *call_phase;
+    return snprintf(out, size, "60fps: phase %u (%s), in extra frame %d, pass %u, %u passes since the world changed", phase,
+                    phase == 1 ? "extra frame" : phase == 2 ? "real frame" : "logic / outside the render", in_extra_frame,
+                    pose_pass, obj_pass - reveal_world_pass0);
+}
 #else /* !_WIN32: lbppc (merge step S1) */
 void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
     (void)image; (void)size;
@@ -12627,6 +12639,10 @@ void runtime_lbp3_place(char *details, size_t details_size, char *state, size_t 
     if (state && state_size) state[0] = 0;
 }
 int runtime_lbp3_report_context(char *out, size_t size) {
+    if (out && size) out[0] = 0;
+    return 0;
+}
+int runtime_lbp3_fault_context(char *out, size_t size) {
     if (out && size) out[0] = 0;
     return 0;
 }
