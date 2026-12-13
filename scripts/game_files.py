@@ -56,6 +56,12 @@ import re
 import struct
 import sys
 
+try:
+    import voice_audio  # is a voice file real audio (FC-19/FC-20)
+except ImportError:  # run with scripts/ not on the path (python -I, another folder's script)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import voice_audio
+
 try:  # the launcher's language (launcher/i18n.py); run on its own, English
     from i18n import N_, t
 except ImportError:
@@ -567,13 +573,17 @@ OUTCOMES = {
     'gone': ('FC-16', 'block'),
     'language': ('FC-17', 'warn'),
     'own_language': ('FC-18', 'warn'),
+    'placeholder': ('FC-19', 'warn'),
+    'own_placeholder': ('FC-20', 'warn'),
     'error': ('FC-99', 'unchecked'),
 }
 # Warnings that are not about crashing: said with this word instead of SEVERITY's "May crash".
-LABELS = {'language': N_('Warning'), 'own_language': N_('Warning')}
+LABELS = {'language': N_('Warning'), 'own_language': N_('Warning'), 'placeholder': N_('Warning'),
+          'own_placeholder': N_('Warning')}
 # Which outcomes come first when there are several: the one that explains the rest.
 ORDER = ('gone', 'edition', 'encrypted', 'no_update', 'regions', 'version', 'modified', 'locked', 'disk', 'cloud',
-         'long_path', 'missing', 'size', 'damaged', 'case', 'own_language', 'language', 'voices', 'ok')
+         'long_path', 'missing', 'size', 'damaged', 'case', 'own_language', 'own_placeholder', 'language',
+         'placeholder', 'voices', 'ok')
 # Outcomes another one already explains (without the update, the update's files are missing and the base game's
 # older ones are other sizes and contents): not said again. Files other outcomes account for are left out of the
 # general ones in outcomes().
@@ -583,7 +593,7 @@ NEXT = {'no_update': 'choose_update', 'version': 'recopy_update', 'encrypted': '
         'missing': 'recopy', 'size': 'recopy', 'damaged': 'recopy', 'regions': 'recopy', 'locked': 'check_again',
         'disk': 'move', 'cloud': 'keep_on_device', 'long_path': 'move', 'case': 'move', 'edition': 'choose_game',
         'gone': 'choose_game', 'error': 'check_again', 'voices': 'none', 'language': 'recopy',
-        'own_language': 'recopy', 'ok': 'none'}
+        'own_language': 'recopy', 'placeholder': 'language_pack', 'own_placeholder': 'language_pack', 'ok': 'none'}
 
 
 class Outcome:
@@ -645,6 +655,8 @@ class Result:
         self.forms = {}  # name: 'elf' / 'self' for executables accepted in another form than the list's
         self.voices = {}  # language: [names] of voice files missing or different (noted, never a problem)
         self.voices_missing = {}  # language: [names] of its voice files that aren't there at all
+        self.voices_placeholder = {}  # language: [names] of its voice files that are there but aren't audio
+        self.audio_checked = 0  # voice files whose contents were checked to be audio (voice_audio)
         self.voice_files = {}  # language: how many voice files the list has for it
         self.language = ''  # the voice language the game is set to (French...), '' when not known or English
         self.regional = 0  # the edition's own files, checked for being there only
@@ -823,7 +835,32 @@ class Result:
                         'lines may be silent.'), {}),
                     (N_('To get them, copy the game again from your own PS4 or disc.'), {}),
                     severity=severity, files=files)
-        voices = {language: names for language, names in self.voices.items() if language not in gone}
+        fake = self.languages_placeholder()
+        if fake:
+            fields = {f'l{i}': Translated(name) for i, name in enumerate(fake[:2])}
+            files = [n for language in fake for n in self.voices.get(language, [])]
+            severity = 'block' if self.strict else None
+            action = (N_('To get them, install the language pack on your own PS4 and copy the game again.'), {})
+            if self.language in fake:
+                found['own_placeholder'] = Outcome(
+                    'own_placeholder', (N_('{language} voices in your copy are placeholders, and your game is set to '
+                                           '{language}.'), {'language': Translated(self.language)}),
+                    (N_("The {language} language pack wasn't installed on the PS4 when the copy was made. Characters "
+                        'will speak English instead.'), {'language': Translated(self.language)}),
+                    action, severity=severity, files=files)
+            else:
+                headline = (N_('{l0} voices in your copy are placeholders.'),
+                            N_('{l0} and {l1} voices in your copy are placeholders.'))[len(fake) - 1] \
+                    if len(fake) <= 2 else N_('Voices in {count} languages in your copy are placeholders.')
+                fields['count'] = count(len(fake))
+                found['placeholder'] = Outcome(
+                    'placeholder', (headline, fields),
+                    (N_("The {l0} language pack wasn't installed on the PS4 when the copy was made. When the game is "
+                        'set to {l0}, characters speak English instead.'), fields) if len(fake) == 1 else
+                    (N_("Those language packs weren't installed on the PS4 when the copy was made. When the game is set "
+                        'to one of these languages, characters speak English instead.'), {}),
+                    action, severity=severity, files=files)
+        voices = {language: names for language, names in self.voices.items() if language not in gone + fake}
         if voices:
             total = sum(len(names) for names in voices.values())
             languages = sorted(voices)
@@ -857,11 +894,26 @@ class Result:
         ordered = [found[key] for key in ORDER if key in found and key not in hidden]
         return ordered or [found[key] for key in ORDER if key in found][:1]
 
+    def languages_gone(self):
+        """{language: (missing, placeholders)} of the languages whose voice set (LANGUAGE_SET_MIN files or more in the
+        list) is missing or placeholders for LANGUAGE_GONE of its files or more; files only different don't count."""
+        out = {}
+        for language, total in self.voice_files.items():
+            missing = len(self.voices_missing.get(language, ()))
+            fake = len(self.voices_placeholder.get(language, ()))
+            if total >= LANGUAGE_SET_MIN and missing + fake >= LANGUAGE_GONE * total:
+                out[language] = (missing, fake)
+        return out
+
     def languages_missing(self):
-        """The languages whose whole voice set (or nearly all of it) isn't in the copy, sorted: only languages the list
-        has a set of recordings for (LANGUAGE_SET_MIN files or more), never one whose files are only different."""
-        return sorted(language for language, total in self.voice_files.items()
-                      if total >= LANGUAGE_SET_MIN and len(self.voices_missing.get(language, ())) >= LANGUAGE_GONE * total)
+        """The languages whose whole voice set (or nearly all of it) isn't in the copy, sorted (FC-17/FC-18): more of
+        it missing than placeholders."""
+        return sorted(language for language, (missing, fake) in self.languages_gone().items() if missing >= fake)
+
+    def languages_placeholder(self):
+        """The languages whose voice files are there but mostly not audio, sorted (FC-19/FC-20): a copy made on a PS4
+        without that language pack (voice_audio)."""
+        return sorted(language for language, (missing, fake) in self.languages_gone().items() if fake > missing)
 
     def outcome(self):
         return self.outcomes()[0]
@@ -945,10 +997,17 @@ class Result:
         for language in gone:
             lines.append(f'  voices missing as a whole: {language}, {len(self.voices_missing.get(language, ()))} of '
                          f'{self.voice_files.get(language, 0)} files')
+        fake = self.languages_placeholder()
+        for language in fake:
+            lines.append(f'  voices not audio (placeholders) as a whole: {language}, '
+                         f'{len(self.voices_placeholder.get(language, ()))} of {self.voice_files.get(language, 0)} files')
+        for language, names in sorted(self.voices_placeholder.items()):
+            if language not in fake:
+                lines.append(f'  voice files not audio: {language} {len(names)} (for example {names[0]})')
         if self.language:
             lines.append(f'  game language: {self.language}')
         for language, names in sorted(self.voices.items()):
-            if language not in gone:
+            if language not in gone + fake:
                 lines.append(f'  voices noted: {language} {len(names)} (for example {names[0]})')
         return lines
 
@@ -974,7 +1033,9 @@ class Result:
                 'online_only': self.online_only, 'long_path': self.long_path, 'renamed': self.renamed,
                 'case_names': self.case_names, 'executables': self.executables, 'forms': self.forms,
                 'voices': self.voices, 'voice_files': self.voice_files,
-                'languages_missing': self.languages_missing(), 'game_language': self.language,
+                'languages_missing': self.languages_missing(), 'voices_placeholder': self.voices_placeholder,
+                'languages_placeholder': self.languages_placeholder(), 'audio_checked': self.audio_checked,
+                'game_language': self.language,
                 'regional': self.regional}
 
 
@@ -991,11 +1052,14 @@ def sku_title(folders):
     return match.group().decode() if match else ''
 
 
-def check(folder, full=False, progress=None, cancelled=lambda: False, update=None, strict=False, language=None):
+def check(folder, full=False, progress=None, cancelled=lambda: False, update=None, strict=False, language=None,
+          audio=True):
     """Result for `folder` (the one holding eboot.bin), with `update`'s files over it when the update is kept in a
     folder of its own (as shadPS4 keeps it). progress(done_bytes, total_bytes) during a full check.
     None when cancelled. `strict`: voice files count as problems. `language`: the game's language number ('2') when
-    the caller knows it (the launcher's setting, BB_LANGUAGE), for the voices' words. Never raises for the player's
+    the caller knows it (the launcher's setting, BB_LANGUAGE), for the voices' words. `audio`: voice files are read a
+    little to see they are audio, not placeholders (FC-19/FC-20; about 0.3 s for the 4,038 of a complete copy, warm
+    cache). Never raises for the player's
     files (each problem is in the result); OSError / ValueError only when the list itself can't be read."""
     entries = manifest()
     sampled = samples()
@@ -1059,6 +1123,15 @@ def check(folder, full=False, progress=None, cancelled=lambda: False, update=Non
                 long_ok = long_paths_enabled()
             if not long_ok:
                 result.long_path.append(rel)
+                done += size
+                continue
+        # A voice file there is read a little to see it is audio (voice_audio): copies made on a PS4 without that
+        # language pack have placeholders of the right names. Not for OneDrive's online-only files (reading downloads).
+        if voice and audio and not getattr(found, 'st_file_attributes', 0) & ONLINE_ONLY:
+            result.audio_checked += 1
+            if not voice_audio.is_real_audio(path):
+                result.voices.setdefault(voice, []).append(rel)
+                result.voices_placeholder.setdefault(voice, []).append(rel)
                 done += size
                 continue
         if regional(rel, title):  # this edition's own version of the file: only its presence is checked
