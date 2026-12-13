@@ -72,6 +72,29 @@ def evaluate(loader, devices, gpu_id=None):
     return result
 
 
+DRIVER_ADVICE = ('Install the latest driver for your graphics card (Intel, AMD or NVIDIA), restart the PC and start '
+                 'LBPPC again.')
+
+
+def explain(result):
+    """(stop, message) for run.py from evaluate()'s answer: stop is True only when the game can't start at all (no
+    Vulkan, or a driver older than Vulkan 1.3: Windows then refuses the game with 0xC0000139, "entry point not
+    found", naming LBPPC-Game.exe). A card the check doubts is a warning: the game starts and says for itself."""
+    problem = (result or {}).get('problem')
+    if problem == 'loader':
+        return True, "Can't start: no Vulkan graphics driver was found, and LBPPC needs Vulkan 1.3. " + DRIVER_ADVICE
+    if problem == 'loader_version':
+        return True, (f"Can't start: your graphics driver is too old for LBPPC. It supports Vulkan "
+                      f"{result['loader'].rsplit('.', 1)[0]}, and LBPPC needs Vulkan 1.3. " + DRIVER_ADVICE)
+    if problem == 'devices':
+        return False, 'Graphics: Vulkan lists no graphics card the game can use. ' + DRIVER_ADVICE
+    if problem == 'device':
+        device = result['device']
+        return False, (f"Graphics: {device['name']} may be missing what LBPPC needs ({', '.join(device['missing'])}). "
+                       "If the game doesn't start, " + DRIVER_ADVICE[0].lower() + DRIVER_ADVICE[1:])
+    return False, None
+
+
 # ---- the Vulkan loader, through ctypes ----------------------------------------------------------
 c = ctypes
 
