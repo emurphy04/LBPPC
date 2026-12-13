@@ -1222,6 +1222,85 @@ static void render_res_install(void) {
             }
         }
     }
+    /* lbppc: Take A Photo on a screen wider than 16:9. The photo camera (0x782880) is a copy of the view's camera,
+       projection included, cut down to the frame around the photo point; the frame is the same part of each axis
+       (0x1c0 of the photo object). With the wide projection the frame was as wide as the screen's shape and the
+       picture, 16:9, came out squeezed. Now the copy's projection (its x row, at 0x20 and 0xe0) is narrowed to 16:9,
+       and the frame's width by the same factor where the frame, its countdown and the frame size getters read it
+       (0x782486, 0x780922, 0x78272d, 0x7800e0, 0x780130): the frame on screen is 16:9 and the picture is what it shows.
+       LBPPC_PHOTO_FIX=0 leaves photos as they were. */
+    const char *photo_fix=getenv("LBPPC_PHOTO_FIX");
+    if (aspect>16.0f/9.0f+0.01f && !(photo_fix && photo_fix[0]=='0')) {
+        static const unsigned char cam_copy_end[]={0x49,0x8b,0x7e,0x18, 0x48,0x8b,0x07}; /* mov rdi,[r14+0x18]; mov rax,[rdi] */
+        static const unsigned char size_get[]={0xc5,0xf8,0x28,0x87,0xc0,0x01,0x00,0x00, 0xc3}; /* vmovaps xmm0,[rdi+0x1c0]; ret */
+        static const unsigned char half_store[]={0xc4,0xc1,0x78,0x29,0x06}; /* vmovaps [r14],xmm0 */
+        static const unsigned char label_add[]={0xc5,0xf8,0x58,0x83,0xc0,0x01,0x00,0x00}; /* vaddps xmm0,xmm0,[rbx+0x1c0] */
+        static const unsigned char size_load[]={0xc5,0xf8,0x28,0x83,0xc0,0x01,0x00,0x00}; /* vmovaps xmm0,[rbx+0x1c0] */
+        static const unsigned char frame_load[]={0xc5,0xf8,0x28,0x93,0xc0,0x01,0x00,0x00}; /* vmovaps xmm2,[rbx+0x1c0] */
+        unsigned char *ps=NULL;
+        if (memcmp(image+0x782a07,cam_copy_end,sizeof(cam_copy_end)) || memcmp(image+0x7800e0,size_get,sizeof(size_get)) ||
+            memcmp(image+0x78019d,half_store,sizeof(half_store)) || memcmp(image+0x78272d,label_add,sizeof(label_add)) ||
+            memcmp(image+0x780922,size_load,sizeof(size_load)) ||
+            memcmp(image+0x782486,frame_load,sizeof(frame_load)))
+            fputs("Photos: unexpected game code, photos stay squeezed on a wide screen\n",stderr);
+        else ps=near_image_alloc();
+        if (ps) {
+            float *wide_by=(float *)(ps+0x200), *sixteen_nine=wide_by+1;
+            *wide_by=aspect/(16.0f/9.0f); *sixteen_nine=16.0f/9.0f;
+            unsigned char *o=ps;
+#define PHOTO_RIP(op,slot) do { memcpy(o,op,4); o+=4; int32_t d=(int32_t)((unsigned char *)(slot)-(o+4)); memcpy(o,&d,4); o+=4; } while (0)
+            /* At the end of the copy (rbx): the x row of its projection (0xe0) and of projection times view (0x20)
+               times the factor, its aspect 16:9; then the moved instructions. */
+            unsigned char *narrow=o;
+            PHOTO_RIP("\xc5\xfa\x10\x05",wide_by);                       /* vmovss xmm0,[factor] */
+            static const uint32_t column[]={0x20,0x30,0x40,0x50,0xe0,0xf0,0x100,0x110};
+            for (size_t i=0;i<sizeof(column)/sizeof(*column);++i) {
+                memcpy(o,"\xc5\xfa\x59\x8b",4); memcpy(o+4,&column[i],4); o+=8; /* vmulss xmm1,xmm0,[rbx+column] */
+                memcpy(o,"\xc5\xfa\x11\x8b",4); memcpy(o+4,&column[i],4); o+=8; /* vmovss [rbx+column],xmm1 */
+            }
+            PHOTO_RIP("\xc5\xfa\x10\x0d",sixteen_nine);                  /* vmovss xmm1,[16/9] */
+            memcpy(o,"\xc5\xfa\x11\x4b\x08",5); o+=5;                    /* vmovss [rbx+8],xmm1 */
+            memcpy(o,cam_copy_end,sizeof(cam_copy_end)); o+=sizeof(cam_copy_end);
+            *o++=0xc3;
+            /* The frame size getter: x divided by the factor. */
+            unsigned char *get=o;
+            memcpy(o,size_get,8); o+=8;
+            PHOTO_RIP("\xc5\xfa\x5e\x05",wide_by);                       /* vdivss xmm0,xmm0,[factor] */
+            *o++=0xc3;
+            /* The frame's half size (0x780130), before it is stored. */
+            unsigned char *half=o;
+            PHOTO_RIP("\xc5\xfa\x5e\x05",wide_by);
+            memcpy(o,half_store,sizeof(half_store)); o+=sizeof(half_store);
+            *o++=0xc3;
+            /* The frame as it is drawn (0x782450): its width (the first float; the height is the second). */
+            unsigned char *frame=o;
+            memcpy(o,frame_load,sizeof(frame_load)); o+=sizeof(frame_load);
+            PHOTO_RIP("\xc5\xea\x5e\x15",wide_by);                       /* vdivss xmm2,xmm2,[factor] */
+            *o++=0xc3;
+            /* The frame's box as it grows in from the photo point (0x780922). */
+            unsigned char *box=o;
+            memcpy(o,size_load,sizeof(size_load)); o+=sizeof(size_load);
+            PHOTO_RIP("\xc5\xfa\x5e\x05",wide_by);
+            *o++=0xc3;
+            /* The countdown, drawn at the frame's corner. */
+            unsigned char *label=o;
+            memcpy(o,"\xc5\xf8\x28\x8b\xc0\x01\x00\x00",8); o+=8;        /* vmovaps xmm1,[rbx+0x1c0] */
+            PHOTO_RIP("\xc5\xf2\x5e\x0d",wide_by);                       /* vdivss xmm1,xmm1,[factor] */
+            memcpy(o,"\xc5\xf8\x58\xc1",4); o+=4;                        /* vaddps xmm0,xmm0,xmm1 */
+            *o++=0xc3;
+#undef PHOTO_RIP
+            static const struct { uint32_t at, length; unsigned char op; } site[]={
+                {0x782a07,7,0xe8},{0x7800e0,9,0xe9},{0x78019d,5,0xe8},{0x78272d,8,0xe8},{0x780922,8,0xe8},{0x782486,8,0xe8}};
+            unsigned char *const to[]={narrow,get,half,label,box,frame};
+            for (size_t i=0;i<sizeof(site)/sizeof(*site);++i) {
+                unsigned char *p=image+site[i].at;
+                const int32_t rel=(int32_t)((intptr_t)to[i]-(intptr_t)(p+5));
+                p[0]=site[i].op; memcpy(p+1,&rel,4);
+                memset(p+5,0x90,site[i].length-5);
+            }
+            printf("Runtime: photos framed and taken at 16:9 on the wide screen\n");
+        }
+    }
     region=(uint32_t)grown;
     memcpy(image+0x15180,&region,4);
     const uint32_t pitch=w*4;
