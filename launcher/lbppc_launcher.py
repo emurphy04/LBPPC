@@ -57,6 +57,7 @@ import crash_reasons  # noqa: E402
 import ui_scale  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lbppc_theme as theme  # noqa: E402
+import shader_sharing  # noqa: E402  (0.2.1: shader lists from and for other players)
 from i18n import N_, t  # noqa: E402
 import i18n  # noqa: E402
 import input_settings  # noqa: E402
@@ -186,13 +187,17 @@ DIAGNOSTICS = [('frame_stats', 'BB_FRAME_STATS', N_('Frame log'), N_('Frame rate
                ('friends_log', 'LBPPC_FRIENDS_LOG', N_('Friends menu log'),
                 N_('What the game\'s Friends menu holds, every 5 seconds while online.'), False),
                ('async_shaders', 'BB_ASYNC_PIPELINES', N_('Background shader builds'),
-                N_('Builds new shaders without pausing. Off: no pop-in, but short freezes.'), True)]
+                N_('Builds new shaders without pausing. Off: no pop-in, but short freezes.'), True),
+               # 0.2.1 (launcher/shader_sharing.py): after a session, the shaders this PC used go to the list server.
+               ('share_shaders', 'LBPPC_SHARE_SHADERS', N_('Share my shader list to help other players'),
+                N_('Sends which game shaders this PC used and with which settings. No personal data, file paths or '
+                   'account name.'), False)]
 # 0.2.0 (Ethan): the two 60 fps test rules (LBPPC_60FPS_SLOW_START, LBPPC_60FPS_SLOW_PC) are no longer on the Debug
 # page; they stay hidden developer switches, off unless set in the environment.
 # merge M-R11 (design review): the Debug page's panels, in this order; the lbppc.ini switches (LO.DEBUG) go with the
 # logs.
 DEBUG_PANELS = [(N_('Logs'), ('frame_stats', 'profile', 'positions', 'friends_log')),
-                (N_('Fixes'), ('async_shaders', 'no_readback', 'toggles'))]
+                (N_('Fixes'), ('async_shaders', 'no_readback', 'toggles', 'share_shaders'))]
 # The counter, recording, reports, the Create mouse and the other lbppc.ini switches the in-game menu also changes:
 # launcher_options.py (Extras, Controls and Debug pages; merge M-R11).
 # frame_gen when nothing chose it: Off since 0.2.0-beta2 (Ethan: the game's own extra frames already give 60, and
@@ -2365,6 +2370,10 @@ class Launcher(tk.Tk):
             self.after(1500, self.offer_update)
             self.ask_password_reset()
         self.scrub = log_privacy.Scrubber(keys=log_privacy.trophy_keys(keys_file=KEYS_FILE))
+        # 0.2.1: a newer shader list from the list server, in the background (packaged, or a test server named).
+        self.sharing = shader_sharing.Background()
+        if FROZEN or os.environ.get('LBPPC_SHADER_SERVER'):
+            self.sharing.start(self.fetch_shader_list)
         self.log_cleaner = None
         if not self.settings.get('logs_scrubbed') and not log_privacy.raw_logs():
             # Logs from before 0.1.1 were written with names and IP addresses in them: cleaned once, in the background.
@@ -2391,6 +2400,21 @@ class Launcher(tk.Tk):
                 self.scene.itemconfigure(self.change_password_link,
                                          text='' if self.auth.signed_in else self.change_password_label())
         self.after(500, answered)
+
+    def fetch_shader_list(self, cancelled):
+        """On a thread: the published shader list when newer (launcher/shader_sharing.py); a line for the log when one
+        was installed, nothing when offline or nothing is new."""
+        try:
+            done = shader_sharing.fetch(USER, shader_sharing.game_build(ROOT, USER),
+                                        shader_sharing.base_url(self.settings), cancelled=cancelled)
+        except shader_sharing.Error:
+            return None
+        return f'Launcher: shader list {done}' if done.startswith('installed') else None
+
+    def share_shader_list(self, cancelled):
+        """On a thread, after a session with sharing on: the shaders this PC used, uploaded when new."""
+        return shader_sharing.share(ROOT, USER, self.settings.get('game'), self.settings.get('update') or None,
+                                    VERSION, shader_sharing.base_url(self.settings), cancelled)
 
     def check_for_update(self):
         """On a thread: the newest release, when newer (offline or GitHub refusing: nothing is said)."""
@@ -3340,6 +3364,7 @@ class Launcher(tk.Tk):
         the extra frames and frame generation (run.py LBPPC_SAFE_START); the saved settings are not changed."""
         if self.process or self.refresh_game() not in ('ready', 'warn'):
             return
+        self.sharing.cancel()  # the shader list's background work leaves the disk to the game
         if self.log_cleaner and self.log_cleaner.is_alive():
             self.log_cleaner.join()  # run.py moves last_run.log as it starts: the clean-up finishes first
         if self.friends.busy:
@@ -3466,6 +3491,9 @@ class Launcher(tk.Tk):
                     self.stop_presence()  # the game's own status (the menu turned it on): one status, not two
         except queue.Empty:
             pass
+        if self.sharing.result:
+            shown.append(self.sharing.result)
+            self.sharing.result = None
         if shown:
             self.append(shown)
         self.after(100, self.pump)
@@ -3509,6 +3537,8 @@ class Launcher(tk.Tk):
                 self.after(300, self.show_crash, crash)
         self.reload_ini_choices()  # before refresh_game's store(): the game's menu may have changed them
         self.refresh_game()
+        if self.settings['diagnostics'].get('share_shaders'):
+            self.sharing.start(self.share_shader_list)  # after the session: never before or during one
         if self.direct and (stopped or code == 0):
             self.close()  # the game closed normally: nothing to show
 

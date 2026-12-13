@@ -88,16 +88,19 @@ def load_test_switches():
     return text
 
 
-def use_shader_list(env, here=HERE, out=OUT):
-    """The shader list (tools/shader_list.py): pipelines recorded in play, built from the player's own game files at
-    the first start (and after an update clears the cache). Off unless LBPPC_SHADER_LIST=1 (Ethan, 0.2.0-beta3: fewer
-    builds, but a longer hitch on first reaching the Pod). A BB_SHADER_LIST someone set wins."""
-    if env.get('LBPPC_SHADER_LIST') != '1':
+def use_shader_list(env, here=HERE, out=OUT, data=DATA):
+    """The shader lists (tools/shader_list.py; launcher/shader_sharing.py downloads newer ones): pipelines recorded in
+    play, built from the player's own game files at the first start (and after an update clears the cache). The game
+    gets every list there is, newest first: the one the launcher downloaded (user/shader-lists/current.bin), the one
+    shipped in the package (bin/), a developer's (out/); it uses the first that is for its shader build and passes its
+    checks (video_core/shader_list.cpp). On by default since 0.2.1 (the in-play part no longer translates a program's
+    every permutation in one frame); LBPPC_SHADER_LIST=0 turns it off. A BB_SHADER_LIST someone set wins."""
+    if env.get('LBPPC_SHADER_LIST') == '0' or env.get('BB_SHADER_LIST'):
         return
-    for path in (here / 'bin' / 'lbp3-shaders.bin', out / 'lbp3-shaders.bin'):
-        if path.is_file():
-            env.setdefault('BB_SHADER_LIST', str(path))
-            return
+    found = [str(path) for path in (data / 'user' / 'shader-lists' / 'current.bin', here / 'bin' / 'lbp3-shaders.bin',
+                                    out / 'lbp3-shaders.bin') if path.is_file()]
+    if found:
+        env['BB_SHADER_LIST'] = os.pathsep.join(dict.fromkeys(found))
 
 
 def script(name, *args):

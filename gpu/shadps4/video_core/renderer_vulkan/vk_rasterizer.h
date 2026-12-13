@@ -160,6 +160,7 @@ public:
     void OnFence();
     void OnGuestFlip() {
         texture_cache.OnGuestFlip();
+        pipeline_cache.OnGuestFlip(); // lbppc: the shader list's per-frame budgets
     }
 
     PipelineCache& GetPipelineCache() {

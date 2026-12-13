@@ -679,6 +679,19 @@ endforeach()
 add_executable(wait-diagnostics-test EXCLUDE_FROM_ALL ../tests/test_wait_diagnostics.cpp)
 target_include_directories(wait-diagnostics-test PRIVATE shadps4)
 target_compile_options(wait-diagnostics-test PRIVATE -UNDEBUG)
+# lbppc (0.2.1): the shader list read as hostile bytes (video_core/shader_list.cpp): truncated,
+# oversized and randomly mutated lists, every check's refusal, and the cache layout that
+# scripts/shader_list_format.py assumes (its LAYOUT table): ninja -C out/gpu shader-list-test, then
+# run it. No GPU, no game files.
+add_executable(shader-list-test EXCLUDE_FROM_ALL ../tests/test_shader_list.cpp
+    shadps4/video_core/shader_list.cpp)
+target_include_directories(shader-list-test PRIVATE shim shadps4 ${SHADER_INCLUDE} third_party/gcn/include
+    third_party/half/include third_party/xbyak)
+target_link_libraries(shader-list-test PRIVATE Vulkan::Headers fmt::fmt Boost::headers magic_enum::magic_enum)
+target_compile_options(shader-list-test PRIVATE -UNDEBUG -Wall -Wextra -Wno-unused-parameter)
+if (WIN32)
+    target_compile_definitions(shader-list-test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN VK_USE_PLATFORM_WIN32_KHR)
+endif()
 add_executable(page-state-test EXCLUDE_FROM_ALL ../tests/test_page_state.cpp)
 target_include_directories(page-state-test PRIVATE ../tests/stubs shim shadps4)
 target_link_libraries(page-state-test PRIVATE Boost::headers)
