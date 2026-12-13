@@ -778,6 +778,9 @@ bool VideoOutDriver::SubmitFlip(VideoOutPort* port, s32 index, s64 flip_arg,
         t_lbp3_flip_kind = 0;
         t_lbp3_flip_target = 0.0;
         t_lbp3_flip_rate = -1;
+        if (auto* gpu_time = Vulkan::GpuFrameTime::Get()) {
+            gpu_time->FrameBoundary(); // a discarded frame's GPU work still ends at its flip
+        }
         FlipDone(port, index, flip_arg, is_eop);
     } else {
         SubmitFlipInternal(port, index, flip_arg, is_eop);
@@ -795,6 +798,11 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
         ASSERT_MSG(buffer.group_index >= 0, "Trying to flip an unregistered buffer!");
         const auto& group = port->groups[buffer.group_index];
         frame = presenter->PrepareFrame(group, buffer.address_left);
+    }
+    // lbppc (BB_FRAME_STATS): a new frame for the GPU busy time ("Frame stats"), once per flip on the GPU
+    // thread, with or without camera motion; the game's submissions up to this flip are the frame's.
+    if (auto* gpu_time = Vulkan::GpuFrameTime::Get()) {
+        gpu_time->FrameBoundary();
     }
     // bbport: the game frame this flip shows, for the latency markers (vk_low_latency.h).
     if (frame) {

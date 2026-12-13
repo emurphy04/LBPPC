@@ -99,7 +99,7 @@ private:
 /// Two timestamps per submission of the game's scheduler (where its command buffer begins and
 /// where it ends, outside any render pass), nothing per draw; read back without waiting, a frame
 /// or more later. A frame's busy time is the union of the spans of the submissions that ended
-/// in it (between two display passes). Off where the queue has no timestamps
+/// in it (between two flips). Off where the queue has no timestamps
 /// (timestampValidBits 0) or the device no host query reset.
 class GpuFrameTime {
 public:
@@ -114,7 +114,7 @@ public:
     /// Just after the scheduler began `cmdbuf` / just before it ends it (its recorder idle).
     void OnBegin(vk::CommandBuffer cmdbuf);
     void OnEnd(vk::CommandBuffer cmdbuf);
-    /// At the display pass: a new frame; reads what the GPU has finished.
+    /// At each flip (VideoOutDriver::SubmitFlip): a new frame; reads what the GPU has finished.
     void FrameBoundary();
     /// Mean and p99 GPU busy ms of the frames read since the last call; false when none.
     static bool TakeWindow(double& mean_ms, double& p99_ms, u32& frames);
