@@ -53,6 +53,7 @@ import trophies  # noqa: E402
 import discord_presence  # noqa: E402
 import upscaling_choice as UC  # noqa: E402  (0.2.0: the Upscaler cell; scripts/upscaling_env.py)
 import updater  # noqa: E402
+import crash_reasons  # noqa: E402
 import ui_scale  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lbppc_theme as theme  # noqa: E402
@@ -1545,6 +1546,133 @@ class UpdateNotice(BetaNotice):
         if self.busy and not force:
             self.stop_requested = True  # the download stops; fail() then says so
             return
+        if self.closing:
+            return
+        self.closing = True
+        for tab in self.tabs:
+            tab.forget()
+        self.window.grab_release()
+        self.animate(0, opening=False)
+
+
+class CrashNotice(BetaNotice):
+    """The game closed unexpectedly (scripts/crash_reasons.py read its log): the likely reason and one step, its GC-
+    code, and Create report, Copy details, Close. When the extra frames or frame generation are on, also "Start once
+    with safe settings": the game starts once without them (run.py LBPPC_SAFE_START), the saved settings unchanged.
+    An offer only: nothing is changed unless the player clicks it."""
+
+    W = 640
+    # What "Start once with safe settings" turns off, by what is on now (extra frames, frame generation).
+    SAFE_TEXTS = {
+        (True, True): N_('Start once with safe settings starts the game one time with the extra frames (60 FPS) and '
+                         'frame generation turned off. Your saved settings stay as they are.'),
+        (True, False): N_('Start once with safe settings starts the game one time with the extra frames (60 FPS) '
+                          'turned off. Your saved settings stay as they are.'),
+        (False, True): N_('Start once with safe settings starts the game one time with frame generation turned off. '
+                          'Your saved settings stay as they are.'),
+    }
+
+    def __init__(self, launcher, diagnosis):
+        self.launcher, self.closing, self.on_closed, self.diagnosis = launcher, False, None, diagnosis
+        settings = launcher.settings
+        self.safe_key = (settings.get('frame_rate', FRAME_RATE_DEFAULT) != '30', settings.get('frame_gen', 'off') != 'off')
+        card, self.status_y, self.buttons_y, safe_y = self.draw()
+        scene = self.open_window(card)
+        self.status = scene.create_text(30, self.status_y, text='', font=HINT_FONT, fill=MUTED, anchor='nw',
+                                        width=self.W - 60)
+        self.close_tab = Tab(scene, t('Close'), self.close, self.W - 30, self.buttons_y, 'e', size=15,
+                             fill=theme.GREY)
+        self.report_tab = Tab(scene, t('Create report'), self.report, 30, self.buttons_y, 'w', size=14, tilt=-2,
+                              fill=BLURPLE)
+        self.copy_tab = Tab(scene, t('Copy details'), self.copy_details, self.report_tab.right + 10,
+                            self.buttons_y, 'w', size=12, tilt=1, fill=theme.GREY)
+        self.tabs = [self.close_tab, self.report_tab, self.copy_tab]
+        if safe_y is not None:
+            self.safe_tab = Tab(scene, t('Start once with safe settings'), self.safe_start, self.W - 30, safe_y, 'e',
+                                size=14, tilt=1)
+            self.tabs.append(self.safe_tab)
+        self.window.bind('<Return>', lambda _e: self.close())
+        self.present()
+
+    def draw(self):
+        w, pad = self.W, 30
+        width = w - 2 * pad
+        title = theme.text_image(t('The game closed unexpectedly'), 24, theme.hex_colour(theme.ORANGE), 'Bold',
+                                 outline=theme.CREAM)
+        title = theme.shadowed(title.rotate(1.5, resample=Image.BICUBIC, expand=True), 4, (0, 2))[0]
+        reason = theme.paragraph(self.diagnosis.reason_text(), 15, width, TEXT, 'Medium')
+        step = theme.paragraph(self.diagnosis.step_text(), 14, width, TEXT, 'Regular')
+        code = theme.text_image(t('Code {code} (game exit {exit})', code=self.diagnosis.code,
+                                  exit=self.diagnosis.exit_text or '?'), 12, MUTED, 'Regular')
+        y = 44
+        parts = [(title, pad - 10, y - 14)]
+        y += title.height - 14
+        for image, gap in ((reason, 10), (step, 10), (code, 16)):
+            parts.append((image, pad, y))
+            y += image.height + gap
+        safe_y = None
+        if any(self.safe_key):
+            safe = theme.paragraph(t(self.SAFE_TEXTS[self.safe_key]), 13, width, MUTED, 'Regular')
+            parts.append((safe, pad, y))
+            y += safe.height + 30
+            safe_y = y
+            y += 26
+        status_y = y
+        buttons_y = status_y + 46
+        card = theme.notice_card(w, buttons_y + 40, t('Game closed'))
+        for image, x, top in parts:
+            card.alpha_composite(image, (int(x), int(top)))
+        return card, status_y, buttons_y, safe_y
+
+    def say(self, text, colour=MUTED):
+        self.scene.itemconfigure(self.status, text=text, fill=colour)
+
+    def report(self):
+        """The same zip as Make a report (make_report), its folder opened."""
+        try:
+            path = make_report(self.launcher.friends.friends)
+        except OSError as error:
+            self.say(t('The report could not be made: {error}', error=error), ERROR)
+            return
+        self.say(t('Report saved: {file}', file=path.name), GOOD)
+        open_path(path.parent)
+
+    def details(self):
+        """Copy details' text: the diagnosis in English with the LBPPC and game versions, without the player's
+        details (no folders: the game's edition and version only)."""
+        settings = self.launcher.settings
+        game = ''
+        try:
+            folder = game_setup.Folder(settings.get('game') or None)
+            update = game_setup.Folder(settings.get('update')) if settings.get('update') else None
+            if folder.title_id:
+                version = update.version if update and update.version else folder.version
+                game = f'; LittleBigPlanet 3 {folder.title_id} {version or "?"}'
+        except (OSError, ValueError, TypeError):
+            pass
+        text = self.diagnosis.copy_text(f'LBPPC {VERSION}{game}')
+        try:  # as reports are (a Windows user name in a quoted log line)
+            text = report_scrubber(settings).text(text)
+        except Exception:  # noqa: BLE001 - copying must still work
+            pass
+        return text
+
+    def copy_details(self):
+        try:
+            self.window.clipboard_clear()
+            self.window.clipboard_append(self.details())
+        except tk.TclError:
+            return
+        self.say(t('Details copied: paste them into your help post.'), GOOD)
+
+    def safe_start(self):
+        """The game started once without the extra frames and frame generation (Launcher.play(safe=True))."""
+        if self.launcher.process:
+            return
+        self.on_closed = lambda: self.launcher.play(safe=True)
+        self.close()
+
+    def close(self):
         if self.closing:
             return
         self.closing = True
@@ -3132,7 +3260,9 @@ class Launcher(tk.Tk):
             self.log_top.withdraw()
         self.scene.itemconfigure(self.log_link, text=t('Hide log') if self.log_shown else t('Show log'))
 
-    def play(self):
+    def play(self, safe=False):
+        """Starts the game (run.py). safe: "Start once with safe settings" from the crash card: this start only, without
+        the extra frames and frame generation (run.py LBPPC_SAFE_START); the saved settings are not changed."""
         if self.process or self.refresh_game() not in ('ready', 'warn'):
             return
         if self.log_cleaner and self.log_cleaner.is_alive():
@@ -3140,7 +3270,7 @@ class Launcher(tk.Tk):
         if self.friends.busy:
             # shadNet takes one sign-in per account: the game's would fail while the friends list is signed in.
             self.set_state(t('Starting...'), WARN)
-            self.after(150, self.play)
+            self.after(150, self.play, safe)
             return
         self.store()
         env = dict(os.environ)
@@ -3199,11 +3329,17 @@ class Launcher(tk.Tk):
             env[variable] = '1' if self.settings['diagnostics'].get(key) else '0'
         env['PYTHONUNBUFFERED'] = '1'
         env['LBPPC_VERSION'] = VERSION
+        env.pop('LBPPC_SAFE_START', None)
+        if safe:
+            env['LBPPC_SAFE_START'] = '1'
         # Other players' names the launcher knows, left out of the log (scripts/log_privacy.py, run.py).
         env['LBPPC_LOG_NAMES'] = ','.join(known_players(self.friends.friends))
         self.scrub = log_privacy.from_environment({**env, **beta_env()}, keys_file=KEYS_FILE)
         flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
         self.clear_log()
+        if safe:
+            self.append(['Launcher: starting once with safe settings (extra frames and frame generation off; the '
+                         'saved settings are unchanged)'])
         # The bridge's name before 0.1.1 (bbport_dlss.dll) is still loaded.
         dlss_files = [name if name != 'lbppc_dlss.dll' or (BIN / name).is_file() else 'bbport_dlss.dll'
                       for name in DLSS_FILES]
@@ -3212,6 +3348,7 @@ class Launcher(tk.Tk):
             self.append(['Launcher: the DLSS files are missing next to the game; frame generation uses FSR 3.1.'])
         command = [sys.executable, '--script'] if FROZEN else [sys.executable]
         update = self.settings.get('update')
+        self.started_at = time.time()  # a log older than this start is an earlier run's (game_crash)
         self.process = subprocess.Popen(command + [str(ROOT / 'run.py'), self.settings['game'],
                                                    *(['--update', update] if update else [])], cwd=ROOT,
                                         env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -3291,10 +3428,35 @@ class Launcher(tk.Tk):
                 self.reveal()
             if not self.log_shown:
                 self.toggle_log()
+            crash = self.game_crash()
+            if crash:
+                self.append([f'Launcher: the game closed unexpectedly ({crash.code}): {crash.reason_text(crash_reasons.english)}'])
+                self.after(300, self.show_crash, crash)
         self.reload_ini_choices()  # before refresh_game's store(): the game's menu may have changed them
         self.refresh_game()
         if self.direct and (stopped or code == 0):
             self.close()  # the game closed normally: nothing to show
+
+    def game_crash(self):
+        """Why the game just closed, when it closed unexpectedly (scripts/crash_reasons.py on out/last_run.log), else
+        None: a normal quit, Stop, an exit from outside, or run.py stopping before the game ran (then the log may still
+        be an earlier run's: one written before this start is not read)."""
+        try:
+            if LOG.stat().st_mtime < getattr(self, 'started_at', time.time()) - 2:
+                return None
+            return crash_reasons.diagnose(crash_reasons.read_log(LOG))
+        except Exception as error:  # noqa: BLE001 - the card is a help, never a reason for the launcher to fail
+            self.append([f'Launcher: the game\'s log could not be read for the cause: {error}'])
+            return None
+
+    def show_crash(self, crash):
+        """The crash card once no other card is open and the game isn't running again."""
+        if self.process or not self.winfo_exists():
+            return
+        if self.card:
+            self.after(500, self.show_crash, crash)
+            return
+        CrashNotice(self, crash)
 
     @staticmethod
     def end_process(process):

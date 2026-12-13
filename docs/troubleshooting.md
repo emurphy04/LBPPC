@@ -138,7 +138,9 @@ When the game closes by itself, the launcher shows **The game closed unexpectedl
 the last log (`scripts/crash_reasons.py`), and a code (GC-..) a player can quote. Its buttons: **Create report** (the
 same zip as Make a report), **Copy details** (the code, the reason, how the game exited, the log line that showed it,
 and the LBPPC and game versions, in English) and, when extra frames or frame generation are on, **Start once with safe
-settings** (one start at 30 FPS with frame generation off; the saved settings stay as they are).
+settings** (one start at 30 FPS with frame generation off, run.py `LBPPC_SAFE_START=1`; the saved settings stay as they
+are, unless the player changes another setting in the in-game menu during that start: the menu then saves frame
+generation off with it).
 
 It is not shown for a normal quit (Quit Game, the window's close button: the game ends with 0), after Stop in the
 launcher, for a crash while the game was closing after Quit Game or the close button, or for exits from outside the

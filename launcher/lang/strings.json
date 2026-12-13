@@ -781,5 +781,13 @@
  "The game used a PS4 feature LBPPC doesn't support yet.",
  "Click Create report and send it to us, with what you were doing.",
  "The game crashed.",
- "Start it again. If it happens again in the same place, click Create report and send it to us."
+ "Start it again. If it happens again in the same place, click Create report and send it to us.",
+ "Start once with safe settings starts the game one time with the extra frames (60 FPS) and frame generation turned off. Your saved settings stay as they are.",
+ "Start once with safe settings starts the game one time with the extra frames (60 FPS) turned off. Your saved settings stay as they are.",
+ "Start once with safe settings starts the game one time with frame generation turned off. Your saved settings stay as they are.",
+ "Create report",
+ "The game closed unexpectedly",
+ "Code {code} (game exit {exit})",
+ "Game closed",
+ "Start once with safe settings"
 ]
