@@ -945,6 +945,14 @@ void DisplayRows() {
         ImGui::EndDisabled();
         Describe(MenuRows::ExclusiveMode);
     }
+    // lbppc: V-Sync (lbppc.ini vsync): the presenter recreates the swapchain with the new present mode on its next frame.
+    // Greyed (and shown as it is) while VRR or BB_PRESENT_MODE decides.
+    if (menu_values.vsync_fixed) {
+        std::atomic<bool> shown{BbSettings::VsyncOn()};
+        RowCheckbox(MenuRows::VSync, shown);
+    } else {
+        RowCheckbox(MenuRows::VSync, s.vsync);
+    }
     ImGui::TextDisabled("Now: %s, shown at %u x %u", modes[std::clamp(s.display_applied.load(), 0, 2)], output_width,
                         output_height);
 }
@@ -2271,6 +2279,7 @@ MenuRows::Values MenuValues() {
     v.teleport_online = teleport_online && teleport_online[0] == '1';
     v.trophies_forced_off = trophies && trophies[0] == '0';
     v.motion_sensors_off = sensors && sensors[0] == '0';
+    v.vsync_fixed = BbSettings::VsyncFixed();
     v.local_players_fixed = env_on("LBPPC_LOCAL_PLAYERS");
     v.recording_active = Lbp3Record::GetStatus().active;
     v.other_restart = BbSettings::FsrSettingsNeedRestart() || s.object_motion != s.startup_object_motion ||

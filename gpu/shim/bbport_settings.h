@@ -186,6 +186,9 @@ struct Values {
     /// lbp3 (merge step G1; LittleBigPlanet 3 PC lbp3_settings.h): F105 the game's bloom (default on). Off: the
     /// final composite reads a zeroed bloom image. Not in lbppc.ini yet (step G2).
     std::atomic<bool> bloom{true};
+    /// lbppc: V-Sync (lbppc.ini vsync, the menu's Display page; live: the swapchain is recreated with the new present
+    /// mode). On: Mailbox (no tearing, as before this setting), Off: Immediate. PresentMode() has the rules that win.
+    std::atomic<bool> vsync{true};
     /// lbp3: pipelines compiled on their async compiler (vk_async_compiler.h). lbppc.ini async_shaders.
     std::atomic<bool> async_shaders{true};
 
@@ -328,6 +331,13 @@ void SetLocalCoop(bool on);
 void ForgetSlowStart();
 /// The limit cannot change in this session: online with LBPPC_60FPS_ONLINE=0 (30 there; the rule before 0.2.0).
 bool FrameRateOnline();
+/// lbppc: the present mode the swapchain asks for: "Fifo" with VRR (BB_VRR=1, which needs V-Sync), BB_PRESENT_MODE when
+/// set (a session override: Mailbox, Fifo or Immediate), otherwise lbppc.ini vsync (on: "Mailbox", off: "Immediate").
+std::string PresentMode();
+/// Why the V-Sync switch cannot change in this session (VRR, BB_PRESENT_MODE), or nullptr when it can.
+const char* VsyncFixed();
+/// Whether the picture waits for the display (every present mode but Immediate).
+bool VsyncOn();
 /// lbp3 (merge M-R6): lbppc.ini trophies, unless LBPPC_TROPHIES=0 turned them off for this session.
 bool TrophiesOn();
 bool FrameRateNeedsRestart();
