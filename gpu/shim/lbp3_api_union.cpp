@@ -13,12 +13,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
 
 #include "../lbp3gpu.h"
 #include "../../src/record_pad.h"
+#include "video_core/amdgpu/liverpool.h"
 #include "video_core/renderer_vulkan/vk_semaphore.h"
 
 #include "bbport_overlay.h"
@@ -26,6 +28,7 @@
 #include "lbp3_runtime.h"
 
 extern std::atomic<unsigned long long> g_lbp3_flips_submitted, g_lbp3_flips_done;
+extern std::unique_ptr<AmdGpu::Liverpool> liverpool;
 extern std::atomic<int> g_lbp3_last_flip_handle, g_lbp3_last_flip_index; // gnmdriver.cpp
 extern std::atomic<unsigned long long> g_lbp3_guest_flips;                // gnmdriver.cpp (merge M-R7)
 extern std::atomic<long long> g_lbp3_last_flip_arg;
@@ -146,6 +149,10 @@ uint64_t lbp3gpu_guest_flips(void) { // merge M-R7: gnmdriver.cpp, before the GP
 }
 void lbp3gpu_hang_report(FILE* out) {
     Vulkan::GpuFault::HangState(out);
+    // lbppc: what the command processor and the guest's submit calls wait for (LBPPC_CP_WATCHDOG's report).
+    if (liverpool) {
+        liverpool->WatchReport(out, 0.0);
+    }
 }
 
 // lbppc (merge S2): their flip plumbing, as their gpu/shim/lbp3gpu.cpp. The frame-rate functions (display refresh,

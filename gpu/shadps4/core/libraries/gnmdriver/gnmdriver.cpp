@@ -29,6 +29,7 @@
 #include "core/memory.h"
 #include "core/platform.h"
 #include "lbp3_toggles.h"
+#include "video_core/amdgpu/lbppc_cp_watch.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
@@ -98,7 +99,29 @@ static void ResetSubmissionLock(Platform::InterruptId irq) {
     cv_lock.notify_all();
 }
 
-static void WaitGpuIdle() {
+// lbppc (freeze, LbppcCpWatch): LBPPC_SUBMIT_GATE_TIMEOUT_MS=<ms> (default 0 = off): a guest call held at the
+// submit gate (sceGnmSubmitDone found the GPU busy) goes on after that long, with a log line. The gate is this
+// emulator's, not the PS4's (a PS4 submit and doorbell never wait for the GPU to go idle); it guards nothing
+// here but the copied command buffers of BB_COPY_GPU_BUFFERS (off by default), so with those on the timeout
+// is refused. A wait that cannot end (the GPU's remaining work waits on something only the held guest thread
+// would do after this call) becomes one late submit instead of a frozen game.
+static u32 SubmitGateTimeoutMs() {
+    static const u32 ms = [] {
+        const char* env = std::getenv("LBPPC_SUBMIT_GATE_TIMEOUT_MS");
+        u32 value = env && env[0] ? static_cast<u32>(std::strtoul(env, nullptr, 10)) : 0u;
+        if (value && EmulatorSettings.IsCopyGpuBuffers()) {
+            std::printf("Submit gate: LBPPC_SUBMIT_GATE_TIMEOUT_MS ignored with BB_COPY_GPU_BUFFERS on\n");
+            value = 0;
+        }
+        if (value) {
+            std::printf("Submit gate: a call held over %u ms goes on (LBPPC_SUBMIT_GATE_TIMEOUT_MS)\n", value);
+        }
+        return value;
+    }();
+    return ms;
+}
+
+static void WaitGpuIdle(LbppcCpWatch::GateCaller caller = LbppcCpWatch::GateCaller::Submit) {
     HLE_TRACE;
     std::unique_lock lock{m_wait_idle};
     if (submission_lock == 0) {
@@ -106,7 +129,23 @@ static void WaitGpuIdle() {
     }
     // lbp3 F43 (Step 0): how long the guest blocks for the previous SubmitDone to retire.
     const u64 start = Lbp3Stats::enabled ? Lbp3Stats::SteadyNs() : 0;
-    cv_lock.wait(lock, [] { return submission_lock == 0; });
+    LbppcCpWatch::gate_wait_caller.store(static_cast<u32>(caller), std::memory_order_relaxed);
+    LbppcCpWatch::gate_wait_start_ns.store(LbppcCpWatch::NowNs(), std::memory_order_relaxed);
+    if (const u32 timeout_ms = SubmitGateTimeoutMs()) {
+        if (!cv_lock.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                              [] { return submission_lock == 0; })) {
+            const u64 n = LbppcCpWatch::gate_timeouts.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (n <= 20 || n % 100 == 0) {
+                std::printf("Submit gate: held %u ms in call %u (1 Submit, 2 SubmitAndFlip, 3 SubmitDone, "
+                            "4 DingDong); released (%llu so far)\n",
+                            timeout_ms, static_cast<u32>(caller), static_cast<unsigned long long>(n));
+                std::fflush(stdout);
+            }
+        }
+    } else {
+        cv_lock.wait(lock, [] { return submission_lock == 0; });
+    }
+    LbppcCpWatch::gate_wait_start_ns.store(0, std::memory_order_relaxed);
     if (start) {
         const u64 waited = Lbp3Stats::SteadyNs() - start;
         Lbp3Stats::guest_idle_waits.fetch_add(1, std::memory_order_relaxed);
@@ -341,8 +380,24 @@ void PS4_SYSV_ABI sceGnmDingDong(u32 gnm_vqid, u32 next_offs_dw) {
         return;
     }
 
+    // lbppc (freeze): LBPPC_DINGDONG_NO_GATE=1 (default off): a compute-queue doorbell does not wait at the submit
+    // gate (sceGnmSubmitDone with the GPU busy) for every queue to go idle. On a PS4 a doorbell never waits. With
+    // the gate, a doorbell after SubmitDone waits for the graphics stream, and when that stream waits (WAIT_REG_MEM)
+    // on a word only this doorbell's dispatches lead to (LBP3's compute-queue / SPU job chain), neither moves:
+    // the frozen game. The gate guards no state of the compute path: SubmitAsc reads the ring in guest memory
+    // (no copy buffer), asc_next_offs_dw stays under m_submit_lock, and the queues take submissions at any time.
+    static const bool no_gate = [] {
+        const char* env = std::getenv("LBPPC_DINGDONG_NO_GATE");
+        const bool on = env && env[0] == '1';
+        if (on) {
+            std::printf("Submit gate: compute-queue doorbells do not wait at it (LBPPC_DINGDONG_NO_GATE=1)\n");
+        }
+        return on;
+    }();
     std::scoped_lock lk{m_submit_lock};
-    WaitGpuIdle();
+    if (!no_gate) {
+        WaitGpuIdle(LbppcCpWatch::GateCaller::DingDong);
+    }
 
     if (DebugState.ShouldPauseInSubmit()) {
         DebugState.PauseGuestThreads();
@@ -2500,7 +2555,7 @@ s32 PS4_SYSV_ABI sceGnmSubmitAndFlipCommandBuffersForWorkload(
     s32 result;
     {
         std::scoped_lock lk{m_submit_lock};
-        WaitGpuIdle();
+        WaitGpuIdle(LbppcCpWatch::GateCaller::SubmitAndFlip);
 
         const s32 patch_result =
             PatchFlipRequest(cmdbuf, size_dw, vo_handle, buf_idx, flip_mode, flip_arg, nullptr /*unk*/);
@@ -2571,9 +2626,10 @@ s32 PS4_SYSV_ABI sceGnmSubmitDone() {
     HLE_TRACE;
     LOG_DEBUG(Lib_GnmDriver, "called");
     std::scoped_lock lk{m_submit_lock};
-    WaitGpuIdle();
+    WaitGpuIdle(LbppcCpWatch::GateCaller::SubmitDone);
     if (!liverpool->IsGpuIdle()) {
         submission_lock = true;
+        LbppcCpWatch::gate_set_ns.store(LbppcCpWatch::NowNs(), std::memory_order_relaxed);
     }
     liverpool->SubmitDone();
     send_init_packet = true;
