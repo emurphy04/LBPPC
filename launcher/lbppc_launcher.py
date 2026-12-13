@@ -3181,7 +3181,7 @@ class Launcher(tk.Tk):
     def append(self, lines):
         self.log.configure(state='normal')
         for line in lines:
-            tag = 'bad' if line.startswith(('Fault', 'STOP', 'Game exited')) else \
+            tag = 'bad' if line.startswith(('Fault', 'STOP', 'Game exited', "Can't start")) else \
                 'warn' if line.startswith(('Launcher:', 'LBPPC_')) else ()
             self.log.insert('end', line + '\n', tag)
         excess = int(self.log.index('end-1c').split('.')[0]) - 2000

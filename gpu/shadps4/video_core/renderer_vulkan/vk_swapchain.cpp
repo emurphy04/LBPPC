@@ -390,6 +390,20 @@ void Swapchain::Recreate(u32 width_, u32 height_) {
     Create(width_, height_);
 }
 
+bool Swapchain::PresentModeChanged() const {
+    // host_present (DXGI/GDI) keeps its own mode; a size of 0 (minimized) waits until the window is back.
+    return !host_present && width != 0 && height != 0 && BbSettings::PresentMode() != requested_present_mode;
+}
+
+void Swapchain::UpdatePresentMode() {
+    const std::string before = vk::to_string(present_mode);
+    FindPresentMode();
+    std::printf("V-Sync: %s (present mode %s -> %s)\n", BbSettings::VsyncOn() ? "on" : "off", before.c_str(),
+                vk::to_string(present_mode).c_str());
+    std::fflush(stdout);
+    Recreate(width, height);
+}
+
 void Swapchain::SetHDR(bool hdr) {
     if (needs_hdr == hdr || host_present) { // lbppc: no HDR without a Vulkan swapchain
         return;
@@ -561,8 +575,9 @@ void Swapchain::FindPresentMode() {
 
     // bbport: VRR needs V-Sync (FIFO): with Mailbox the display does not follow the game's
     // frames on every driver. The frame cap keeps it below the refresh rate (GetFrameLimit).
-    const auto requested_mode =
-        EmulatorSettings.IsVrr() ? std::string{"Fifo"} : EmulatorSettings.GetPresentMode();
+    // lbppc: otherwise BB_PRESENT_MODE, otherwise the menu's V-Sync (BbSettings::PresentMode).
+    const auto requested_mode = BbSettings::PresentMode();
+    requested_present_mode = requested_mode;
     if (EmulatorSettings.IsVrr()) {
         std::printf("VRR: V-Sync (FIFO), frame cap %u FPS (display %u Hz)\n",
                     EmulatorSettings.GetFrameLimit(), BbDisplayRefreshHz());
@@ -574,14 +589,16 @@ void Swapchain::FindPresentMode() {
     } else if (requested_mode == "Immediate") {
         present_mode = vk::PresentModeKHR::eImmediate;
     } else {
-        LOG_ERROR(Render_Vulkan, "Unknown present mode {}, defaulting to Mailbox.",
-                  EmulatorSettings.GetPresentMode());
+        LOG_ERROR(Render_Vulkan, "Unknown present mode {}, defaulting to Mailbox.", requested_mode);
         present_mode = vk::PresentModeKHR::eMailbox;
     }
 
     if (std::ranges::find(modes, present_mode) == modes.cend()) {
-        // FIFO is guaranteed to be supported by the Vulkan spec.
-        constexpr auto fallback = vk::PresentModeKHR::eFifo;
+        // FIFO is guaranteed to be supported by the Vulkan spec. lbppc: V-Sync off without Immediate (some drivers):
+        // Mailbox, which at least does not wait for the display.
+        const bool mailbox = present_mode == vk::PresentModeKHR::eImmediate &&
+                             std::ranges::find(modes, vk::PresentModeKHR::eMailbox) != modes.cend();
+        const auto fallback = mailbox ? vk::PresentModeKHR::eMailbox : vk::PresentModeKHR::eFifo;
         LOG_WARNING(Render, "Requested present mode {} is not supported, falling back to {}.",
                     vk::to_string(present_mode), vk::to_string(fallback));
         present_mode = fallback;

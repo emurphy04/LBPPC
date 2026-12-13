@@ -234,7 +234,16 @@ def missing_host_extensions(cpuid=None):
             cleanup()
 
 
+# The translation plan for this game's modules. LBPPC has never had one for LBP3 (the only one in its history was the
+# Bloodborne port's, removed in 6ff1958): without it the feature is off, and a CPU without BMI1/LZCNT/MOVBE gets the
+# game's own "This processor cannot run the game" message (src/probe.c) instead of a traceback at the link
+# (upstream issues 29 and 63, rexyness/LBPPC#23).
+PLAN = Path(__file__).resolve().parent.parent / 'tools/legacy-cpu-plan.json'
+
+
 def enabled():
+    if not PLAN.is_file():
+        return False
     override = os.environ.get('BB_LEGACY_CPU')
     if override is not None:
         return override == '1'
@@ -364,8 +373,7 @@ def patch_image(image, segments, main, modules, relocations, *, plan=None, activ
         raise ValueError('Legacy CPU input image has an invalid size/type.')
     try:
         if plan is None:
-            path = Path(__file__).resolve().parent.parent / 'tools/legacy-cpu-plan.json'
-            raw_plan = path.read_bytes()
+            raw_plan = PLAN.read_bytes()
             plan = json.loads(raw_plan, object_pairs_hook=_unique_fields)
         else:
             raw_plan = json.dumps(plan, sort_keys=True, separators=(',', ':')).encode('utf-8')

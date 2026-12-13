@@ -407,9 +407,20 @@ static void touchpad_combo(const HostState *host, PadData *d, ComboState *s) {
  * `is_button_output` tells which of the two readings the caller wants (an axis binding on a
  * button-like output, or vice versa, each have their own threshold rule, applied by the
  * caller -- see OUT-004/OUT-005). */
+/* Alt+Enter switches the window between windowed and fullscreen (gpu/shim/window.cpp, upstream issue 20). That Enter
+ * isn't the game's (input.ini binds Enter to Options) until it is released, whichever key goes up first. Once a read. */
+static int enter_hidden;
+static void alt_enter_update(const bool *k) {
+    static int was_down;
+    const int down=k && (k[SDL_SCANCODE_RETURN] || k[SDL_SCANCODE_KP_ENTER]);
+    if (down && !was_down) enter_hidden=k[SDL_SCANCODE_LALT] || k[SDL_SCANCODE_RALT];
+    if (!down) enter_hidden=0;
+    was_down=down;
+}
 static int input_held(const HostState *host, const InputBinding *b) {
     switch (b->kind) {
-    case IN_KEY: return host->keys && host->keys[b->value];
+    case IN_KEY: return host->keys && host->keys[b->value] &&
+                        !(enter_hidden && (b->value==SDL_SCANCODE_RETURN || b->value==SDL_SCANCODE_KP_ENTER));
     case IN_CBUTTON: return cbutton_held(host,b->value);
     case IN_AXIS: {
         /* OUT-004: a trigger (l2/r2) bound to a button-like output uses the 0..255 trigger
@@ -1294,6 +1305,7 @@ static void sample_host(PadData *d) {
     if (!sampling_for_dialog && bbgpu_overlay_captures_input()) return; /* settings menu open: neutral input */
     if (!sampling_for_dialog && background_blocked()) return; /* merge M-R8: background input off, not focused */
     const InputConfig *cfg=active_config();
+    alt_enter_update(SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL);
     BbMouseInput mouse; bbgpu_mouse_take(&mouse); /* MOU-008: drains dx/dy; buttons/wheel persist */
     /* merge M-R8: the keyboard and mouse are another player's (or nobody's): player 1 reads its controller only. */
     const int p1_keyboard=keyboard_player()==1;
