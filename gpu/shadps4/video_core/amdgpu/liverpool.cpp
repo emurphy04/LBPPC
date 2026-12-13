@@ -11,6 +11,7 @@
 #include "lbp3_copy.h"
 #include "lbp3_toggles.h"
 #include <cstdio>
+#include <string>
 #include <vector>
 #include <cstdlib>
 #include <boost/preprocessor/stringize.hpp>
@@ -25,6 +26,7 @@
 #include "core/libraries/videoout/driver.h"
 #include "core/memory.h"
 #include "core/platform.h"
+#include "video_core/amdgpu/lbppc_cp_watch.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/buffer_cache/lbppc_drawpos.h"
 #include "lbp3_write_log.h"
@@ -47,6 +49,12 @@ static std::vector<bool> lbppc_pass_stack;
 // lbppc: which open marker scopes are the game's "FinalComp" (frame generation's picture before the UI is taken
 // where it ends: Rasterizer::LbpFinalCompEnd).
 static std::vector<bool> lbppc_final_comp_stack;
+
+// lbppc (freeze watchdog, WatchReport): flips (videoout/driver.cpp, gnmdriver.cpp) and guest memory read through
+// the backing view (src/runtime_memory.c: never faults on the GPU's page protection, so the watchdog thread cannot
+// end up waiting on the stuck command thread for a readback).
+extern std::atomic<unsigned long long> g_lbp3_flips_submitted, g_lbp3_flips_done, g_lbp3_guest_flips;
+extern "C" void runtime_memory_read_backing(uintptr_t address, void* data, uint64_t size);
 
 namespace AmdGpu {
 
@@ -98,6 +106,14 @@ static std::span<const u32> NextPacket(std::span<const u32> span, size_t offset)
 Liverpool::Liverpool() : guest_markers_enabled{EmulatorSettings.IsVkGuestMarkersEnabled()} {
     num_counter_pairs = Libraries::Kernel::sceKernelIsNeoMode() ? 16 : 8;
     process_thread = std::jthread{std::bind_front(&Liverpool::Process, this)};
+    // lbppc: the freeze watchdog (LbppcCpWatch). LBPPC_CP_WATCHDOG=<seconds> (default 10), 0 = off.
+    const char* watch_env = std::getenv("LBPPC_CP_WATCHDOG");
+    const u32 watch_seconds =
+        watch_env && watch_env[0] ? static_cast<u32>(std::strtoul(watch_env, nullptr, 10)) : 10u;
+    if (watch_seconds) {
+        watch_thread = std::jthread{
+            [this, watch_seconds](std::stop_token stoken) { WatchLoop(stoken, watch_seconds); }};
+    }
 }
 
 Liverpool::~Liverpool() {
@@ -124,7 +140,11 @@ void Liverpool::ProcessCommands() {
             command_queue.pop();
             --num_commands;
         }
+        const auto previous_site = LbppcCpWatch::site.load(std::memory_order_relaxed);
+        LbppcCpWatch::SetSite(LbppcCpWatch::Site::Command);
         callback();
+        LbppcCpWatch::site.store(previous_site, std::memory_order_relaxed);
+        LbppcCpWatch::Beat();
     }
 }
 
@@ -157,9 +177,12 @@ void Liverpool::Process(std::stop_token stoken) {
     while (!stoken.stop_requested()) {
         {
             const auto idle_start = std::chrono::steady_clock::now();
+            LbppcCpWatch::SetSite(LbppcCpWatch::Site::Idle);
             std::unique_lock lk{submit_mutex};
             Common::CondvarWait(submit_cv, lk, stoken,
                                 [this] { return num_commands || num_submits || submit_done; });
+            LbppcCpWatch::SetSite(LbppcCpWatch::Site::Packets);
+            LbppcCpWatch::Beat();
             Lbp3Stats::gpu_idle_ns.fetch_add(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now() - idle_start).count(),
@@ -174,6 +197,7 @@ void Liverpool::Process(std::stop_token stoken) {
         curr_qid = -1;
 
         while (num_submits || num_commands) {
+            LbppcCpWatch::Beat();
             ProcessCommands();
 
             curr_qid = (curr_qid + 1) % num_mapped_queues;
@@ -202,6 +226,7 @@ void Liverpool::Process(std::stop_token stoken) {
             }
         }
 
+        LbppcCpWatch::SetSite(LbppcCpWatch::Site::SubmitEnd);
         // lbp3 F43 (Step 0): time from the guest's SubmitDone to the GPU idle signal.
         const u64 retire_from = submit_done ? submit_done_ns.exchange(0) : 0;
         u64 retire_decoded = 0, retire_flushed = 0;
@@ -1058,6 +1083,7 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
         case 3:
             const u32 count = header->type3.NumWords();
             const PM4ItOpcode opcode = header->type3.opcode;
+            LbppcCpWatch::last_opcode[0].store(static_cast<u32>(opcode), std::memory_order_relaxed);
             ApplyGraphicsRegisterPacket(regs, header, gfx_reg_checksum, &pipe_dirty);
             // DmaData to 0x3022C does nothing here (skipped below): no need to wait.
             if (rasterizer && !PipelinedOpcode(opcode) &&
@@ -1602,7 +1628,10 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 if (mem_semaphore->IsSignaling()) {
                     mem_semaphore->Signal();
                 } else {
+                    LbppcCpWatch::Scope watch{GfxQueueId};
                     while (!mem_semaphore->Signaled()) {
+                        watch.Start(LbppcCpWatch::Kind::MemSemaphore, 1,
+                                    reinterpret_cast<u64>(header), 0, 0, 0);
                         YIELD_GFX();
                     }
                     mem_semaphore->Decrement();
@@ -1618,7 +1647,10 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                     break;
                 }
                 const PM4CmdRewind* rewind = reinterpret_cast<const PM4CmdRewind*>(header);
+                LbppcCpWatch::Scope watch{GfxQueueId};
                 while (!rewind->Valid()) {
+                    watch.Start(LbppcCpWatch::Kind::Rewind, 1, reinterpret_cast<u64>(rewind), 0, 0,
+                                0);
                     YIELD_GFX();
                 }
                 break;
@@ -1631,10 +1663,25 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 // there are no other submits to yield to we can sleep the thread
                 // instead and allow other tasks to run.
                 const u64* wait_addr = wait_reg_mem->Address<u64*>();
-                if (vo_port->IsVoLabel(wait_addr) &&
+                // lbppc (freeze): LBPPC_VO_WAIT_POLL=1 (default off): a VideoOut label wait yields like every
+                // other wait instead of sleeping. Asleep, the thread runs no command (a guest thread's write
+                // fault, a sceVideoOutSubmitFlip flip: if that flip is the one whose FlipDone clears the label,
+                // the wait cannot end) and no compute submission that arrives meanwhile.
+                static const bool vo_poll = [] {
+                    const char* env = std::getenv("LBPPC_VO_WAIT_POLL");
+                    return env && env[0] == '1';
+                }();
+                if (!vo_poll && vo_port->IsVoLabel(wait_addr) &&
                     num_submits == mapped_queues[GfxQueueId].submits.size()) {
                     if (rasterizer) {
                         rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
+                    }
+                    // lbppc: the watchdog names this sleep (LbppcCpWatch); nothing is noted when met.
+                    LbppcCpWatch::Scope watch{GfxQueueId};
+                    if (!wait_reg_mem->Test(regs.reg_array)) {
+                        watch.Start(LbppcCpWatch::Kind::VoLabel, 1,
+                                    wait_reg_mem->Address<u64>(), wait_reg_mem->ref,
+                                    wait_reg_mem->mask, u32(wait_reg_mem->function.Value()));
                     }
                     vo_port->WaitVoLabel([&] { return wait_reg_mem->Test(regs.reg_array); });
                     break;
@@ -1650,7 +1697,15 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 }
                 // Else the value may come from a fence that thread has yet to write: let it
                 // catch up before yielding to other queues.
+                LbppcCpWatch::Scope watch{GfxQueueId};
                 while (!wait_reg_mem->Test(regs.reg_array)) {
+                    watch.Start(LbppcCpWatch::Kind::WaitRegMem, u32(wait_reg_mem->mem_space.Value()),
+                                wait_reg_mem->mem_space.Value() ==
+                                        PM4CmdWaitRegMem::MemSpace::Memory
+                                    ? wait_reg_mem->Address<u64>()
+                                    : u64(wait_reg_mem->Reg()),
+                                wait_reg_mem->ref, wait_reg_mem->mask,
+                                u32(wait_reg_mem->function.Value()));
                     if (rasterizer && !rasterizer->DrawPipeIdle()) {
                         rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
                         continue;
@@ -1822,6 +1877,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
         }
 
         const PM4ItOpcode opcode = header->type3.opcode;
+        LbppcCpWatch::last_opcode[1].store(static_cast<u32>(opcode), std::memory_order_relaxed);
         // lbppc diagnostics (#43): LBPPC_DISPATCH_LOG: the compute queue's packets (opcode numbers), the first 300
         // and then a count by opcode every 20,000.
         {
@@ -1948,7 +2004,9 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
                 break;
             }
             const PM4CmdRewind* rewind = reinterpret_cast<const PM4CmdRewind*>(header);
+            LbppcCpWatch::Scope watch{vqid + 1};
             while (!rewind->Valid()) {
+                watch.Start(LbppcCpWatch::Kind::Rewind, 1, reinterpret_cast<u64>(rewind), 0, 0, 0);
                 YIELD_ASC(vqid);
             }
             break;
@@ -2063,7 +2121,10 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             if (mem_semaphore->IsSignaling()) {
                 mem_semaphore->Signal();
             } else {
+                LbppcCpWatch::Scope watch{vqid + 1};
                 while (!mem_semaphore->Signaled()) {
+                    watch.Start(LbppcCpWatch::Kind::MemSemaphore, 1, reinterpret_cast<u64>(header), 0,
+                                0, 0);
                     YIELD_ASC(vqid);
                 }
                 mem_semaphore->Decrement();
@@ -2102,7 +2163,14 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             // blocking in a drain. Only a wait that lasts (> 1 ms) drains, in case the value
             // depends on work only a drained pipe finishes.
             const auto wait_start = std::chrono::steady_clock::now();
+            LbppcCpWatch::Scope watch{vqid + 1};
             while (!wait_reg_mem->Test(regs.reg_array)) {
+                watch.Start(LbppcCpWatch::Kind::WaitRegMem, u32(wait_reg_mem->mem_space.Value()),
+                            wait_reg_mem->mem_space.Value() == PM4CmdWaitRegMem::MemSpace::Memory
+                                ? wait_reg_mem->Address<u64>()
+                                : u64(wait_reg_mem->Reg()),
+                            wait_reg_mem->ref, wait_reg_mem->mask,
+                            u32(wait_reg_mem->function.Value()));
                 if (rasterizer && !rasterizer->DrawPipeIdle() &&
                     (drain_all || std::chrono::steady_clock::now() - wait_start >
                                       std::chrono::milliseconds(1))) {
@@ -2278,6 +2346,162 @@ void Liverpool::SubmitAsc(u32 gnm_vqid, std::span<const u32> acb) {
     ++num_submits;
     work_retired = false;
     submit_cv.notify_one();
+}
+
+// lbppc: the freeze watchdog. Reads only atomics, try-locks, and guest memory through the backing view: it
+// never waits on the command thread or a guest thread, so it reports while they are stuck.
+void Liverpool::WatchReport(std::FILE* out, double stuck_seconds) {
+    namespace W = LbppcCpWatch;
+    const u64 now = W::NowNs();
+    const auto ago = [now](u64 ns) { return ns && now > ns ? (now - ns) / 1e9 : 0.0; };
+    std::string text = fmt::format(
+        "CP watchdog: a wait has lasted {:.1f} s (LBPPC_CP_WATCHDOG; a freeze if it does not end)\n",
+        stuck_seconds);
+    static const char* const kinds[] = {"-", "WAIT_REG_MEM", "VideoOut label (thread asleep)",
+                                        "MEM_SEMAPHORE", "REWIND"};
+    for (u32 q = 0; q < W::NumSlots; ++q) {
+        const auto& s = W::slots[q];
+        const u64 start = s.start_ns.load(std::memory_order_acquire);
+        if (!start) {
+            continue;
+        }
+        const u32 kind = s.kind.load(std::memory_order_relaxed);
+        const u32 mem = s.mem.load(std::memory_order_relaxed);
+        const u64 addr = s.addr.load(std::memory_order_relaxed);
+        const u32 ref = s.ref.load(std::memory_order_relaxed);
+        const u32 mask = s.mask.load(std::memory_order_relaxed);
+        const u32 func = s.func.load(std::memory_order_relaxed);
+        const std::string queue = q == GfxQueueId ? std::string{"graphics"}
+                                                  : fmt::format("compute vqid {}", q - 1);
+        std::string now_value = "?";
+        if (kind == u32(W::Kind::WaitRegMem) || kind == u32(W::Kind::VoLabel)) {
+            u32 value = 0;
+            if (!mem) {
+                value = addr < regs.reg_array.size() ? regs.reg_array[addr] : 0u;
+                now_value = fmt::format("{:#x} (register {:#x})", value, addr);
+            } else if (vo_port && vo_port->IsVoLabel(reinterpret_cast<const u64*>(addr))) {
+                value = *reinterpret_cast<const volatile u32*>(addr);
+                now_value = fmt::format("{:#x}", value);
+            } else {
+                runtime_memory_read_backing(addr, &value, sizeof(value));
+                now_value = fmt::format("{:#x}", value);
+            }
+            const u32 v = value & mask;
+            const bool met = func == 0 || (func == 1 && v < ref) || (func == 2 && v <= ref) ||
+                             (func == 3 && v == ref) || (func == 4 && v != ref) ||
+                             (func == 5 && v >= ref) || (func == 6 && v > ref);
+            now_value += fmt::format(", masked {:#x}: test {}", v, met ? "MET" : "unmet");
+        }
+        text += fmt::format("  {}: {} at {:#x}: wants (value & {:#x}) {} {:#x}; now {}; waiting {:.1f} s "
+                            "(unmet waits on this queue: {})\n",
+                            queue, kinds[kind < 5 ? kind : 0], addr, mask, W::FunctionName(func), ref,
+                            now_value, ago(start), s.waits.load(std::memory_order_relaxed));
+    }
+    static const char* const sites[] = {"packets", "a command from another thread (fault, flip...)",
+                                        "end of submission (draw pipe drain, deferred labels, flush)",
+                                        "idle"};
+    const u32 site = W::site.load(std::memory_order_relaxed);
+    text += fmt::format("  command thread: {}; last packet: graphics op {:#x}, compute op {:#x}; "
+                        "heartbeat {}\n",
+                        sites[site < 4 ? site : 0], W::last_opcode[0].load(std::memory_order_relaxed),
+                        W::last_opcode[1].load(std::memory_order_relaxed),
+                        W::heartbeat.load(std::memory_order_relaxed));
+    std::string depths;
+    for (u32 q = 0; q < num_mapped_queues && q < NumTotalQueues; ++q) {
+        auto& queue = mapped_queues[q];
+        std::unique_lock lock{queue.m_access, std::try_to_lock};
+        depths += lock.owns_lock() ? fmt::format(" {}:{}", q, queue.submits.size())
+                                   : fmt::format(" {}:busy", q);
+    }
+    text += fmt::format("  queued: submissions {} (per queue{}), commands {}, submit_done {}, "
+                        "work_retired {}\n",
+                        num_submits.load(), depths, num_commands.load(), submit_done.load(),
+                        work_retired.load());
+    const u64 gate_start = W::gate_wait_start_ns.load(std::memory_order_relaxed);
+    static const char* const callers[] = {"-", "sceGnmSubmitCommandBuffers",
+                                          "sceGnmSubmitAndFlipCommandBuffers", "sceGnmSubmitDone",
+                                          "sceGnmDingDong"};
+    const u32 caller = W::gate_wait_caller.load(std::memory_order_relaxed);
+    text += fmt::format("  guest: submit gate last closed {:.1f} s ago; {}; gate releases by timeout {}; "
+                        "threads waiting on a command {} (since {:.1f} s)\n",
+                        ago(W::gate_set_ns.load(std::memory_order_relaxed)),
+                        gate_start ? fmt::format("a thread waits in it in {} for {:.1f} s",
+                                                 callers[caller < 5 ? caller : 0], ago(gate_start))
+                                   : std::string{"no thread waits in it"},
+                        W::gate_timeouts.load(std::memory_order_relaxed),
+                        W::command_waiters.load(std::memory_order_relaxed),
+                        W::command_waiters.load(std::memory_order_relaxed)
+                            ? ago(W::command_wait_start_ns.load(std::memory_order_relaxed))
+                            : 0.0);
+    std::string labels;
+    s32 pending = -1;
+    if (vo_port) {
+        pending = vo_port->flip_status.flip_pending_num;
+        for (u32 i = 0; i < 16; ++i) {
+            if (vo_port->buffer_slots[i].group_index >= 0) {
+                labels += fmt::format(" {}={}", i, vo_port->buffer_labels[i]);
+            }
+        }
+    }
+    text += fmt::format("  flips: guest {}, submitted {}, done {}; pending {}; buffer labels{}\n",
+                        g_lbp3_guest_flips.load(), g_lbp3_flips_submitted.load(),
+                        g_lbp3_flips_done.load(), pending, labels.empty() ? " -" : labels);
+    std::fputs(text.c_str(), out);
+    std::fflush(out);
+}
+
+void Liverpool::WatchLoop(std::stop_token stoken, u32 seconds) {
+    Common::SetCurrentThreadName("lbppc:CpWatch");
+    namespace W = LbppcCpWatch;
+    const u64 limit = u64(seconds) * 1'000'000'000ull;
+    u64 last_beat = W::heartbeat.load(std::memory_order_relaxed);
+    u64 beat_change = W::NowNs();
+    u64 episode_start = 0;
+    int reports = 0;
+    while (!stoken.stop_requested()) {
+        for (int i = 0; i < 5 && !stoken.stop_requested(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        if (stoken.stop_requested()) {
+            break;
+        }
+        const u64 now = W::NowNs();
+        const u64 beat = W::heartbeat.load(std::memory_order_relaxed);
+        if (beat != last_beat) {
+            last_beat = beat;
+            beat_change = now;
+        }
+        const auto since = [now](u64 ns) { return ns && now > ns ? now - ns : u64{0}; };
+        u64 longest = 0;
+        for (const auto& s : W::slots) {
+            longest = std::max(longest, since(s.start_ns.load(std::memory_order_acquire)));
+        }
+        longest = std::max(longest, since(W::gate_wait_start_ns.load(std::memory_order_relaxed)));
+        if (W::command_waiters.load(std::memory_order_relaxed)) {
+            longest = std::max(longest, since(W::command_wait_start_ns.load(std::memory_order_relaxed)));
+        }
+        // The command thread itself not turning (a drain, a deferred label, a GPU wait) while work is queued.
+        if ((num_submits || num_commands) &&
+            W::site.load(std::memory_order_relaxed) != u32(W::Site::Idle)) {
+            longest = std::max(longest, since(beat_change));
+        }
+        if (longest >= limit) {
+            if (!episode_start) {
+                episode_start = now - longest;
+            }
+            // Once at the limit, once more at six times it (did anything move in between?).
+            if (reports == 0 || (reports == 1 && longest >= 6 * limit)) {
+                ++reports;
+                WatchReport(stdout, longest / 1e9);
+            }
+        } else if (reports) {
+            std::printf("CP watchdog: the wait reported ended after %.1f s\n",
+                        (now - episode_start) / 1e9);
+            std::fflush(stdout);
+            reports = 0;
+            episode_start = 0;
+        }
+    }
 }
 
 } // namespace AmdGpu
