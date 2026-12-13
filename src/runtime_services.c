@@ -318,6 +318,7 @@ DIALOG(profile,3) DIALOG(commerce,4)
  * OrbisSaveDataDialogParam: BaseParam (48), size, mode @52, dispType @56, items @72, userData @112. SaveDialogItems:
  * userId @0, titleId @8, dirName @16 (32-byte names), dirNameNum @24, newItem @32. */
 #define SAVE_MODE_LIST 1
+#define SAVE_MODE_PROGRESS_BAR 5
 #define SAVE_RESULT_CANCELED 1
 static struct {
     uint32_t mode, result;
@@ -350,6 +351,16 @@ static ABI int32_t save_init(void) { return dialog_init(2); }
 static ABI int32_t save_term(void) { save_dialog.choosing=0; return dialog_term(2); }
 static ABI int32_t save_open(const unsigned char *p) {
     memset(&save_dialog,0,sizeof(save_dialog));
+    if (p && dialogs[2].initialized) {
+        uint32_t mode; memcpy(&mode,p+52,4);
+        if (mode==SAVE_MODE_PROGRESS_BAR) {
+            /* Ticket #145: the game opens the progress bar, waits for it to be RUNNING, does the copy (profile
+             * backup, import), then closes it. Finishing it at once made the game open it again forever. */
+            printf("Runtime: SaveDataDialog progress bar opened; running until the game closes it\n");
+            dialogs[2].status=2;
+            return 0;
+        }
+    }
     if (!p || !dialogs[2].initialized || !save_chooser_on()) return dialog_open(2);
     memcpy(&save_dialog.mode,p+52,4);
     memcpy(&save_dialog.user_data,p+112,8);
@@ -402,6 +413,11 @@ static ABI int32_t save_status(void) {
         }
     }
     return dialog_status(2);
+}
+/* sceSaveDataDialogClose (runtime_extra.c): a running progress bar finishes. The list (running while the player
+ * chooses) is left to the player. */
+void runtime_save_dialog_close(void) {
+    if (dialogs[2].initialized && dialogs[2].status==2 && !save_dialog.choosing) dialogs[2].status=3;
 }
 /* sceSaveDataDialogGetResult (runtime_extra.c): 1 when the list answered (OrbisSaveDataDialogResult: mode, result,
  * buttonId, dirName* @16, param* @24, userData @32), 0 when the dialog finished without it (LBPPC's answer). */

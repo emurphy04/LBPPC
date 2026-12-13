@@ -163,6 +163,8 @@ static ABI int32_t error_dialog_open(const int32_t *param) {
 static ABI int32_t dialog_ready(void) { return 1; }
 typedef struct { int32_t mode, result, button; uint8_t rest[60]; } SaveDialogResult;
 int runtime_save_dialog_result(unsigned char *out); /* runtime_services.c (merge M-R8: the save list) */
+void runtime_save_dialog_close(void); /* runtime_services.c: a progress bar runs until closed (ticket #145) */
+static ABI int32_t save_dialog_close(const void *param) { (void)param; runtime_save_dialog_close(); return ORBIS_OK; }
 static ABI int32_t save_dialog_result(SaveDialogResult *result) {
     if (result && runtime_save_dialog_result((unsigned char *)result)) return ORBIS_OK; /* the list's answer */
     if (result) { result->result=0; result->button=0; }
@@ -1142,7 +1144,7 @@ static const RuntimeExport exports[]={
     {"sceCompanionHttpdRegisterRequestCallback2",ok_void},
     {"sceErrorDialogInitialize",ok_void}, {"sceErrorDialogOpen",error_dialog_open}, {"sceErrorDialogTerminate",ok_void},
     {"sceErrorDialogUpdateStatus",dialog_finished},
-    {"sceSaveDataDialogClose",ok_void}, {"sceSaveDataDialogGetResult",save_dialog_result},
+    {"sceSaveDataDialogClose",save_dialog_close}, {"sceSaveDataDialogGetResult",save_dialog_result},
     {"sceSaveDataDialogIsReadyToDisplay",dialog_ready}, {"sceSaveDataDialogProgressBarSetValue",ok_void},
     {"sceSaveDataCheckBackupData",save_no_backup}, {"sceSaveDataRestoreBackupData",save_no_backup},
     {"sceSaveDataUmountWithBackup",save_umount_with_backup},
