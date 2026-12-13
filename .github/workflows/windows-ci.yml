@@ -81,7 +81,7 @@ jobs:
 
       - name: Python tests
         run: |
-          for t in tests/test_save_backup.py tests/test_lbp3_ini_import.py tests/test_game_files.py tests/test_lbp3_compat.py tests/test_frame_rate_env.py tests/test_local_players_env.py tests/test_settings_menu.py tests/test_trophy_key.py tests/test_launcher_ini_sync.py tests/test_upscaling_env.py tests/test_upscaling_choice.py; do
+          for t in tests/test_save_backup.py tests/test_lbp3_ini_import.py tests/test_game_files.py tests/test_lbp3_compat.py tests/test_frame_rate_env.py tests/test_local_players_env.py tests/test_settings_menu.py tests/test_trophy_key.py tests/test_launcher_ini_sync.py tests/test_upscaling_env.py tests/test_upscaling_choice.py tests/test_cpu_compat.py; do
             python -I "$t" || exit 1
           done
 
@@ -104,6 +104,6 @@ jobs:
           persist-credentials: false
       - name: Python tests
         run: |
-          for t in tests/test_save_backup.py tests/test_lbp3_ini_import.py tests/test_game_files.py tests/test_lbp3_compat.py tests/test_frame_rate_env.py tests/test_local_players_env.py tests/test_settings_menu.py tests/test_trophy_key.py tests/test_launcher_ini_sync.py tests/test_upscaling_env.py tests/test_upscaling_choice.py; do
+          for t in tests/test_save_backup.py tests/test_lbp3_ini_import.py tests/test_game_files.py tests/test_lbp3_compat.py tests/test_frame_rate_env.py tests/test_local_players_env.py tests/test_settings_menu.py tests/test_trophy_key.py tests/test_launcher_ini_sync.py tests/test_upscaling_env.py tests/test_upscaling_choice.py tests/test_cpu_compat.py; do
             python3 -I "$t" || exit 1
           done

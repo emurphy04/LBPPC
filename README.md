@@ -45,6 +45,7 @@ shut down.
 - **Make a report** packs everything a bug report needs into one zip, without your password or Windows user name.
 - **An in-game menu** (Insert, L3 + R3 on a controller, or PC Settings in the pause menu): frame rate, display,
   controls, stats, trophies and capture, without leaving the game.
+- **Alt+Enter** switches between a window and fullscreen while you play.
 
 ## Getting started
 
