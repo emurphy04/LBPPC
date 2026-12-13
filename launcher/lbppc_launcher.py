@@ -251,17 +251,17 @@ _FILES_CHECKED = {}  # game folder: the quick file check's result (checked once 
 def quick_files(root, update=None):
     key = f'{root}|{update or ""}'
     if key not in _FILES_CHECKED:
-        try:
-            _FILES_CHECKED[key] = game_files.check(root, update=update)
-        except (OSError, ValueError):
-            _FILES_CHECKED[key] = None  # no file list (a development checkout without it): not checked
+        # None: not checked (no file list in a development checkout, or a fault in the checker: never a reason to
+        # stop the player).
+        _FILES_CHECKED[key] = game_files.check_safely(root, update=update)[0]
     return _FILES_CHECKED[key]
 
 
 def check_game(folder, update=None):
-    """(state, description) of a game folder: 'ready', 'warn' (playable, but files are missing or the wrong size),
-    'setup' (Set up... fixes it) or 'missing' (scripts/game_setup.py, scripts/game_files.py). `update`: the update's
-    own folder (shadPS4's layout), read over the game; else the one beside the game is looked for."""
+    """(state, description) of a game folder: 'ready', 'warn' (playable, but the file check found a problem: its
+    headline and FC- code, the rest in Set up), 'setup' (Set up... fixes it) or 'missing' (scripts/game_setup.py,
+    scripts/game_files.py). `update`: the update's own folder (shadPS4's layout), read over the game; else the one
+    beside the game is looked for."""
     if not folder:
         return 'missing', t("Choose your game's folder, or click Set up... to be walked through it.")
     state, text = game_setup.status(folder, update or None)
@@ -269,8 +269,8 @@ def check_game(folder, update=None):
         game = game_setup.Folder(folder)
         extra = game_setup.separate_update(game, update or None) if game.version != game_setup.VERSION else None
         files = quick_files(game.root or folder, extra)
-        if files and not files.ok:
-            return 'warn', files.summary(False)
+        if files and files.severity in ('block', 'warn'):
+            return 'warn', files.short()
     dlc = len(game_setup.installed_dlc(USER)) if state == 'ready' else 0
     return state, text + (t(', with {count} DLC', count=dlc) if dlc else '')
 
@@ -607,7 +607,8 @@ def scrub_old_logs(settings, friends=None):
 
 def make_report(friends=None):
     """A zip for a bug report: the last game logs, the settings and input files, without the player's details
-    (scripts/log_privacy.py: names, IP addresses, the Windows user; the password left out); no game files. Returns
+    (scripts/log_privacy.py: names, IP addresses, the Windows user; the password left out), and the game files'
+    check (file_check.json: names, sizes and FC- codes, never their contents). Returns
     its path."""
     import time
     import zipfile
@@ -630,7 +631,30 @@ def make_report(friends=None):
             if source.is_file():
                 archive.writestr(name, scrub.text(source.read_text(encoding='utf-8', errors='replace')))
         archive.writestr('launcher.json', scrub.text(json.dumps(settings, indent=2)))
+        archive.writestr('file_check.json', scrub.text(json.dumps(file_check_report(settings), indent=1, default=str)))
     return path
+
+
+def file_check_report(settings):
+    """The game files' check for a report (scripts/game_files.py Result.to_dict: every outcome code and problem
+    file, machine-readable): the last full check of the chosen game when there was one, else a quick check now."""
+    folder = (settings.get('game') or '').strip()
+    if not folder:
+        return {'checked': False, 'why': 'no game folder chosen'}
+    try:
+        game = game_setup.Folder(folder)
+        if not game.root:
+            return {'checked': False, 'why': 'no game found in the chosen folder'}
+        update = settings.get('update') or None
+        extra = game_setup.separate_update(game, update) if game.version != game_setup.VERSION else None
+        result = _FILES_CHECKED.get(f'{game.root}|{extra or ""}')
+        if result is None:
+            result, error = game_files.check_safely(game.root, update=extra)
+            if result is None:
+                return {'checked': False, 'why': error}
+        return result.to_dict()
+    except Exception as error:  # noqa: BLE001 - a report is made whatever the check does
+        return {'checked': False, 'why': f'{type(error).__name__}: {error}'}
 
 
 def activate(window):
@@ -1032,10 +1056,14 @@ class SetupWizard(BetaNotice):
         self.go = Tab(scene, t('Set up'), self.start, self.W - 30, self.buttons_y, 'e', size=16)
         self.files_button = Tab(scene, t('Check files'), self.check_files, 30, self.buttons_y, 'w', size=14, tilt=-2,
                                 fill=BLURPLE)
+        # The file check's whole result in English (every outcome code and file), for a help post.
+        self.copy_button = Tab(scene, t('Copy details'), self.copy_details, self.files_button.right + 10,
+                               self.buttons_y, 'w', size=12, tilt=1, fill=theme.GREY)
         self.cancel = Tab(scene, t('Cancel'), self.close, self.go.cx - self.go.width / 2 - 16, self.buttons_y, 'e',
                           size=15, fill=theme.GREY)
-        self.tabs += [self.go, self.cancel, self.files_button]
+        self.tabs += [self.go, self.cancel, self.files_button, self.copy_button]
         self.check_after = None
+        self.last_files = None  # the last full file check (Copy details)
         self.check()
         self.present()
 
@@ -1113,8 +1141,9 @@ class SetupWizard(BetaNotice):
                     t(' (in {folder})', folder=inner) if inner else ''), GOOD
                 if key == 'game' and folder.version == game_setup.VERSION:  # set up already: its files checked
                     files = quick_files(folder.root)
-                    if files and not files.ok:
-                        note, colour = files.summary(False), WARN
+                    if files and files.severity in ('block', 'warn'):
+                        # The headline and code here; what to do is in the summary below (the plan's SetupError).
+                        note, colour = files.outcome().line(), WARN
                 self.note(key, note, colour)
         # DLC: each one found by its label (LBPDLCSONYCO0001), or why the folder isn't DLC.
         if not dlc_text:
@@ -1140,8 +1169,10 @@ class SetupWizard(BetaNotice):
             if plan:
                 plan.check_space()
                 self.plan = plan
-                self.scene.itemconfigure(self.summary, text=plan.summary() + ('.' if plan.steps else ''),
-                                         fill=TEXT if plan.steps else GOOD)
+                warning = plan.files if plan.files and plan.files.severity == 'warn' else None
+                self.scene.itemconfigure(self.summary, text=(warning.text() + '\n' if warning else '') +
+                                         plan.summary() + ('.' if plan.steps else ''),
+                                         fill=WARN if warning else TEXT if plan.steps else GOOD)
             else:
                 self.scene.itemconfigure(self.summary, text=t('Choose your game folder to begin.'), fill=MUTED)
         except game_setup.SetupError as error:
@@ -1178,13 +1209,11 @@ class SetupWizard(BetaNotice):
         events = queue.Queue()
 
         def work():
-            try:
-                result = game_files.check(game.root, full=True, update=update,
-                                          progress=lambda d, total: events.put((d, total)),
-                                          cancelled=lambda: self.stop_requested)
-                events.put(('done', result))
-            except (OSError, ValueError) as error:
-                events.put(('done', error))
+            # Never left hanging: anything the check raises ends it with its FC-99 words.
+            result, error = game_files.check_safely(game.root, full=True, update=update,
+                                                    progress=lambda d, total: events.put((d, total)),
+                                                    cancelled=lambda: self.stop_requested)
+            events.put(('done', RuntimeError(error) if error else result))
         threading.Thread(target=work, daemon=True).start()
 
         def pump():
@@ -1205,10 +1234,12 @@ class SetupWizard(BetaNotice):
                     if result is None:
                         text, colour = t('File check stopped.'), WARN
                     elif isinstance(result, Exception):
-                        text, colour = t('The files could not be checked: {error}', error=result), ERROR
+                        text, colour = game_files.failed_text(str(result)), ERROR
                     else:
                         _FILES_CHECKED[f'{game.root}|{update or ""}'] = result
-                        text, colour = result.summary(True), GOOD if result.ok else ERROR
+                        self.last_files = result
+                        text, colour = result.text(), {'block': ERROR, 'warn': WARN,
+                                                       'unchecked': WARN}.get(result.severity, GOOD)
                     self.scene.itemconfigure(self.summary, text=text, fill=colour)
                     return
                 last = event
@@ -1220,6 +1251,38 @@ class SetupWizard(BetaNotice):
                                                                          percent=done * 100 // max(total, 1)))
             self.window.after(100, pump)
         self.window.after(100, pump)
+
+    def copy_details(self):
+        """The file check's result for support (game_files.Result.copy_text: every outcome code, file and diagnosis,
+        in English) onto the clipboard: the last full check of this folder, else a quick check now."""
+        if self.running:
+            return
+        game = game_setup.Folder(self.folders['game'].get().strip())
+        if not game.root:
+            self.scene.itemconfigure(self.summary, text=t('Choose your game folder to begin.'), fill=WARN)
+            return
+        update_text = self.folders['update'].get().strip()
+        update = (game_setup.separate_update(game, update_text or None)
+                  if game.version != game_setup.VERSION else None)
+        result = getattr(self, 'last_files', None)
+        if not result or result.game != str(game.root) or result.update != str(update or ''):
+            result, error = game_files.check_safely(game.root, update=update)
+            if not result:
+                text = game_files.failed_text(error, game_files.english)
+            else:
+                text = result.copy_text()
+        else:
+            text = result.copy_text()
+        try:  # without the player's details (a Windows user name in a path in an error), as in a report
+            text = report_scrubber(self.launcher.settings).text(text)
+        except Exception:  # noqa: BLE001 - copying must still work
+            pass
+        try:
+            self.window.clipboard_clear()
+            self.window.clipboard_append(text)
+        except tk.TclError:
+            return
+        self.scene.itemconfigure(self.summary, text=t('Details copied: paste them into your help post.'), fill=GOOD)
 
     def go_text(self, text):
         """The main button's label: Set up, Use this folder (nothing to do), or Done."""
