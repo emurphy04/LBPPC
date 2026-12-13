@@ -1805,7 +1805,7 @@ static volatile uint8_t *call_phase;
  * 0 drew a haze). The simulation steps once per pass at every frame rate.
  * The extra frames then draw the last real frame's fluid data. The fluid system allocates it every present from the
  * frame's transient allocator (0x414b00 at 0x452075: the gas particle buffer, count x 32 bytes used; at 0x4520be: five
- * 0xa0000 buffers of 16-bit index lists, (count x 5 + 63) & ~63 entries each) and hands it to the draw passes (0x4537f0,
+ * 0xa0000 buffers of 16-bit index lists, (count x 5 + 63) & ~63 entries written each, count x 5 drawn) and hands it to the draw passes (0x4537f0,
  * 0x453a90, 0x4547c0 -> 0x4536c0) only through globals: the count 0x133d1bc, the buffer's 32-bit offset 0x133d1c0
  * (pointer - allocator base + [allocator+8], mapped back by 0x57b80), the table 0x133b470 (5 x {0, offset, pointer}),
  * and the previous call's copies 0x133d1c4/c8 and 0x133b4c0 (the depth pass). The allocator hands that memory to a later
@@ -1865,7 +1865,11 @@ static void fl_take_copy(void) {
         if (RD32(fl_label) != 1) { if (++fl_late <= 3) printf("LBPPC FLUID60: the fluid jobs did not finish in 30 ms: not copied%c", 10); return; }
     }
     const uint32_t gsize = (fl_count * 32 + 0x7f) & ~0x7fu;          /* count x 32-byte particles */
-    const uint32_t tsize = (fl_count * 64 + 0xff) & ~0xffu;          /* > (count x 5 + 63) 16-bit indices */
+    /* Each index table: the jobs 0x451b66.. write (count x 5 + 63) & ~63 16-bit entries; the draw (0x4536c0, 16-bit
+     * index size) reads count x 5. Rounded to 0x100 so the tables keep their alignment in the copy, and never more than
+     * one table's 0xa0000 (the last table ends the game's 0x320000 allocation). */
+    uint32_t tsize = ((((fl_count * 5 + 63) & ~63u) * 2) + 0xff) & ~0xffu;
+    if (tsize > FL_TABLE_STRIDE) tsize = FL_TABLE_STRIDE;
     const size_t need = gsize + (size_t)FL_TABLE_N * tsize;
     if (fl_copy_cap < need) { free(fl_copy); fl_copy = malloc(need); fl_copy_cap = fl_copy ? need : 0; }
     if (!fl_copy) return;
