@@ -477,5 +477,6 @@
  "{count} named with other capital letters": "z inną wielkością liter: {count}",
  "Rename them as the game names them, or extract with a tool that keeps the names.": "Zmień ich nazwy na takie, jakich używa gra, albo rozpakuj narzędziem, które zachowuje nazwy.",
  "Extract the game and the 1.28 update again.": "Rozpakuj ponownie grę i aktualizację 1.28.",
- "No eboot.bin in this folder. \"{name}\" is one part of a download that Google Drive split into several zip files: extract all the parts into the same folder, then choose the folder with eboot.bin inside.": "Brak pliku eboot.bin w tym folderze. „{name}” to jedna z części pobrania, które Dysk Google podzielił na kilka plików zip: wypakuj wszystkie części do tego samego folderu, a potem wybierz folder z plikiem eboot.bin."
+ "No eboot.bin in this folder. \"{name}\" is one part of a download that Google Drive split into several zip files: extract all the parts into the same folder, then choose the folder with eboot.bin inside.": "Brak pliku eboot.bin w tym folderze. „{name}” to jedna z części pobrania, które Dysk Google podzielił na kilka plików zip: wypakuj wszystkie części do tego samego folderu, a potem wybierz folder z plikiem eboot.bin.",
+ "Word suggestions": "Podpowiedzi słów"
 }

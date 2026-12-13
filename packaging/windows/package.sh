@@ -77,6 +77,8 @@ cp -r scripts "$dest/"
 # for newer Intel CPUs and Wine is skipped without a word.
 cp -r patches "$dest/"
 cp tools/shadnet_account.py tools/refresh_account.py "$dest/tools/"
+# The on-screen keyboard's English word list with its licence notice (data/osk/NOTICE.md), beside bin/.
+mkdir -p "$dest/data" && cp -r data/osk "$dest/data/"
 cp run.py input.ini LICENSE LICENSE-GPL-2.0 README.md "$dest/"
 # Test builds (0.1.6-beta1): the test switches, every line off (run.py reads beta.env beside lbppc.ini).
 [[ $version == *-* ]] && cp packaging/beta.env "$dest/"
@@ -109,7 +111,7 @@ binaries=("$(cygpath -w "$dest/LBPPC.exe")" "$(cygpath -w "$dest/bin/LBPPC-Game.
 [[ -f $dest/bin/lbppc_dlss.dll ]] && binaries+=("$(cygpath -w "$dest/bin/lbppc_dlss.dll")")
 texts=()
 while IFS= read -r -d '' f; do texts+=("$(cygpath -w "$f")"); done < <(
-    find "$dest/run.py" "$dest/scripts" "$dest/tools" "$dest/patches" "$dest/docs" "$dest"/*.md "$dest"/*.ini \
+    find "$dest/run.py" "$dest/scripts" "$dest/tools" "$dest/patches" "$dest/docs" "$dest/data" "$dest"/*.md "$dest"/*.ini \
          "$dest"/*.env -type f -print0 2>/dev/null)
 scan() { out/pyenv/Scripts/python.exe "$(cygpath -w "$PWD/packaging/scan_local_paths.py")" "$@"; }
 if ! { scan "${mine[@]}" --needle msys64 --needle /clang64/ --allow 'D:/W/B/src/' "${binaries[@]}" &&

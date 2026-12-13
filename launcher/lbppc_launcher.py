@@ -3901,7 +3901,7 @@ class ControlsPage:
         # merge M-R11: Controllers (lbppc.ini, the in-game menu's Controls and Players pages' names): background input,
         # the Create mouse, motion sensitivity. Each player's controller needs the connected ones: in the game.
         cy0 = y + mouse_h + 12
-        pads_h = 44 + 3 * 38 + 40  # three switches, a two-line hint
+        pads_h = 44 + 4 * 38 + 40  # four switches, a two-line hint
         scene.image('panel:pads', theme.panel(w, pads_h, t('Controllers')), x, cy0)
         self.pads_status = launcher.text(x + 22, cy0 + pads_h - 42, t(LO.CONTROLLERS_HINT), HINT_FONT, MUTED, 'nw',
                                          width=w - 44)

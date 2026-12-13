@@ -478,3 +478,4 @@
 476|Nimeä ne niin kuin peli ne nimeää, tai pura työkalulla, joka säilyttää nimet.
 477|Pura peli ja päivitys 1.28 uudelleen.
 478|Tässä kansiossa ei ole eboot.bin-tiedostoa. "{name}" on yksi osa latauksesta, jonka Google Drive jakoi useaan zip-tiedostoon: pura kaikki osat samaan kansioon ja valitse sitten kansio, jossa eboot.bin on.
+655|Sanaehdotukset

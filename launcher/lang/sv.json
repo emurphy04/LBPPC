@@ -477,5 +477,6 @@
  "{count} named with other capital letters": "{count} med andra stora/små bokstäver",
  "Rename them as the game names them, or extract with a tool that keeps the names.": "Byt namn på dem så som spelet kallar dem, eller packa upp med ett verktyg som behåller namnen.",
  "Extract the game and the 1.28 update again.": "Packa upp spelet och uppdatering 1.28 igen.",
- "No eboot.bin in this folder. \"{name}\" is one part of a download that Google Drive split into several zip files: extract all the parts into the same folder, then choose the folder with eboot.bin inside.": "Ingen eboot.bin i den här mappen. \"{name}\" är en del av en nedladdning som Google Drive delade upp i flera zip-filer: packa upp alla delar i samma mapp och välj sedan mappen med eboot.bin i."
+ "No eboot.bin in this folder. \"{name}\" is one part of a download that Google Drive split into several zip files: extract all the parts into the same folder, then choose the folder with eboot.bin inside.": "Ingen eboot.bin i den här mappen. \"{name}\" är en del av en nedladdning som Google Drive delade upp i flera zip-filer: packa upp alla delar i samma mapp och välj sedan mappen med eboot.bin i.",
+ "Word suggestions": "Ordförslag"
 }

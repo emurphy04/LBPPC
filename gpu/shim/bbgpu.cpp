@@ -4,6 +4,7 @@
 #include "bbport_settings.h"
 #include "bbport_copy.h"
 #include "bbport_invite.h"
+#include "osk_overlay.h"
 #ifndef _WIN32
 #include <sys/resource.h>
 #endif
@@ -16,6 +17,7 @@
 #include "video_core/cache_storage.h"
 #include "video_core/renderdoc.h"
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <chrono>
@@ -440,26 +442,60 @@ extern "C" int bbgpu_audio_muted(void) {
     return g_window && BbSettings::Get().mute_unfocused && !g_window->IsFocused() ? 1 : 0;
 }
 
-extern "C" int bbgpu_text_input_begin(const char* initial, const char* prompt) {
-    if (!g_window) return 0;
-    g_window->BeginTextInput(initial ? initial : "", prompt ? prompt : "Text");
-    return 1;
+// The game's text dialog on the on-screen keyboard (osk_overlay.h). The keyboard's answer callback runs under the
+// overlay's lock, so it only stores the answer with its keyboard's id; the game's thread takes it (poll).
+namespace {
+std::mutex keyboard_mutex;
+struct KeyboardAnswer {
+    uint64_t id = 0;
+    int state = 0; // 1 confirmed, 2 cancelled
+    std::u16string text;
+} keyboard_answer;
+
+std::u16string Utf16Text(const uint16_t* text, size_t limit = 2048) {
+    std::u16string out;
+    for (size_t i = 0; text && i < limit && text[i]; ++i) out += char16_t(text[i]);
+    return out;
+}
+} // namespace
+
+extern "C" uint64_t bbgpu_keyboard_show(const BbKeyboardRequest* request) {
+    if (!g_window || !request) return 0;
+    ui::osk::Request r;
+    r.title = Utf16Text(request->title, 128);
+    r.text = Utf16Text(request->text, request->max_length);
+    r.placeholder = Utf16Text(request->placeholder, 128);
+    r.maxLength = request->max_length;
+    r.multiline = request->multiline != 0;
+    r.password = request->password != 0;
+    r.enterLabel = request->enter_label;
+    r.player = request->player;
+    // keyboard_mutex until the id is known: an answer can't be stored for an id not yet set.
+    std::scoped_lock lock{keyboard_mutex};
+    auto id = std::make_shared<uint64_t>(0);
+    *id = ui::osk::Show(std::move(r), [id](const ui::osk::Answer& a) {
+        std::scoped_lock answer_lock{keyboard_mutex};
+        keyboard_answer = {*id, a.confirmed ? 1 : 2, a.text};
+    });
+    return *id;
 }
 
-extern "C" void bbgpu_text_input_finish(int accept) {
-    if (g_window) g_window->FinishTextInput(accept != 0);
-}
-
-extern "C" int bbgpu_text_input_poll(char* out, uint64_t size) {
-    if (!g_window) return 2;
-    std::string text;
-    const int state = g_window->PollTextInput(text);
-    if (size) {
-        const size_t n = std::min<size_t>(text.size(), size - 1);
-        std::memcpy(out, text.data(), n);
-        out[n] = 0;
+extern "C" int bbgpu_keyboard_poll(uint64_t id, uint16_t* out, uint32_t max, uint32_t* length) {
+    std::scoped_lock lock{keyboard_mutex};
+    if (!id || keyboard_answer.id != id || !keyboard_answer.state) return 0;
+    const int state = keyboard_answer.state;
+    const uint32_t n = std::min<uint32_t>(uint32_t(keyboard_answer.text.size()), max);
+    if (state == 1 && out) {
+        std::memcpy(out, keyboard_answer.text.data(), n * sizeof(uint16_t));
+        if (n < max) out[n] = 0;
     }
+    if (length) *length = state == 1 ? n : 0;
+    keyboard_answer = {};
     return state;
+}
+
+extern "C" void bbgpu_keyboard_close(uint64_t id) {
+    ui::osk::Close(id);
 }
 
 extern "C" void bbgpu_mouse_take(BbMouseInput* out) {

@@ -477,5 +477,6 @@
  "{count} named with other capital letters": "{count} com outras maiúsculas",
  "Rename them as the game names them, or extract with a tool that keeps the names.": "Muda-lhes o nome para os nomes do jogo, ou extrai com uma ferramenta que mantenha os nomes.",
  "Extract the game and the 1.28 update again.": "Extrai outra vez o jogo e a atualização 1.28.",
- "No eboot.bin in this folder. \"{name}\" is one part of a download that Google Drive split into several zip files: extract all the parts into the same folder, then choose the folder with eboot.bin inside.": "Não há eboot.bin nesta pasta. \"{name}\" é uma parte de uma transferência que o Google Drive dividiu em vários ficheiros zip: extrai todas as partes para a mesma pasta e depois escolhe a pasta que tem o eboot.bin."
+ "No eboot.bin in this folder. \"{name}\" is one part of a download that Google Drive split into several zip files: extract all the parts into the same folder, then choose the folder with eboot.bin inside.": "Não há eboot.bin nesta pasta. \"{name}\" é uma parte de uma transferência que o Google Drive dividiu em vários ficheiros zip: extrai todas as partes para a mesma pasta e depois escolhe a pasta que tem o eboot.bin.",
+ "Word suggestions": "Sugestões de palavras"
 }
