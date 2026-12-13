@@ -3520,10 +3520,10 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
             fill_buffer = nullptr; // the destination is not identified: keep the dispatch
         }
     }
-    // lbp3 F103 FILLSKIP (LBP3_FILL_SKIP=1): FILLKEEP knows the arena range already holds
+    // lbp3 F103 FILLSKIP (LBPPC_FILL_SKIP=1): FILLKEEP knows the arena range already holds
     // `fill_write` in every dword (the previous frame's fill of the same target, nothing written
     // since: renders never reach the arena with readbacks off). The fill would rewrite the same
-    // bytes, so it is not recorded. LBP3_FILL_SKIP=2: never skips, but checks that claim on the
+    // bytes, so it is not recorded. LBPPC_FILL_SKIP=2: never skips, but checks that claim on the
     // GPU (copies the range back and compares, every 16th candidate; stalls, test only).
     u32 fill_skip_mode = F103FillSkipMode();
     bool fill_skipped = false;
@@ -3538,7 +3538,7 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
         }
         F103FillSkipStats(fill_skipped, exact_size);
     }
-    // lbp3 F113 MASKSKIP (LBP3_F113_MASKSKIP=1): a masked fill the shader would run (the arena's
+    // lbp3 F113 MASKSKIP (LBPPC_F113_MASKSKIP=1): a masked fill the shader would run (the arena's
     // other bits are not one known value) over a range whose masked bits already hold `value`
     // (the same fill ran there and no arena write since): it rewrites the same bytes. Not
     // recorded. =2: recorded, and every 16th candidate is checked on the GPU before it.
@@ -7251,11 +7251,13 @@ u32 Rasterizer::GetGpuCommandProcessorThreadId() {
 namespace Vulkan {
 
 // lbp3 F103 FILLSKIP: see DispatchRecord.
+// lbppc: on by default, as LittleBigPlanet 3 PC 0.1.1's runner set it (LBP3_FILL_SKIP=1; LBPPC's run.py never did).
+// LBPPC_FILL_SKIP=0 off, =2 verify only.
 u32 Rasterizer::F103FillSkipMode() {
     static const u32 mode = [] {
-        const char* env = std::getenv("LBP3_FILL_SKIP");
-        const u32 value = env && (env[0] == '1' || env[0] == '2') ? u32(env[0] - '0') : 0u;
-        std::printf("FillSkip: %s (LBP3_FILL_SKIP, F103)\n",
+        const char* env = std::getenv("LBPPC_FILL_SKIP");
+        const u32 value = !env || !env[0] ? 1u : env[0] == '1' || env[0] == '2' ? u32(env[0] - '0') : 0u;
+        std::printf("FillSkip: %s (LBPPC_FILL_SKIP)\n",
                     value == 1 ? "on" : value == 2 ? "verify only" : "off");
         return value;
     }();
