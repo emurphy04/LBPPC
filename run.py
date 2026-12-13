@@ -315,6 +315,11 @@ def main(argv):
     argv = argv[:1] + list(argv[1:])
     lbp3_compat.report_lbp3_environment()  # LBP3_X -> BB_X / LBPPC_X before anything reads them
     switches_line = load_test_switches()  # before the setup scripts: LBPPC_VOICE_* change what they write
+    # The launcher's "Start once with safe settings" (LBPPC_SAFE_START=1, after the game closed unexpectedly): 30 FPS
+    # and frame generation off for this start, over beta.env's; lbppc.ini isn't changed (scripts/frame_rate_env.py).
+    import frame_rate_env
+    if safe_line := frame_rate_env.safe_start(os.environ):
+        switches_line += '\n' + safe_line
     # The update in a folder of its own, as shadPS4 keeps it: --update <folder>, or the CUSA…-UPDATE / -patch folder
     # beside the game. Its files are read over the game's (scripts/game_view.py, the runtime's --update); the game
     # folder itself is never changed.
