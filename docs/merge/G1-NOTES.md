@@ -2971,3 +2971,68 @@ launches' in ~15k pixels; the stability columns need no reference.) A second DLS
   launch (interior f2f 0.5-0.75 in every setting), no conclusion there.
 - Pause menu and Popit: not affected (no tail in the pause menu; Popit's tail drawn through the new path without
   passes "not redirected").
+
+### LBP camera at Performance / Balanced: the 1280 cutoff (`LBPPC_LBP_CAMERA_SIZE`, 2026-12-13)
+
+**What the cutoff was.** `Rasterizer::LbpRecordMatrix` took draws for `LbpCamera` only into depth targets at least 1280
+wide. It came with the camera itself (4519424, 2026-11-02, "a color and a full-size depth target"), when the game always
+rendered at the launcher's resolution (1280x720 at the least); super resolution (5364455, 2026-11-30) came later. So it
+meant "the full-size scene depth, not a smaller target", and shadow maps are already left out by the colour check. With
+DLSS / FSR at 1080p output, Performance (960x540) and Balanced (1130x636) fell under it: no LBP camera at all, and since
+LbpCamera's scene draws are what start a frame for the upscaler (`OnFrameStart`, `OnDisplayPass`), **no upscale at all**:
+the display pass stretched the render-size picture, no camera motion vectors, no frame generation camera, no UI-after
+path (the "UI f2f 0.001" of the FSR Performance launch above).
+
+**What it protected: nothing seen.** `LBPPC_LBP_CAMERA_TARGETS=1` (new diagnostic) logs, before the size test, every
+depth/colour size and format of draws whose first vertex buffer decomposes as a world-view-projection. In four launches
+(Pod, Pod menu, Prologue map, Newton's Airship walking; DLSS/FSR 3.1 at Performance and Balanced) there was exactly one:
+depth = colour = the render size (960x540 or 1130x636), R8G8B8A8, vs ed24e101 / 8af210a5, ~1M draws. No half-size,
+reflection or other target with a camera matrix.
+
+**New test (`LBPPC_LBP_CAMERA_SIZE`, default 1; `=0` the 1280 cutoff).** The depth target must be exactly the render size
+(`LBPPC_RENDER_RES`, 1920x1080 without it; the same variable the upscaler and src/probe.c use). Smaller targets stay out
+as before at every scale, and at native 4K a 1920-wide half-size target no longer passes. `LBPPC_SR_UI_SWITCH`'s
+`cam=N` overrides it at run time (diagnostics; the switch is now also read at display draws while no frame starts, or
+`cam=0` could not be undone).
+
+**Measurements** (RTX 4090, 1920x1080 output, 30 fps, 4 launches; route Pod menu -> map -> Newton's Airship walking;
+`cam=1;cam=0;cam=1;cam=0` at each stop, 8-frame dumps; Off reference and metrics as above (ana4); numbers only).
+cam=0 is 0.2.0/0.2.1 behaviour (no upscale). In the DLSS Performance launch the switch stuck at cam=0 after the first
+combo (fixed afterwards), so it has one cam=1 Pod sample and no level comparison.
+
+| Pod menu | UI dB | UI edges dB (mad) | UI f2f | px > 4 a frame | rest dB |
+|---|---|---|---|---|---|
+| Off vs Off | 50.8-67.5 | 54.3-68.5 (0.01-0.19) | 0.008-0.017 | 0 | 48.0-62.3 |
+| DLSS Perf, new | 51.4 | 55.3 (0.15) | 0.029 | 14 | 46.4 |
+| DLSS Perf, cutoff (3) | 35.5-36.0 | 25.7-26.0 (8.7-9.2) | 0.038-0.070 | 246-688 | 44.2-44.4 |
+| FSR 3.1 Perf, new (2) | 49.9-51.3 | 51.3-54.5 (0.16-0.22) | 0.018-0.021 | 2-22 | 44.8-45.8 |
+| FSR 3.1 Perf, cutoff (2) | 35.2-35.8 | 25.0-25.7 (9.6-10.1) | 0.029-0.066 | 126-521 | 43.2-44.1 |
+| DLSS Bal, new (2) | 45.1-49.3 | 38.3-38.4 (0.59-0.68) | 0.032-0.058 | 26-452 | 45.1-45.7 |
+| DLSS Bal, cutoff (2) | 36.8-37.4 | 25.4-26.0 (8.6-9.9) | 0.031-0.076 | 238-930 | 42.9-45.0 |
+| FSR 3.1 Bal, new (2) | 48.5-50.1 | 39.4-39.7 (0.56-0.58) | 0.016-0.024 | 3-43 | 43.7-46.3 |
+| FSR 3.1 Bal, cutoff (2) | 37.0-37.3 | 26.3-26.7 (8.1-8.4) | 0.027-0.055 | 148-499 | 44.5-44.7 |
+
+Prologue map (absolute dB low for all: the view differs from the Off launches'): new vs cutoff UI 29.4-30.0 vs
+27.7-28.7 dB, edges 28.6-29.1 vs 24.9-26.8 (mad 5.3-6.3 vs 8.7-11.3), rest 31.8-33.7 vs 30.6-32.4; the ring flickers
+more with the temporal upscalers (FSR 0.39-0.45, DLSS Bal 0.80 a frame) than the plain stretch (0.00): the same order as
+Quality's new default above (FSR 0.36, DLSS 0.95).
+
+Newton's Airship, walking (dumps 9.5 s apart, so the content differs; motion-vector check from the upscaler's own
+inputs: frame t's input warped by its vectors vs frame t-1's input, mean abs diff, against zero vectors):
+
+| Airship | reprojection error with / without vectors | vectors at 1x vs -1x / 2x | shown f2f | shown gradient |
+|---|---|---|---|---|
+| FSR 3.1 Perf, new | 2.12 / 2.20, 1.97 / 2.08 | 2.12 vs 2.40 / 2.29 | 0.99, 0.35 | 1.43, 1.08 |
+| FSR 3.1 Perf, cutoff | (no upscale, no vectors) | | 0.75, 0.24 | 0.92, 0.89 |
+| DLSS Bal, new | 1.93 / 2.09, 2.12 / 2.26 | | 1.10, 0.33 | 1.62, 1.26 |
+| DLSS Bal, cutoff | | | 0.73, 0.28 | 1.07, 1.04 |
+| FSR 3.1 Bal, new | 2.08 / 2.27, 2.01 / 2.12 | | 1.05, 0.42 | 1.52, 1.19 |
+| FSR 3.1 Bal, cutoff | | | 0.92, 1.54 | 1.06, 1.03 |
+
+- The camera is taken in every new-path frame (`lbppc camera:` ~2,330 lines a launch, 1 cut each), the upscaler runs
+  (F108 output 1920x1080) and the UI-after path runs (tail dumps in every cam=1 combo, 0 passes "not redirected").
+- The vectors are right: the error is lowest at 1x (the sign and scale checked), 5-9% below zero vectors at this
+  sub-pixel walking speed (|mv| 0.15-0.35 px; the jitter of the inputs dominates the rest).
+- The level picture is sharper (horizontal gradient +20-50%) and, as with any temporal upscaler, changes a little more
+  frame to frame than the stretched render; no level comparison can be like for like here (the walk moves on).
+- Frame times unchanged (p50 33.3 ms at the cap in all four launches; GPU busy 29-42%).

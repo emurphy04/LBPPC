@@ -129,21 +129,24 @@ void TemporalUpscaler::ReadSrUiSwitch() {
     if (!file) {
         return;
     }
-    int after = -1, depth = -1, back = -1;
+    int after = -1, depth = -1, back = -1, camera = -1;
     if (FILE* f = std::fopen(file, "r")) {
         char line[128]{};
         if (std::fgets(line, sizeof(line), f)) {
             if (const char* p = std::strstr(line, "after=")) after = std::atoi(p + 6);
             if (const char* p = std::strstr(line, "depth=")) depth = std::atoi(p + 6);
             if (const char* p = std::strstr(line, "back=")) back = std::atoi(p + 5);
+            if (const char* p = std::strstr(line, "cam=")) camera = std::atoi(p + 4);
         }
         std::fclose(f);
     }
-    if (after != sw_after || depth != sw_depth || back != sw_back) {
-        std::printf("Upscaler: UI switch (LBPPC_SR_UI_SWITCH): after %d depth %d back %d\n", after, depth, back);
+    if (after != sw_after || depth != sw_depth || back != sw_back || camera != sw_camera) {
+        std::printf("Upscaler: UI switch (LBPPC_SR_UI_SWITCH): after %d depth %d back %d cam %d\n", after, depth,
+                    back, camera);
         sw_after = after;
         sw_depth = depth;
         sw_back = back;
+        sw_camera = camera;
     }
 }
 

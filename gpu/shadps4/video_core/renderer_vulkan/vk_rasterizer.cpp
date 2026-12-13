@@ -2208,6 +2208,8 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             lbp_hudless_pending = true;
         } else {
             frame_start = false;
+            // No frame starts without LbpCamera's scene draws (LBPPC_SR_UI_SWITCH's cam=0): the switch is read here.
+            upscaler->ReadSrUiSwitch();
             // With the game's markers the picture before the UI is taken where FinalComp ends (LbpFinalCompEnd):
             // its second draw (a full-screen pass) came after this point, and the UI composition then counted
             // 68-78% of the frame as UI, so the generated frames showed this frame unchanged.
@@ -4735,6 +4737,37 @@ static void ScanForProjection(u64 pgm_hash, u32 slot, VAddr address, u32 size) {
     }
 }
 
+bool Rasterizer::LbpCameraSceneDepth(u32 width, u32 height) const {
+    // lbppc: LBPPC_LBP_CAMERA_SIZE: which depth targets LbpCamera takes draws from. 1 (default): the scene depth is
+    // the game's render size (LBPPC_RENDER_RES, 1920x1080 without it), at any upscaler preset. 0: as before 0.2.1,
+    // depth targets at least 1280 wide, which at 1080p output with Performance (960x540) and Balanced (1129x635)
+    // left no camera at all. LBPPC_SR_UI_SWITCH's "cam=N" overrides it at run time (diagnostics).
+    static const int configured = [] {
+        const char* env = std::getenv("LBPPC_LBP_CAMERA_SIZE");
+        const int mode = env && *env ? std::atoi(env) : 1;
+        std::printf("LBP camera: scene depth %s (LBPPC_LBP_CAMERA_SIZE=%d)\n",
+                    mode == 0 ? "at least 1280 wide" : "the render size", mode);
+        return mode;
+    }();
+    static const std::pair<u32, u32> render = [] {
+        u32 w = 1920, h = 1080;
+        if (const char* env = std::getenv("LBPPC_RENDER_RES"); env && *env) {
+            u32 rw = 0, rh = 0;
+            if (std::sscanf(env, "%ux%u", &rw, &rh) == 2 && rw && rh) {
+                w = rw;
+                h = rh;
+            }
+        }
+        return std::pair{w, h};
+    }();
+    const int sw = upscaler->SwLbpCameraSize();
+    const int mode = sw >= 0 ? sw : configured;
+    if (mode == 0) {
+        return width >= 1280;
+    }
+    return width == render.first && height == render.second;
+}
+
 void Rasterizer::LbpRecordMatrix(const Shader::Info& stage, const float* wvp) {
     // The first vertex shader buffer of a draw into a color and a full-size depth target that
     // starts with a world-view-projection (shadow maps, without color, have the light's).
@@ -4747,7 +4780,30 @@ void Rasterizer::LbpRecordMatrix(const Shader::Info& stage, const float* wvp) {
         return;
     }
     const auto& depth = texture_cache.GetImage(db_desc.first);
-    if (depth.info.size.width < 1280) {
+    const bool scene = LbpCameraSceneDepth(depth.info.size.width, depth.info.size.height);
+    static const bool census = [] {
+        const char* env = std::getenv("LBPPC_LBP_CAMERA_TARGETS");
+        return env && env[0] == '1';
+    }();
+    if (census) {
+        // lbppc diagnostics: LBPPC_LBP_CAMERA_TARGETS=1: the targets of draws whose first vertex buffer holds a
+        // world-view-projection, by depth and colour size and colour format: the 1st, 16th, 256th, ... draw.
+        const auto& color = texture_cache.GetImage(cb_descs[0].first);
+        static std::map<std::tuple<u32, u32, u32, u32, u32>, u64> seen;
+        static std::mutex seen_mutex;
+        std::scoped_lock lk{seen_mutex};
+        const u64 n = ++seen[{depth.info.size.width, depth.info.size.height, color.info.size.width,
+                              color.info.size.height, u32(color.info.pixel_format)}];
+        if ((n & (n - 1)) == 0 && (n == 1 || std::countr_zero(n) % 4 == 0)) {
+            std::printf("LBP camera targets: depth %ux%u colour %ux%u %s vs %016llx: %llu draws; scene %d, "
+                        "1280 cutoff %d\n",
+                        depth.info.size.width, depth.info.size.height, color.info.size.width,
+                        color.info.size.height, vk::to_string(color.info.pixel_format).c_str(),
+                        (unsigned long long)stage.pgm_hash, (unsigned long long)n, int(scene),
+                        int(depth.info.size.width >= 1280));
+        }
+    }
+    if (!scene) {
         return;
     }
     lbp_draw_matrix = true;

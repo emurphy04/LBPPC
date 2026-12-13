@@ -133,6 +133,12 @@ public:
     [[nodiscard]] bool SrTail() const noexcept {
         return sr_tail;
     }
+    /// LBPPC_SR_UI_SWITCH's "cam=N" (diagnostics): overrides LBPPC_LBP_CAMERA_SIZE at run time (-1: not set).
+    [[nodiscard]] int SwLbpCameraSize() const noexcept {
+        return sw_camera;
+    }
+    /// Reads LBPPC_SR_UI_SWITCH (diagnostics; each frame start, and each display draw while no frame starts).
+    void ReadSrUiSwitch();
     bool StableDepth(VideoCore::ImageId, vk::ImageView&) const {
         return false;
     }
@@ -441,8 +447,7 @@ private:
     u32 SrTailDepthMode() const;
     u32 SrTailBack() const;
     bool SrUiAfterNow() const;
-    void ReadSrUiSwitch();
-    int sw_after = -1, sw_depth = -1, sw_back = -1;
+    int sw_after = -1, sw_depth = -1, sw_back = -1, sw_camera = -1;
     /// The tail's helpers (sr_tail.comp): the output-size depth (op 0) and the write-backs (op 1, 2, OnDisplayPass).
     bool EnsureSrTailResources(u32 rw, u32 rh);
     void RecordSrTail(vk::CommandBuffer cmdbuf, u32 op, u32 mode, u32 groups_w, u32 groups_h);

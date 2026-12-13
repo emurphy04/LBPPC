@@ -279,6 +279,8 @@ private:
     AmdGpu::CbDbExtent DbExtent() const;
 
     void LbpRecordMatrix(const Shader::Info& stage, const float* wvp);
+    /// Whether LbpCamera takes draws into a depth target of this size (LBPPC_LBP_CAMERA_SIZE).
+    bool LbpCameraSceneDepth(u32 width, u32 height) const;
     void BindBuffers(const Shader::Info& stage, const PreparedStage* prepared,
                      Shader::Backend::Bindings& binding,
                      Shader::PushData& push_data, u32& write_index);
