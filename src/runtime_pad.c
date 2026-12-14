@@ -1553,6 +1553,12 @@ void bbgpu_input_note_read(void); /* gpu/shim/bbgpu.cpp: input freshness log */
 /* lbppc (LBPPC_POS_LOG, test): the buttons the game read since the last world step, and the left stick last read. */
 uint32_t runtime_pad_buttons_seen;
 uint8_t runtime_pad_left_stick[2];
+/* lbppc: mouse buttons in Create (runtime_lbp3_mouse.c: left = Cross, right = Square, wheel = d-pad, ...) */
+#ifdef _WIN32
+extern volatile uint32_t runtime_mouse_pad_buttons;
+#else
+static const uint32_t runtime_mouse_pad_buttons=0; /* the Create mouse is Windows only */
+#endif
 static void sample(PadData *d) {
     bbgpu_input_note_read();
     reload_config_if_requested();
@@ -1567,6 +1573,7 @@ static void sample(PadData *d) {
     read_inject();
     replay_sample(d);
     d->buttons|=injected.buttons;
+    d->buttons|=runtime_mouse_pad_buttons; /* lbppc: 0 unless the Create mouse is out (Popit open) */
     if (injected.finger[0]>=0) {
         d->touch_count=1;
         d->touches[0]=(PadTouch){.x=(uint16_t)(injected.finger[0]>1919 ? 1919 : injected.finger[0]),
