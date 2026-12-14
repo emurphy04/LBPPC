@@ -1196,6 +1196,25 @@ static void render_res_install(void) {
                     memcpy(image+fixed[i].at,&v,4);
                 }
             }
+            /* lbppc: the loading screen's hint text is drawn with a 1280x720 screen built in (0x514022), so on the
+               wide canvas it came out stretched and to the left. It gets the canvas's width, as 0x53e1c9 does. The
+               text is shrunk to 0.4 around that screen's middle and moved by 60 minus the dashed line's left end
+               (0x513f44), which only lines up at 1280 wide; the 60 grows by the extra width so the text starts under
+               the line again. LBPPC_LOADING_TEXT_FIX=0 leaves it. */
+            const char *hint=getenv("LBPPC_LOADING_TEXT_FIX");
+            static const unsigned char hint_size[]={0xbe,0x00,0x05,0x00,0x00,0xba,0xd0,0x02,0x00,0x00};
+            static const unsigned char hint_move[]={0xc5,0xfa,0x10,0x05,0x44,0xc4,0x97,0x00,0xc5,0xfa,0x5c,0x85};
+            if (memcmp(image+0x514022,hint_size,sizeof(hint_size)) || memcmp(image+0x513f44,hint_move,sizeof(hint_move)))
+                fprintf(stderr,"2D canvas: unexpected game data, loading screen text not widened\n");
+            else if (!(hint && hint[0]=='0')) {
+                float *shift=(float *)near_image_alloc();
+                if (shift) {
+                    *shift=60.0f+(float)(canvas[0]-1280);
+                    const int32_t d=(int32_t)((intptr_t)shift-(intptr_t)(image+0x513f4c));
+                    memcpy(image+0x513f48,&d,4);
+                    memcpy(image+0x514023,&canvas[0],4);
+                }
+            }
             /* Photos (#14, ultrawide): the photo code sizes its pictures as a half or a quarter of the canvas
                (0x4026ff, 0x402ea8: the photo; 0x4045dc, 0x4046e1: a copy and texture made from it) and cuts them,
                centred, from the 640x360 and 320x180 targets, which keep their 16:9 size. With the wide canvas the
