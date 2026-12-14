@@ -21,7 +21,7 @@ shut down.
   are one choice away. The game still steps 30 times a second, as on PS4, so physics and timing feel the same.
 - **Frame generation** on top, if you want it: DLSS on GeForce RTX 40 and 50 series cards, FSR 3.1 on any other.
 - **720p to 4K, and ultrawide.** The menus lay themselves out for wide screens, online too. Movies stay 16:9, with
-  black bars at the sides.
+  black bars at the sides, and photos are framed and taken at 16:9.
 - **Upscaling:** DLSS (GeForce RTX), FSR 4 (Radeon RX 9000, where the driver offers it), FSR 3.1 (any card) and FSR 1.
 - **NVIDIA Reflex and AMD Anti-Lag 2** for lower input latency.
 - **Controllers out of the box**, motion sensors included. Keyboard controls can be rebound in the launcher.
