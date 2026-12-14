@@ -1161,6 +1161,18 @@ static void render_res_install(void) {
         static const unsigned char nop4[]={0x0f,0x1f,0x40,0x00};
         memcpy(image+0x3fe184,nop4,4);
         printf("Runtime: online, the game steps with a 16:9 camera and the view is drawn at %.3f\n",aspect);
+        /* The Popit's size (0x3fe990, called only by the Popit's matrix 0x6f4d80) divides by the projection's x scale
+           times the camera's aspect, which is 1/tan(fov/2) when both come from one aspect. Here the projection is wide
+           and the aspect 16:9, so the Popit came out as much too big as the screen is wider than 16:9 (2x at 32:9).
+           It now takes the projection's y scale (+0xf4), the same 1/tan(fov/2). LBPPC_POPIT_SIZE_FIX=0 turns it off. */
+        static const unsigned char size_read[]={0xc5,0xfa,0x10,0x8f,0xe0,0x00,0x00,0x00, 0xc5,0xf2,0x59,0x4f,0x08}; /* vmovss xmm1,[rdi+0xe0]; vmulss xmm1,xmm1,[rdi+8] */
+        const char *popit_fix=getenv("LBPPC_POPIT_SIZE_FIX");
+        if (popit_fix && popit_fix[0]=='0') {}
+        else if (memcmp(image+0x3fe9c2,size_read,sizeof(size_read))) fputs("LBPPC_RENDER_RES: unexpected Popit code, its size stays as it was online\n",stderr);
+        else {
+            static const unsigned char y_scale[]={0xc5,0xfa,0x10,0x8f,0xf4,0x00,0x00,0x00, 0x0f,0x1f,0x44,0x00,0x00}; /* vmovss xmm1,[rdi+0xf4]; nop5 */
+            memcpy(image+0x3fe9c2,y_scale,sizeof(y_scale));
+        }
     } else {
         memcpy(image+0x3fdbc3,&aspect,4);
     }
