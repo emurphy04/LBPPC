@@ -1149,10 +1149,19 @@ static void render_res_install(void) {
         else if (!(stub=near_image_alloc())) fputs("LBPPC_RENDER_RES: no memory near the image, the view stays 16:9 online\n",stderr);
     }
     if (stub) {
-        /* stub: vmovss xmm2,[rip+aspect]; vucomiss xmm2,xmm1; ret. Called in place of the read; ret leaves the flags. */
+        /* stub: vmovss xmm2,[rip+aspect]; vucomiss xmm2,xmm1; ret. Called in place of the read; ret leaves the flags.
+           While the game renders a picture of its own (0x132d698, set by 0x4020f0 only: a saved Pod or costume's icon),
+           the camera's own 16:9 stays, see LBPPC_PICTURE_FIX below. */
         unsigned char *o=stub;
         float *wide=(float *)(stub+32);
         *wide=aspect;
+        const char *keep=getenv("LBPPC_PICTURE_FIX");
+        if (!(keep && keep[0]=='0')) {
+            *o++=0x80; *o++=0x3d; { int32_t d=(int32_t)((intptr_t)(image+0x132d698)-(intptr_t)(o+5)); memcpy(o,&d,4); o+=4; }
+            *o++=0x00;                          /* cmp byte [rip+rendering a picture],0 */
+            memcpy(o,aspect_read,5); o+=5;      /* vmovss xmm2,[rbx+8] */
+            *o++=0x75; *o++=0x08;               /* jne past the wide aspect */
+        }
         *o++=0xc5; *o++=0xfa; *o++=0x10; *o++=0x15; { int32_t d=(int32_t)((unsigned char *)wide-(o+4)); memcpy(o,&d,4); o+=4; }
         memcpy(o,aspect_read+5,4); o+=4;
         *o++=0xc3;
@@ -1343,6 +1352,49 @@ static void render_res_install(void) {
                 memset(p+5,0x90,site[i].length-5);
             }
             printf("Runtime: photos framed and taken at 16:9 on the wide screen\n");
+        }
+    }
+    /* lbppc: Pictures the game takes itself (the Pod when its decoration is saved, icons of objects and costumes,
+       captures from scripts) on a screen wider than 16:9. Each is a render of the scene with its own copy of a camera
+       (0x4020f0, the only place), kept as a 16:9 picture or the square in its middle. A camera with the wide
+       projection put the whole width into it, squeezed. The copy's x column (of view times projection at 0x20 and of
+       the projection at 0xe0) is narrowed to 16:9, and the x row of the inverse (0x120) goes back by the same factor,
+       before the copy's planes are worked out (0x3fded0). Cameras that aren't wide, such as Take A Photo's above, are
+       left alone. LBPPC_PICTURE_FIX=0 leaves these pictures as they were. */
+    const char *picture_fix=getenv("LBPPC_PICTURE_FIX");
+    if (aspect>16.0f/9.0f+0.01f && !(picture_fix && picture_fix[0]=='0')) {
+        static const unsigned char planes_call[]={0xbe,0x01,0x00,0x00,0x00, 0x48,0x89,0xdf, 0xe8,0x6b,0xbd,0xff,0xff}; /* mov esi,1; mov rdi,rbx; call 0x3fded0 */
+        unsigned char *ps=NULL;
+        if (memcmp(image+0x402158,planes_call,sizeof(planes_call)))
+            fputs("Pictures: unexpected game code, saved pictures stay squeezed on a wide screen\n",stderr);
+        else ps=near_image_alloc();
+        if (ps) {
+            float *number=(float *)(ps+0x200); /* factor, 1/factor, 16:9, and the aspect from which a camera is wide */
+            number[0]=aspect/(16.0f/9.0f); number[1]=1.0f/number[0]; number[2]=16.0f/9.0f;
+            number[3]=(aspect+16.0f/9.0f)*0.5f;
+            unsigned char *o=ps;
+#define PICTURE_RIP(op,slot) do { memcpy(o,op,4); o+=4; int32_t d=(int32_t)((unsigned char *)(slot)-(o+4)); memcpy(o,&d,4); o+=4; } while (0)
+            memcpy(o,"\xc5\xfa\x10\x87\xf4\x00\x00\x00",8); o+=8;  /* vmovss xmm0,[rdi+0xf4] */
+            memcpy(o,"\xc5\xfa\x5e\x87\xe0\x00\x00\x00",8); o+=8;  /* vdivss xmm0,xmm0,[rdi+0xe0]: the projection's aspect */
+            PICTURE_RIP("\xc5\xf8\x2e\x05",number+3);                /* vucomiss xmm0,[wide from] */
+            *o++=0x0f; *o++=0x82; unsigned char *skip=o; o+=4;        /* jb done (also when not a number) */
+            PICTURE_RIP("\xc5\xfa\x10\x05",number);                  /* vmovss xmm0,[factor] */
+            static const uint32_t column[]={0x20,0x30,0x40,0x50,0xe0,0xf0,0x100,0x110};
+            for (size_t i=0;i<sizeof(column)/sizeof(*column);++i) {
+                memcpy(o,"\xc5\xfa\x59\x8f",4); memcpy(o+4,&column[i],4); o+=8; /* vmulss xmm1,xmm0,[rdi+column] */
+                memcpy(o,"\xc5\xfa\x11\x8f",4); memcpy(o+4,&column[i],4); o+=8; /* vmovss [rdi+column],xmm1 */
+            }
+            PICTURE_RIP("\xc5\xfa\x10\x05",number+1);                /* vmovss xmm0,[1/factor] */
+            memcpy(o,"\xc5\xf8\xc6\xc0\x00",5); o+=5;              /* vshufps xmm0,xmm0,xmm0,0 */
+            memcpy(o,"\xc5\xf8\x59\x8f\x20\x01\x00\x00",8); o+=8;  /* vmulps xmm1,xmm0,[rdi+0x120] */
+            memcpy(o,"\xc5\xf8\x11\x8f\x20\x01\x00\x00",8); o+=8;  /* vmovups [rdi+0x120],xmm1 */
+            PICTURE_RIP("\xc5\xfa\x10\x05",number+2);                /* vmovss xmm0,[16/9] */
+            memcpy(o,"\xc5\xfa\x11\x47\x08",5); o+=5;              /* vmovss [rdi+8],xmm0 */
+#undef PICTURE_RIP
+            int32_t d=(int32_t)(o-(skip+4)); memcpy(skip,&d,4);
+            *o++=0xe9; d=(int32_t)((intptr_t)(image+0x3fded0)-(intptr_t)(o+4)); memcpy(o,&d,4);
+            d=(int32_t)((intptr_t)ps-(intptr_t)(image+0x402165)); memcpy(image+0x402161,&d,4);
+            printf("Runtime: pictures the game takes itself are 16:9 on the wide screen\n");
         }
     }
     region=(uint32_t)grown;
