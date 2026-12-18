@@ -1397,6 +1397,45 @@ static void render_res_install(void) {
             printf("Runtime: pictures the game takes itself are 16:9 on the wide screen\n");
         }
     }
+    /* lbppc: the Community screen's categories (scripts/community_wide.py shows more of them side by side on a wide
+       screen). The game asks the server for them 5 at a time, one request at a time (0x554a60, which works out the
+       page of the category it needs), so the added cards waited for two or three more pages in a row, about 2 s each,
+       the first time the screen was opened. Here a page is 20 categories (the server's lists have about 17), asked
+       for in one request: no more requests than before, usually fewer. The game sends the page size as
+       num_categories_with_results too, so each category still comes with its level, and the reply is stored by its
+       start and length (0x557cf0) whatever its size. Only with the wider Community screen; LBPPC_COMMUNITY_PAGE=5
+       keeps the game's pages (another number from 5 to 50 sets the page size). */
+    const char *cards_env=getenv("LBPPC_COMMUNITY_CARDS"), *page_env=getenv("LBPPC_COMMUNITY_PAGE");
+    const int page=page_env && *page_env ? atoi(page_env) : 20;
+    if (aspect>16.0f/9.0f+0.01f && !(cards_env && cards_env[0]=='0') && page>5 && page<=50) {
+        static const unsigned char paging[]={0x44,0x89,0xf9, 0xba,0xcd,0xcc,0xcc,0xcc, 0x48,0x0f,0xaf,0xd1, 0x48,0xc1,0xea,0x22,
+            0x8d,0x34,0x92, 0x89,0xc2, 0x29,0xf2, 0x85,0xc0, 0x0f,0x95,0xc0, 0x83,0xfa,0x05, 0x0f,0x9c,0xc1, 0x84,0xc1,
+            0xb9,0x05,0x00,0x00,0x00, 0x0f,0x45,0xca}; /* first = index/5*5; count = 5, or what is left of a known list */
+        unsigned char *pg=NULL;
+        if (memcmp(image+0x554b36,paging,sizeof(paging)))
+            fputs("Community: unexpected game code, its categories come 5 at a time\n",stderr);
+        else pg=near_image_alloc();
+        if (pg) {
+            unsigned char *o=pg;
+            const uint32_t n=(uint32_t)page;
+            *o++=0x50;                                         /* push rax (the list's length) */
+            *o++=0x44; *o++=0x89; *o++=0xf8;                   /* mov eax,r15d (the category) */
+            *o++=0x31; *o++=0xd2;                              /* xor edx,edx */
+            *o++=0xb9; memcpy(o,&n,4); o+=4;                   /* mov ecx,page */
+            *o++=0xf7; *o++=0xf1;                              /* div ecx */
+            *o++=0x69; *o++=0xf0; memcpy(o,&n,4); o+=4;        /* imul esi,eax,page: the page's first */
+            *o++=0x58;                                         /* pop rax */
+            *o++=0x89; *o++=0xc2; *o++=0x29; *o++=0xf2;        /* mov edx,eax; sub edx,esi: what is left */
+            *o++=0xb9; memcpy(o,&n,4); o+=4;                   /* mov ecx,page */
+            *o++=0x85; *o++=0xc0; *o++=0x74; *o++=0x06;        /* test eax,eax; je back (length not known yet) */
+            *o++=0x39; *o++=0xca; *o++=0x7d; *o++=0x02;        /* cmp edx,ecx; jge back */
+            *o++=0x89; *o++=0xd1;                              /* mov ecx,edx: the last, shorter page */
+            *o++=0xe9; { int32_t d=(int32_t)((intptr_t)(image+0x554b62)-(intptr_t)(o+4)); memcpy(o,&d,4); }
+            memset(image+0x554b36,0x90,sizeof(paging));
+            image[0x554b36]=0xe9; { int32_t d=(int32_t)((intptr_t)pg-(intptr_t)(image+0x554b3b)); memcpy(image+0x554b37,&d,4); }
+            printf("Runtime: Community categories asked for %d at a time\n",page);
+        }
+    }
     region=(uint32_t)grown;
     memcpy(image+0x15180,&region,4);
     const uint32_t pitch=w*4;
