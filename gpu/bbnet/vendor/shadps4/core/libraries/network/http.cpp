@@ -1035,8 +1035,8 @@ static void NoteServerReply(const HttpResponse& res, bool transport_ok) {
 // (/user/<name>), a level (/s/user/<id>), a picture (/r/<hash>), a moment apart, the second only after the first
 // has come back. On the Community screen those round trips queue behind each other, so its cards fill in a second
 // or more after they appear. A GET of one of those read-only lookups that matches one answered in the last
-// LBPPC_HTTP_REUSE seconds (default 3; 0 turns it off), with the same request signature (x-digest-a, which covers
-// the sign-in and the path), gets that reply again without going to the server. Anything else the game sends (a
+// LBPPC_HTTP_REUSE seconds (default 3; 0 turns it off) exactly (the same address, path and query, and the same
+// headers, so the same sign-in and request signature) gets that reply again without going to the server. Anything else the game sends (a
 // heart, a review, a queue change) forgets them all.
 struct RecentReply {
     std::string key;
@@ -1070,13 +1070,13 @@ static std::string ReuseKey(const SendRequestPlan& plan) {
                      [&](std::string_view p) { return rest.rfind(p, 0) == 0; })) {
         return {};
     }
-    std::string digest;
+    // The whole request: where it goes, the path with its query, and every header (the sign-in cookie and the
+    // request's signature among them). A GET with no body, so nothing else can differ.
+    std::string key = fmt::format("GET {}://{}:{}{}", plan.scheme, plan.host, plan.port, plan.path);
     for (const auto& [k, v] : plan.headers) {
-        if (HeaderNameMatches(k, "x-digest-a")) {
-            digest = v;
-        }
+        key += fmt::format("\n{}: {}", k, v);
     }
-    return plan.host + plan.path + "|" + digest;
+    return key;
 }
 
 static void ForgetRecentReplies() {
