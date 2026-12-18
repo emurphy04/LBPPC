@@ -2,6 +2,7 @@
 """scripts/community_wide.py: the number of Community cards for each screen shape, and the changes to the two scripts'
 functions on synthetic code of the same shape (no game data): the constants, that the category request asks for the
 cards drawn and never for one outside the list, and that other code is refused."""
+import struct
 import sys
 import unittest
 from pathlib import Path
@@ -28,9 +29,31 @@ def keep_code():
     return c
 
 
+def member(to, field):
+    return cw.GET_OBJ_MEMBER | to << 16 | field << 48
+
+
+FIRST, CARDS, ON_SCREEN, CARD = 1, 2, 3, 0xc4
+
+
+def intro_code():
+    """PerFrameUpdate's shape around the cards' intro (136 to 148), with fields 1 to 5 standing for FirstEntryIndex,
+    NumCategories, NumCardlistsOnScreen, AnimDelayPerCardlist and AnimInitialCardlistDelay."""
+    c = [lci(0x60, 7)] * 215
+    c[86], c[87] = cw.branch(cw.BNEZ, 0x13a, 89), cw.branch(cw.B, 0, 89)
+    c[99], c[126], c[174] = member(0xc8, CARDS), cw.branch(cw.BEZ, 0x142, 10), cw.branch(cw.B, 0, -75)
+    c[136], c[137], c[138] = member(0x100, ON_SCREEN), cw.compare(cw.LTi, 0x13d, CARD, 0x100), cw.branch(cw.BEZ, 0x13d, 11)
+    c[139], c[140] = cw.I2F | 0x104 << 16 | CARD << 32, member(0x108, 4)
+    c[141], c[142], c[143] = 0x3f | 0x10c << 16 | (0x104 | 0x108 << 16) << 32, member(0x110, 5), 0x3d | 0x114 << 16
+    c[144], c[145], c[146], c[147], c[148] = member(0x118, 6), 0x99, 0xa3, 0xa3, cw.CALL
+    c[149] = member(0x120, FIRST)
+    return c
+
+
 def init_code():
     c = [lci(0x60, 7)] * 61
     c[10], c[38], c[42], c[46], c[53] = lci(0x0c, 0), lci(0x3c, 0), lci(0x40, 2), lci(0x48, 5), lci(0x54, 3)
+    c[48] = cw.float_constant(cw.LCf | 0x4c << 16, 0.25)
     c[39] = c[40] = c[41] = store(0x3c)
     c[43] = c[52] = store(0x40)
     c[47], c[54] = store(0x48), store(0x54)
@@ -62,6 +85,7 @@ class CommunityWide(unittest.TestCase):
     def test_init(self):
         c = cw.init(init_code(), 4)
         self.assertEqual([cw.value(c[i]) for i in (38, 42, 46, 53)], [4, 2, 9, 5])
+        self.assertAlmostEqual(struct.unpack('<f', struct.pack('<I', c[48] >> 32))[0], 0.125)
         self.assertEqual([cw.dest(c[i]) for i in (39, 40, 41, 43, 52)], [0x0c, 0x0c, 0x0c, 0x40, 0x3c])
 
     def test_request_only_categories_in_the_list(self):
@@ -104,6 +128,50 @@ class CommunityWide(unittest.TestCase):
             self.assertEqual(cw.value(cw.card_position(code, side)[92]), widths)
             self.assertGreaterEqual(widths * cw.CARD_WIDTH, (side + 1) * cw.CARD_STEP)
 
+    def test_intro_by_place_in_the_row(self):
+        for side in (3, 4, 5):
+            c = cw.intro(intro_code(), side)
+            self.assertIsNotNone(c)
+            grow = len(c) - 215
+            for at, target in ((86, 175 + grow), (87, 176 + grow), (174 + grow, 99), (126, 136)):
+                self.assertEqual(at + cw.value(c[at]), target)
+            self.assertEqual(c[148 + grow], cw.CALL)
+            for total in (17, 8, 2 * side + 1):
+                places = {card: self.place(c, card, total, side) for card in range(total)}
+                drawn = sorted(p for p in places.values() if p is not None)
+                self.assertEqual(drawn, list(range(min(total, 2 * side + 1)))
+                                 if total >= 2 * side + 1 else drawn)
+                self.assertEqual(places[2], side)                    # the first one in the middle
+                if total == 17:
+                    self.assertEqual(places[(2 - side) % total], 0)  # the left end first
+
+    def place(self, c, card, total, side):
+        """Runs the new block for one card: its place (the delay's step count), None when it gets no delay."""
+        r, at = {CARD: card}, 136
+        fields = {FIRST: 2, CARDS: total, ON_SCREEN: 2 * side + 1}
+        while True:
+            bits = c[at]
+            kind, to, a, b = cw.op(bits), cw.dest(bits), (bits >> 32) & 0xffff, bits >> 48
+            after = at + 1
+            if kind == cw.GET_OBJ_MEMBER:
+                if b == 4:                                   # AnimDelayPerCardlist: this card gets a delay
+                    return r[0x104]
+                r[to] = fields[b]
+            elif kind == cw.LCi:
+                r[to] = cw.value(bits)
+            elif kind in (cw.ADDi, cw.SUBi, cw.DIVi):
+                r[to] = {cw.ADDi: r[a] + r[b], cw.SUBi: r[a] - r[b], cw.DIVi: r[a] // r[b]}[kind]
+            elif kind in (cw.LTi, cw.GTi):
+                r[to] = r[a] < r[b] if kind == cw.LTi else r[a] > r[b]
+            elif kind == cw.I2F:
+                r[to] = r[a]
+            elif kind in (cw.BEZ, cw.BNEZ):
+                if bool(r[to]) == (kind == cw.BNEZ):
+                    after = at + cw.value(bits)
+                    if after >= 149 + len(c) - 215:          # past the call: no delay
+                        return None
+            at = after
+
     def test_unfinished_result_is_not_kept(self):
         c = cw.keep_result(keep_code(), 4)
         self.assertEqual(len(c), 42)
@@ -112,7 +180,7 @@ class CommunityWide(unittest.TestCase):
         self.assertEqual(c[25], store(0x38))
 
     def test_other_code_is_refused(self):
-        for change, code in ((cw.init, init_code()), (cw.request, request_code()),
+        for change, code in ((cw.init, init_code()), (cw.request, request_code()), (cw.intro, intro_code()),
                              (cw.keep_result, keep_code())):
             self.assertIsNone(change(code[:-1], 4))
             self.assertIsNone(change([lci(0, 1)] * len(code), 4))

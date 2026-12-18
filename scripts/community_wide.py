@@ -17,6 +17,11 @@ What changes in the carousel's script:
   outside the list, which a short list would give with more cards on each side.
 In the cards' script (CommunitySearchResultCardList), UpdateResultCardPos: a card that goes around the ring from one
 end to the other starts at most 5 card widths from the middle. With 4 on each side that is in view, so it is further.
+PerFrameUpdate, where the cards are made: each card comes in after a delay, AnimInitialCardlistDelay plus
+AnimDelayPerCardlist for each card before it, given to categories 0 to 4, the five on screen at first. With more cards
+those on the left (the last categories) came in at once and those on the right last, after the others. Now the delay
+goes by the card's place from the left edge of the row, and in .init__ the step is shorter, so the row comes in from
+left to right in the same second as the game's five.
 UpdateCachedDefaultResultData: a card that is left keeps the level it showed. When it was left before its search was
 done, "none" was kept, and scrolling quickly emptied the cards behind ("cannot find any search results") until each was
 selected again. More of those are in view now, so "none" is not kept and the card shows the level it had.
@@ -37,7 +42,10 @@ KEEP_RESULT = 'UpdateCachedDefaultResultData__'
 CARD_WIDTH, CARD_STEP = 480, 600  # the script's CardWidth, and with CardSpacing.x (120) from card to card
 VIEW_STEPS = 4.7                  # how many card steps a 16:9 screen is wide
 
-LCi, LTi, GTi, GEi = 0x03, 0x37, 0x39, 0x3a
+LCi, LCf, LTi, GTi, GEi, ADDi, SUBi, DIVi, I2F, GET_OBJ_MEMBER = \
+    0x03, 0x04, 0x37, 0x39, 0x3a, 0x2a, 0x2b, 0x2d, 0xaf, 0xb3
+INTRO = 'PerFrameUpdate__Q5Gooey'
+INTRO_STEP = 0.25  # the game's AnimDelayPerCardlist: 4 steps from the first of its 5 cards to the last
 B, BEZ, BNEZ, SET_OBJ_MEMBER, CALL = 0xa6, 0xa7, 0xa8, 0xb4, 0xa4
 
 
@@ -90,11 +98,16 @@ def branch(kind, register, offset):
     return kind | register << 16 | (offset & 0xffffffff) << 32
 
 
+def float_constant(bits, number):
+    return (bits & 0xffffffff) | struct.unpack('<I', struct.pack('<f', number))[0] << 32
+
+
 def init(code, side):
     """The carousel's constants, in place; None when the code isn't the one this was made for."""
     c = list(code)
     expected = {10: (LCi, 0), 38: (LCi, 0), 42: (LCi, 2), 46: (LCi, 5), 53: (LCi, 3)}
     if len(c) != 61 or any(op(c[i]) != kind or value(c[i]) != n for i, (kind, n) in expected.items()) or \
+            op(c[48]) != LCf or c[48] >> 32 != struct.unpack('<I', struct.pack('<f', INTRO_STEP))[0] or \
             any(op(c[i]) != SET_OBJ_MEMBER for i in (39, 40, 41, 43, 47, 52, 54)) or \
             any(dest(c[i]) != dest(c[38]) for i in (39, 40, 41)) or dest(c[52]) != dest(c[42]):
         return None
@@ -104,7 +117,49 @@ def init(code, side):
     c[52] = source(c[52], dest(c[38]))
     c[46] = constant(c[46], 2 * side + 1)       # NumCardlistsOnScreen
     c[53] = constant(c[53], side + 1)           # InvalidateDistanceLimit
+    c[48] = float_constant(c[48], INTRO_STEP * 4 / (2 * side))  # AnimDelayPerCardlist: the row in the same time
     return c
+
+
+def arith(kind, to, a, b):
+    return kind | to << 16 | (a | b << 16) << 32
+
+
+def intro(code, side):
+    """PerFrameUpdate with each new card's delay by its place from the left of the row, not by its category number
+    (the game's: categories 0 to 4); None when the code isn't the one this was made for."""
+    c = list(code)
+    if len(c) != 215 or [op(c[i]) for i in range(136, 149)] != \
+            [GET_OBJ_MEMBER, LTi, BEZ, I2F, GET_OBJ_MEMBER, 0x3f, GET_OBJ_MEMBER, 0x3d, GET_OBJ_MEMBER, 0x99, 0xa3,
+             0xa3, CALL] or value(c[138]) != 11 or op(c[99]) != GET_OBJ_MEMBER or op(c[149]) != GET_OBJ_MEMBER or \
+            (op(c[126]), value(c[126])) != (BEZ, 10) or (op(c[174]), value(c[174])) != (B, -75) or \
+            (op(c[86]), op(c[87])) != (BNEZ, B):
+        return None
+    on_screen, flag, card = dest(c[136]), dest(c[137]), (c[137] >> 32) & 0xffff
+    place, step, total = dest(c[139]), dest(c[140]), dest(c[141])
+    zero = constant(LCi | step << 16, 0)
+    block = [
+        source(c[149], on_screen),                    # FirstEntryIndex
+        arith(SUBi, place, card, on_screen),          # the card from the first one...
+        source(c[99], total),                         # NumCategories
+        constant(LCi | step << 16, 2), arith(DIVi, step, total, step),
+        compare(GTi, flag, place, step), branch(BEZ, flag, 2),
+        arith(SUBi, place, place, total),             # ...the other way around the ring past half of it (DoResultCards)
+        constant(LCi | step << 16, side),
+        arith(ADDi, place, place, step),              # its place from the left of the row
+        zero, compare(LTi, flag, place, step), None,  # left of the row: no delay, as before
+        c[136],                                       # NumCardlistsOnScreen
+        compare(LTi, flag, place, on_screen), None,   # in the row: a delay by its place
+        (c[139] & ~(0xffff << 32)) | place << 32,     # I2F of the place
+    ] + c[140:149]
+    block[12] = branch(BNEZ, flag, len(block) - 12)
+    block[15] = branch(BEZ, flag, len(block) - 15)
+    grow = len(block) - 13
+    out = c[:136] + block + c[149:]
+    for at, old in ((86, 175), (87, 176)):           # past the block: on by its growth
+        out[at] = constant(out[at], old + grow - at)
+    out[174 + grow] = constant(out[174 + grow], 99 - (174 + grow))
+    return out
 
 
 def request(code, side):
@@ -192,7 +247,7 @@ def edit(body, changes, side, uleb, script_of):
 
 
 def carousel_edit(body, side, uleb, script_of):
-    return edit(body, [(INIT, init), (REQUEST, request)], side, uleb, script_of)
+    return edit(body, [(INIT, init), (REQUEST, request), (INTRO, intro)], side, uleb, script_of)
 
 
 def cards_edit(body, side, uleb, script_of):
