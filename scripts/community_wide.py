@@ -22,6 +22,10 @@ AnimDelayPerCardlist for each card before it, given to categories 0 to 4, the fi
 those on the left (the last categories) came in at once and those on the right last, after the others. Now the delay
 goes by the card's place from the left edge of the row, and in .init__ the step is shorter, so the row comes in from
 left to right in the same second as the game's five.
+SetIntroAnimationTime: a card is drawn once its spin (WantSpin: by category number) is nearly done as well as its
+intro. The cards on the left are the list's last categories, so their spin held them back about a second after the
+row, and they looked like they were waiting for something. The spin now goes with the card's intro time, as the game
+has it for its five (LBPPC_COMMUNITY_SPIN=0: as before).
 UpdateCachedDefaultResultData: a card that is left keeps the level it showed. When it was left before its search was
 done, "none" was kept, and scrolling quickly emptied the cards behind ("cannot find any search results") until each was
 selected again. More of those are in view now, so "none" is not kept and the card shows the level it had.
@@ -39,11 +43,13 @@ CARDS_PATH = b'gamedata/scripts/communitysearchresultcardlist.ff'
 CARDS_SHA1 = bytes.fromhex('37e28396480b1256228beed442f28120e1efb7a2')
 INIT, REQUEST, CARD_POSITION = '.init__', 'RequestVisibleCategories__i', 'UpdateResultCardPos__Q5Gooeyiiir'
 KEEP_RESULT = 'UpdateCachedDefaultResultData__'
+SET_INTRO, WANT_SPIN = 'SetIntroAnimationTime__f', 'WantSpin__Q5Gooey'
 CARD_WIDTH, CARD_STEP = 480, 600  # the script's CardWidth, and with CardSpacing.x (120) from card to card
 VIEW_STEPS = 4.7                  # how many card steps a 16:9 screen is wide
 
 LCi, LCf, LTi, GTi, GEi, ADDi, SUBi, DIVi, I2F, GET_OBJ_MEMBER = \
     0x03, 0x04, 0x37, 0x39, 0x3a, 0x2a, 0x2b, 0x2d, 0xaf, 0xb3
+ADDf, SUBf, MULf, RET = 0x3d, 0x3e, 0x3f, 0xa5
 INTRO = 'PerFrameUpdate__Q5Gooey'
 INTRO_STEP = 0.25  # the game's AnimDelayPerCardlist: 4 steps from the first of its 5 cards to the last
 B, BEZ, BNEZ, SET_OBJ_MEMBER, CALL = 0xa6, 0xa7, 0xa8, 0xb4, 0xa4
@@ -208,6 +214,34 @@ def keep_result(code, side):
     return c[:23] + check + c[23:]
 
 
+def spin(want_spin):
+    """SetIntroAnimationTime that also sets the card's spin by its intro time; want_spin is WantSpin's code.
+
+    A card is drawn only once its spin (GenreSwapAnimationTime, WantSpin: 1 + 0.1 * its category number, counted
+    down at twice the frame time) is below 0.1 as well as its intro time below 1.2. On a wide screen the cards on the
+    left are the list's last categories (15 and 16 of 17), so they waited 1.2 s for their spin, well after the row had
+    come in, and looked like they were waiting for something. Now the spin goes with the intro time as the game has it
+    for its five cards (intro 2 + 0.25 i, spin 1 + 0.1 i): spin = 1 + 0.4 * (intro - 2)."""
+    w = list(want_spin)
+    if len(w) != 8 or op(w[6]) != SET_OBJ_MEMBER or dest(w[6]) != dest(w[5]) or op(w[7]) != RET:
+        return lambda code, side: None
+
+    def change(code, side):
+        c = list(code)
+        if len(c) != 2 or op(c[0]) != SET_OBJ_MEMBER or op(c[1]) != RET:
+            return None
+        intro, a, b = dest(c[0]), 0x8, 0xc  # the function's frame has room for two more (16 bytes)
+        return [
+            c[0],                                                   # IntroAnimationTime = the time given
+            float_constant(LCf | a << 16, 2.0), compare(SUBf, a, intro, a),
+            float_constant(LCf | b << 16, 0.4), compare(MULf, a, a, b),
+            float_constant(LCf | b << 16, 1.0), compare(ADDf, a, a, b),
+            source(w[6], a),                                        # GenreSwapAnimationTime
+            c[1],
+        ]
+    return change
+
+
 def replaced(body, s, function, code, uleb):
     """body with `code` as the function's: in place when the length is the same, else after the script's own code,
     with the function pointed at it (as settings_menu.py's relocate)."""
@@ -251,4 +285,12 @@ def carousel_edit(body, side, uleb, script_of):
 
 
 def cards_edit(body, side, uleb, script_of):
-    return edit(body, [(CARD_POSITION, card_position), (KEEP_RESULT, keep_result)], side, uleb, script_of)
+    changes = [(CARD_POSITION, card_position), (KEEP_RESULT, keep_result)]
+    if os.environ.get('LBPPC_COMMUNITY_SPIN', '').strip() != '0':
+        s = script_of(body)
+        want = next((f for f in s['functions'] if f['name'] == WANT_SPIN), None)
+        if want is None:
+            return f'{WANT_SPIN} is not in the script'
+        begin, count = want['ranges'][1]
+        changes.append((SET_INTRO, spin(s['code'][begin:begin + count])))
+    return edit(body, changes, side, uleb, script_of)

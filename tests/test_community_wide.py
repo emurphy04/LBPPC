@@ -179,6 +179,28 @@ class CommunityWide(unittest.TestCase):
         self.assertEqual([at + cw.value(c[at]) for at in (18, 24)], [41, 41])
         self.assertEqual(c[25], store(0x38))
 
+    def test_spin_follows_the_intro(self):
+        spin_store = store(0x1c) | 0 << 32 | 9 << 48             # r0->GenreSwapAnimationTime = r1c
+        want = [lci(0x8, 0)] * 5 + [lci(0x1c, 1), spin_store, cw.RET]
+        change = cw.spin(want)
+        c = change([store(0x4) | 7 << 48, cw.RET], 5)
+        self.assertEqual(len(c), 9)
+        self.assertEqual(c[7], cw.source(spin_store, 0x8))       # the spin, from r8
+
+        def run(intro):
+            r = {0x4: intro}
+            for bits in c[1:7]:
+                kind, to, a, b = cw.op(bits), cw.dest(bits), (bits >> 32) & 0xffff, bits >> 48
+                if kind == cw.LCf:
+                    r[to] = struct.unpack('<f', struct.pack('<I', bits >> 32))[0]
+                else:
+                    r[to] = {cw.SUBf: r[a] - r[b], cw.MULf: r[a] * r[b], cw.ADDf: r[a] + r[b]}[kind]
+            return r[0x8]
+        for i in range(5):                                        # the game's: intro 2 + 0.25 i, spin 1 + 0.1 i
+            self.assertAlmostEqual(run(2 + 0.25 * i), 1 + 0.1 * i, places=5)
+        self.assertIsNone(change([cw.RET], 5))
+        self.assertIsNone(cw.spin(want[:-1])([store(0x4), cw.RET], 5))
+
     def test_other_code_is_refused(self):
         for change, code in ((cw.init, init_code()), (cw.request, request_code()), (cw.intro, intro_code()),
                              (cw.keep_result, keep_code())):
