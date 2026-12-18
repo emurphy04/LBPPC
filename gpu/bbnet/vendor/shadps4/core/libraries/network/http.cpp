@@ -1031,6 +1031,87 @@ static void NoteServerReply(const HttpResponse& res, bool transport_ok) {
     g_pace.limited = true;
 }
 
+// lbppc: the game often asks the game server for the same thing twice in a row: a player's profile
+// (/user/<name>), a level (/s/user/<id>), a picture (/r/<hash>), a moment apart, the second only after the first
+// has come back. On the Community screen those round trips queue behind each other, so its cards fill in a second
+// or more after they appear. A GET of one of those read-only lookups that matches one answered in the last
+// LBPPC_HTTP_REUSE seconds (default 3; 0 turns it off), with the same request signature (x-digest-a, which covers
+// the sign-in and the path), gets that reply again without going to the server. Anything else the game sends (a
+// heart, a review, a queue change) forgets them all.
+struct RecentReply {
+    std::string key;
+    std::chrono::steady_clock::time_point at;
+    HttpResponse res;
+    u32 event_bits = 0;
+};
+static std::mutex g_recent_mutex;
+static std::deque<RecentReply> g_recent;
+
+static int ReuseSeconds() {
+    static const int seconds = [] {
+        const char* v = std::getenv("LBPPC_HTTP_REUSE");
+        return v && *v ? std::max(0, std::atoi(v)) : 3;
+    }();
+    return seconds;
+}
+
+// The key for a request whose reply can be given again, or "" when it can't.
+static std::string ReuseKey(const SendRequestPlan& plan) {
+    if (ReuseSeconds() == 0 || plan.method != ORBIS_HTTP_METHOD_GET || !plan.body.empty()) {
+        return {};
+    }
+    static constexpr std::string_view kRoot = "/LITTLEBIGPLANETPS3_XML/";
+    if (plan.path.rfind(kRoot, 0) != 0) {
+        return {};
+    }
+    const std::string_view rest = std::string_view(plan.path).substr(kRoot.size());
+    static constexpr std::string_view kLookups[] = {"user/", "s/user/", "users?", "photos/by?", "r/"};
+    if (std::none_of(std::begin(kLookups), std::end(kLookups),
+                     [&](std::string_view p) { return rest.rfind(p, 0) == 0; })) {
+        return {};
+    }
+    std::string digest;
+    for (const auto& [k, v] : plan.headers) {
+        if (HeaderNameMatches(k, "x-digest-a")) {
+            digest = v;
+        }
+    }
+    return plan.host + plan.path + "|" + digest;
+}
+
+static void ForgetRecentReplies() {
+    std::lock_guard<std::mutex> lock(g_recent_mutex);
+    g_recent.clear();
+}
+
+static bool ReuseRecentReply(const std::string& key, HttpResponse& res, u32& event_bits) {
+    std::lock_guard<std::mutex> lock(g_recent_mutex);
+    const auto now = std::chrono::steady_clock::now();
+    while (!g_recent.empty() && now - g_recent.front().at > std::chrono::seconds(ReuseSeconds())) {
+        g_recent.pop_front();
+    }
+    for (auto it = g_recent.rbegin(); it != g_recent.rend(); ++it) {
+        if (it->key == key) {
+            res = it->res;
+            res.read_cursor = 0;
+            event_bits = it->event_bits;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void KeepRecentReply(const std::string& key, const HttpResponse& res, u32 event_bits) {
+    if (res.status_code != 200 && res.status_code != 404) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_recent_mutex);
+    g_recent.push_back({key, std::chrono::steady_clock::now(), res, event_bits});
+    if (g_recent.size() > 64) {
+        g_recent.pop_front();
+    }
+}
+
 static s32 RunRealHttpRequest(const SendRequestPlan& plan_in, HttpResponse& out_res,
                               u32& out_event_bits) {
     out_event_bits = 0;
@@ -2287,12 +2368,18 @@ int PS4_SYSV_ABI sceHttpSendRequest(int reqId, const void* postData, u64 size) {
             AnswerLocalWebApi(plan.path, local_res);
             success_event_bits =
                 ORBIS_HTTP_NB_EVENT_IN | ORBIS_HTTP_NB_EVENT_OUT | ORBIS_HTTP_NB_EVENT_RESOLVED;
+        } else if (const std::string key = ReuseKey(plan);
+                   !key.empty() && ReuseRecentReply(key, local_res, success_event_bits)) {
+            LOG_INFO(Lib_Http, "reqId={} answered with the same request's reply from a moment ago", reqId);
         } else if (!WaitForServerTurn(req_ptr)) {
             std::lock_guard<std::mutex> lock(g_state.m_mutex);
             LOG_INFO(Lib_Http, "reqId={} not sent: aborted while waiting for the server's limit", reqId);
             req_ptr->cv.notify_all();
             return;
         } else {
+            if (plan.method != ORBIS_HTTP_METHOD_GET) {
+                ForgetRecentReplies();
+            }
             worker_errno = RunRealHttpRequest(plan, local_res, success_event_bits);
             NoteServerReply(local_res, worker_errno == 0);
             // lbppc diagnostics: LBPPC_HTTP_TRACE=1 prints each request's headers and its reply's headers
@@ -2306,6 +2393,9 @@ int PS4_SYSV_ABI sceHttpSendRequest(int reqId, const void* postData, u64 size) {
             if (status_410 && local_res.status_code == 410) {
                 local_res.status_code = status_410;
                 local_res.all_headers_blob = fmt::format("HTTP/1.1 {} OK\r\nContent-Length: 0\r\n\r\n", status_410);
+            }
+            if (const std::string key = ReuseKey(plan); !key.empty() && worker_errno == 0) {
+                KeepRecentReply(key, local_res, success_event_bits);
             }
             static const bool trace = std::getenv("LBPPC_HTTP_TRACE") != nullptr;
             if (trace) {
