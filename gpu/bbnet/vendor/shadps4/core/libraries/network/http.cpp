@@ -949,6 +949,88 @@ static void RefuseAsset(std::string_view hash, const std::vector<u8>& body, cons
     res.all_headers_blob = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
 }
 
+// lbppc (#111): after the game server refuses a request over its rate limit (429), the game asks again at once, many
+// times a second, and the refusals keep the limit going. While refused, requests wait their turn here: the next one
+// after a pause (2 s, then 4, 8, 16, at most 30, or the reply's Retry-After up to 60), then one a second until the
+// server answers again. LBPPC_HTTP_BACKOFF=0 sends them as before.
+struct ServerPace {
+    std::mutex m;
+    bool limited = false;
+    int pause_s = 0;
+    std::chrono::steady_clock::time_point next{};
+};
+static ServerPace g_pace;
+
+static bool PaceOn() {
+    static const bool on = [] {
+        const char* v = std::getenv("LBPPC_HTTP_BACKOFF");
+        return !(v && v[0] == '0');
+    }();
+    return on;
+}
+
+// Waits for this request's turn while the server is limiting; false when it was aborted or the game is closing.
+static bool WaitForServerTurn(const std::shared_ptr<HttpRequest>& req) {
+    if (!PaceOn()) {
+        return true;
+    }
+    std::chrono::steady_clock::time_point turn;
+    {
+        std::lock_guard<std::mutex> lock(g_pace.m);
+        if (!g_pace.limited) {
+            return true;
+        }
+        turn = std::max(std::chrono::steady_clock::now(), g_pace.next);
+        g_pace.next = turn + std::chrono::seconds(1);
+    }
+    while (std::chrono::steady_clock::now() < turn) {
+        {
+            std::lock_guard<std::mutex> lock(g_state.m_mutex);
+            if (g_state.shutting_down.load() || req->deleted || req->state == HttpRequestState::Aborted) {
+                return false;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    return true;
+}
+
+static void NoteServerReply(const HttpResponse& res, bool transport_ok) {
+    if (!PaceOn() || !transport_ok) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_pace.m);
+    if (res.status_code != 429) {
+        if (g_pace.limited) {
+            std::printf("Online: the game server answers again; requests go out as usual\n");
+            std::fflush(stdout);
+        }
+        g_pace.limited = false;
+        g_pace.pause_s = 0;
+        return;
+    }
+    g_pace.pause_s = g_pace.pause_s ? std::min(g_pace.pause_s * 2, 30) : 2;
+    int pause = g_pace.pause_s;
+    std::string headers = res.all_headers_blob;
+    std::transform(headers.begin(), headers.end(), headers.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    if (const auto at = headers.find("\nretry-after:"); at != std::string::npos) {
+        const int asked = std::atoi(headers.c_str() + at + 13);
+        if (asked > pause) {
+            pause = std::min(asked, 60);
+        }
+    }
+    const auto after = std::chrono::steady_clock::now() + std::chrono::seconds(pause);
+    if (after > g_pace.next) {
+        g_pace.next = after;
+    }
+    if (!g_pace.limited || pause >= 8) {
+        std::printf("Online: the game server is limiting requests; the next one waits %d s\n", pause);
+        std::fflush(stdout);
+    }
+    g_pace.limited = true;
+}
+
 static s32 RunRealHttpRequest(const SendRequestPlan& plan_in, HttpResponse& out_res,
                               u32& out_event_bits) {
     out_event_bits = 0;
@@ -2205,8 +2287,14 @@ int PS4_SYSV_ABI sceHttpSendRequest(int reqId, const void* postData, u64 size) {
             AnswerLocalWebApi(plan.path, local_res);
             success_event_bits =
                 ORBIS_HTTP_NB_EVENT_IN | ORBIS_HTTP_NB_EVENT_OUT | ORBIS_HTTP_NB_EVENT_RESOLVED;
+        } else if (!WaitForServerTurn(req_ptr)) {
+            std::lock_guard<std::mutex> lock(g_state.m_mutex);
+            LOG_INFO(Lib_Http, "reqId={} not sent: aborted while waiting for the server's limit", reqId);
+            req_ptr->cv.notify_all();
+            return;
         } else {
             worker_errno = RunRealHttpRequest(plan, local_res, success_event_bits);
+            NoteServerReply(local_res, worker_errno == 0);
             // lbppc diagnostics: LBPPC_HTTP_TRACE=1 prints each request's headers and its reply's headers
             // and body (hex for binary bodies) to stderr.
             AnswerGoneEndpoint(plan, local_res);
