@@ -126,6 +126,8 @@ public:
                     Protection extra = {});
     IoResult RecvFrom(std::span<u8> out, bool peek, Endpoint* from, u16* from_vport);
     u32 Events() const; // Host::EventBits
+    // lbppc: datagrams queued for this socket so far (guest_net.cpp EpollWaitOn's note).
+    u64 Arrivals() const;
     const Readiness& Handles() const {
         return *readiness_;
     }
