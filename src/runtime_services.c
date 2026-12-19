@@ -186,7 +186,7 @@ static ABI int32_t net_pool_create(const char *name,int size,int flags) { (void)
 static ABI int32_t net_pool_destroy(int id) { (void)id; return 0; }
 static ABI int32_t net_unreachable(void) { net_errno=51; return NET_ENETUNREACH; }
 static ABI int32_t net_epoll_create(const char *name,int flags) { (void)name; (void)flags; return new_id(); }
-static ABI int32_t net_epoll_destroy(int id) { (void)id; return 0; }
+static ABI int32_t net_epoll_destroy(int id) { runtime_epoll_destroyed(id); return 0; }
 static ABI int32_t net_resolver_create(const char *name,int pool,int flags) { (void)name; (void)pool; (void)flags; return new_id(); }
 static ABI int32_t net_resolver_destroy(int id) { (void)id; return 0; }
 static ABI uint16_t net_htons(uint16_t v) { return htons(v); }

@@ -835,6 +835,22 @@ static ABI int32_t epoll_control(int32_t epoll,int32_t op,int32_t fd,const Epoll
     pthread_mutex_unlock(&socket_lock);
     return result;
 }
+/* lbppc: sceNetEpollDestroy (runtime_services.c) forgets the id's sockets. LittleBigPlanet 3 makes a new epoll for
+ * every wait, adds its socket, waits and destroys it: the main loop every pass, its network thread ("game host
+ * thread") every turn. The table above was never emptied, so it was full a few seconds after the start; from then on
+ * every add failed, the network thread's 33 ms waits found nothing to watch and slept the whole 33 ms, and the input
+ * frame the main loop sends it through 127.0.0.1 waited for the end of that sleep. Its clock drifts against the 30 Hz
+ * main loop: now and then the frame came too late for its step, the game ran none in that pass and two about 2 s
+ * later (a stop and a jump every few seconds). LBPPC_EPOLL_DESTROY=0: as before (the table keeps them). */
+void runtime_epoll_destroyed(int32_t epoll) {
+    static int keep=-1;
+    if (keep<0) { const char *v=getenv("LBPPC_EPOLL_DESTROY"); keep=v && v[0]=='0'; }
+    if (keep || !epoll) return;
+    pthread_mutex_lock(&socket_lock);
+    for (int i=0;i<MAX_WATCHES;++i)
+        if (watches[i].epoll==epoll) watches[i].epoll=0;
+    pthread_mutex_unlock(&socket_lock);
+}
 static ABI int32_t epoll_wait(int32_t epoll,EpollEvent *events,int32_t max,int32_t timeout_us) {
     fd_set read;
     FD_ZERO(&read);
