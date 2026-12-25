@@ -7737,6 +7737,78 @@ static int fr_pass(void) { /* once per pass: 1 = this pass presents once (a cap 
     if (fr_low_acc >= 1.0 - 1e-9) { fr_low_acc -= 1.0; return 1; }
     return 0;
 }
+static void *alloc_near(size_t bytes);
+static unsigned char *emit_jump(unsigned char *at, const void *host);
+static int rel32_target(uint64_t site, uint64_t *target);
+static int retarget_call(uint64_t site, const unsigned char *stub);
+/* lbppc (pacing): the main loop makes this PC's input frame for the next step at the very end of a pass (0xc6f2 ->
+ * 0x358180) and, a few microseconds later at the start of the next pass, asks how many input frames are waiting
+ * (0xa68e -> 0x3adf50). The frame gets into that queue on another thread (the game host thread), which it reaches
+ * through 127.0.0.1 (runtime_extra.c's sceNetEpollDestroy note: until that was fixed it got there up to 33 ms late).
+ * When that thread has not run yet, the answer is 0: the pass runs no step at all, and the game keeps the late frame
+ * as a spare until its history of waiting frames (the last 30 answers, Messaging+0x2fa0) has no 0 left, about 2 s
+ * later, then runs two steps in one pass to use it up. On screen the world stops for one pass and later jumps a step,
+ * at 30 and at 60 fps. Even woken by the packet the thread needs a moment (0.2 ms on average, 1 ms at most here), so
+ * offline, when the last pass ran a step and the answer is 0, this asks again for up to LBPPC_INPUT_WAIT_MS (default
+ * 4) until the frame is there. LBPPC_INPUT_WAIT=0 turns it off. */
+enum { INPUT_WAIT_CALL = 0xa68e, G_INPUTS_WAITING = 0x3adf50 };
+typedef uint32_t (ABI *InputsWaitingFn)(uint64_t);
+static int input_wait = 1;
+static double input_wait_ms = 4.0;
+static struct { unsigned passes, empty, waited, found, timeouts; double sum_ms, max_ms; } iw;
+/* steps: the synced steps the last pass ran (r13d at the call, read at 0xa5b3 from gGame+0x3e0 before the main loop
+ * clears it; the stub passes it on). In Create the world's step counter stands still, the synced steps do not. */
+static ABI uint32_t lbp3_inputs_waiting_hook(uint64_t msg, uint32_t steps) {
+    const InputsWaitingFn fn = (InputsWaitingFn)GADDR(G_INPUTS_WAITING);
+    uint32_t n = fn(msg);
+    double waited = -1.0;
+    ++iw.passes;
+    if (!n) ++iw.empty;
+    if (!n && input_wait && steps && !fc_session_online()) {
+        const double t0 = now_ms();
+        double t = t0;
+        while (!n && t - t0 < input_wait_ms) {
+            _mm_pause();
+            SwitchToThread();
+            n = fn(msg);
+            t = now_ms();
+        }
+        waited = t - t0;
+        ++iw.waited;
+        if (n) { ++iw.found; iw.sum_ms += waited; if (waited > iw.max_ms) iw.max_ms = waited; }
+        else ++iw.timeouts;
+    }
+    if (iw.passes >= 1800) { /* about a minute */
+        if (iw.empty)
+            printf("Pacing: %u passes, %u started without this PC's input frame; waited %u times: it came %u times "
+                   "(%.2f ms avg, %.2f ms max), not within %.1f ms %u times\n", iw.passes, iw.empty, iw.waited, iw.found,
+                   iw.found ? iw.sum_ms / iw.found : 0.0, iw.max_ms, input_wait_ms, iw.timeouts);
+        memset(&iw, 0, sizeof(iw));
+    }
+    return n;
+}
+/* Installed in every mode, 30 fps too (g set). Byte-checked: the call at 0xa68e must go to 0x3adf50. */
+static void input_wait_install(void) {
+    const char *v;
+    if ((v = getenv("LBPPC_INPUT_WAIT")) && *v) input_wait = *v != '0';
+    if ((v = getenv("LBPPC_INPUT_WAIT_MS")) && *v) { const double ms = strtod(v, NULL); if (ms > 0.0 && ms <= 20.0) input_wait_ms = ms; }
+    if (!input_wait) return;
+    uint64_t target = 0;
+    /* 0xa5b3 mov r13d, [rax + 0x3e0] (the steps); 0xa68e the call */
+    if (!rel32_target(INPUT_WAIT_CALL, &target) || target != G_INPUTS_WAITING || memcmp(g + 0xa5b3, "\x44\x8b\xa8\xe0\x03\x00\x00", 7)) {
+        printf("LBP3: input frame wait unavailable (code bytes differ)\n");
+        return;
+    }
+    unsigned char *stub = alloc_near(4096);
+    if (!stub) { printf("LBP3: input frame wait unavailable (no memory within reach of the image)\n"); return; }
+    stub[0] = 0x44; stub[1] = 0x89; stub[2] = 0xee; /* mov esi, r13d: the last pass's synced steps */
+    emit_jump(stub + 3, (const void *)lbp3_inputs_waiting_hook);
+    DWORD old;
+    VirtualProtect(stub, 4096, PAGE_EXECUTE_READ, &old);
+    FlushInstructionCache(GetCurrentProcess(), stub, 4096);
+    if (!retarget_call(INPUT_WAIT_CALL, stub)) { printf("LBP3: input frame wait hook out of range\n"); return; }
+    printf("LBP3: input frame wait %s (up to %.1f ms, offline)\n", input_wait ? "on" : "off (LBPPC_INPUT_WAIT=0)", input_wait_ms);
+}
 static ABI int lbp3_render_prep_hook(uint64_t game, float alpha) {
     const PrepFn prep = (PrepFn)GADDR(G_RENDER_PREP);
     cam_watch_arm();
@@ -11214,7 +11286,7 @@ void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
     }
     const char *env = getenv("LBP3_60FPS");
     mode = env ? atoi(env) : 0;
-    if (mode <= 0) { mode = 0; fc_install_standalone(image, size); return; }
+    if (mode <= 0) { mode = 0; fc_install_standalone(image, size); g = image; input_wait_install(); return; }
     if (mode > 23) mode = 3;
     { /* lbp3: F119: the frame rate limit (lbp3.ini frame_rate_limit; F94's LBP3_60FPS_RATE env is an override of it, gpu/shim/lbp3_settings.cpp).
        * Live (the menu's change applies within a pass) when this session can go above 60: the display runs above 61 Hz, VSync is off, or the limit
@@ -11266,6 +11338,7 @@ void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
                            printf("LBP3 60fps: B3-MANGLE CULL: %s (LBP3_B3MANGLE_CULL=0 off)%c", b3m_cull ? "no culling in the extra frames: look-driven scenery animation steps once per pass" : "off", 10); }
     if (b3m_cull) { const char *sv = getenv("LBP3_B5CULL_SCENELIST"); b5_scene = !(sv && *sv == '0'); } /* lbp3: B5-CULL (hooks below) */
     g = image;
+    input_wait_install(); /* lbppc (pacing) */
     static const unsigned char flip_rate[] = {0xbe, 0x01, 0x00, 0x00, 0x00};
     uint64_t target = 0;
     int ok = size > D_RENDER_CAMERA + 8 && !memcmp(g + FLIP_RATE_SITE, flip_rate, sizeof(flip_rate)) &&

@@ -638,7 +638,8 @@ static ABI int32_t jpeg_encode(void *handle,const JpegEncodeParam *param,JpegOut
 /* Small numbers, as on PS4: games index fd_set bit arrays (1024 bits) with them. LBP3's set a bit 2 KiB past its
    set with 0x4000, on another function's stack canary. Files take 3-959 (runtime_file.c). */
 enum { SOCKET_BASE=960, MAX_SOCKETS=64 };
-static struct { HostSocket host; int used, type; } sockets[MAX_SOCKETS];
+/* lbppc: port: the bound port (network order); arrivals: packets sent to it from here (epoll_wait's note). */
+static struct { HostSocket host; int used, type; uint16_t port; unsigned arrivals; } sockets[MAX_SOCKETS];
 static pthread_mutex_t socket_lock=PTHREAD_MUTEX_INITIALIZER;
 static int socket_slot(int32_t fd) {
     int i=fd-SOCKET_BASE;
@@ -713,7 +714,7 @@ static ABI int32_t socket_open(int32_t family,int32_t type,int32_t protocol) {
     pthread_mutex_lock(&socket_lock);
     int i=0;
     while (i<MAX_SOCKETS && sockets[i].used) ++i;
-    if (i<MAX_SOCKETS) { sockets[i].host=s; sockets[i].used=1; sockets[i].type=type; }
+    if (i<MAX_SOCKETS) { sockets[i].host=s; sockets[i].used=1; sockets[i].type=type; sockets[i].port=0; sockets[i].arrivals=0; }
     pthread_mutex_unlock(&socket_lock);
     if (i==MAX_SOCKETS) { closesocket(s); return socket_fail(EMFILE); }
     return SOCKET_BASE+i;
@@ -734,6 +735,8 @@ static ABI int32_t socket_bind(int32_t fd,const GuestAddr *addr,uint32_t size) {
     host.sin_port=addr->port;
     host.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
     if (bind(sockets[i].host,(struct sockaddr *)&host,sizeof(host))) return socket_fail(EADDRINUSE);
+    socklen_t bound_size=sizeof(host);
+    if (!getsockname(sockets[i].host,(struct sockaddr *)&host,&bound_size)) sockets[i].port=host.sin_port;
     return 0;
 }
 static ABI int64_t socket_send(int32_t fd,const void *data,uint64_t size,int32_t flags,const GuestAddr *to,uint32_t to_size) {
@@ -760,7 +763,10 @@ static ABI int64_t socket_send(int32_t fd,const void *data,uint64_t size,int32_t
     host.sin_port=to->port;
     host.sin_addr.s_addr=to->addr;
     int64_t n=sendto(sockets[i].host,data,(int)size,0,(struct sockaddr *)&host,sizeof(host));
-    return n<0 ? socket_host_fail() : n;
+    if (n<0) return socket_host_fail();
+    for (int j=0;j<MAX_SOCKETS;++j) /* lbppc: epoll_wait's note */
+        if (sockets[j].used && sockets[j].port && sockets[j].port==to->port) __atomic_add_fetch(&sockets[j].arrivals,1,__ATOMIC_RELEASE);
+    return n;
 }
 static ABI int64_t socket_receive_from(int32_t fd,void *data,uint64_t size,int32_t flags,GuestAddr *from,uint32_t *from_size) {
     if (net_socket(fd)) {
@@ -835,10 +841,40 @@ static ABI int32_t epoll_control(int32_t epoll,int32_t op,int32_t fd,const Epoll
     pthread_mutex_unlock(&socket_lock);
     return result;
 }
+/* lbppc: sceNetEpollDestroy (runtime_services.c) forgets the id's sockets. LittleBigPlanet 3 makes a new epoll for
+ * every wait, adds its socket, waits and destroys it: the main loop every pass, its network thread ("game host
+ * thread") every turn. The table above was never emptied, so it was full a few seconds after the start; from then on
+ * every add failed, the network thread's 33 ms waits found nothing to watch and slept the whole 33 ms, and the input
+ * frame the main loop sends it through 127.0.0.1 waited for the end of that sleep. Its clock drifts against the 30 Hz
+ * main loop: now and then the frame came too late for its step, the game ran none in that pass and two about 2 s
+ * later (a stop and a jump every few seconds). LBPPC_EPOLL_DESTROY=0: as before (the table keeps them). */
+void runtime_epoll_destroyed(int32_t epoll) {
+    static int keep=-1;
+    if (keep<0) { const char *v=getenv("LBPPC_EPOLL_DESTROY"); keep=v && v[0]=='0'; }
+    if (keep || !epoll) return;
+    pthread_mutex_lock(&socket_lock);
+    for (int i=0;i<MAX_WATCHES;++i)
+        if (watches[i].epoll==epoll) watches[i].epoll=0;
+    pthread_mutex_unlock(&socket_lock);
+}
+/* lbppc: a packet that came while this thread was not waiting wakes its next wait, even when another thread has read it
+ * in between. LittleBigPlanet 3's main loop and its network thread read the same socket, and whichever reads a packet
+ * passes it on inside the game; the network thread learns of it by being woken, as it is when it is waiting already.
+ * When its 33 ms wait had just ended as the main loop sent this PC's input frame, the main loop read the frame first
+ * and the network thread went back to sleep on an empty socket for another 33 ms: the frame missed its step (a stop,
+ * then two steps later). The waits drift slowly against the 30 Hz main loop, so this came in bunches.
+ * LBPPC_EPOLL_WAKE=0: off. */
+static __thread unsigned epoll_seen[MAX_SOCKETS];
+static int epoll_wake(void) {
+    static int on=-1;
+    if (on<0) { const char *v=getenv("LBPPC_EPOLL_WAKE"); on=!(v && v[0]=='0'); }
+    return on;
+}
 static ABI int32_t epoll_wait(int32_t epoll,EpollEvent *events,int32_t max,int32_t timeout_us) {
-    fd_set read;
+    fd_set read, missed;
     FD_ZERO(&read);
-    int watched=0;
+    FD_ZERO(&missed);
+    int watched=0, any_missed=0;
     HostSocket highest=0;
     pthread_mutex_lock(&socket_lock);
     for (int i=0;i<MAX_WATCHES;++i) {
@@ -847,6 +883,9 @@ static ABI int32_t epoll_wait(int32_t epoll,EpollEvent *events,int32_t max,int32
         FD_SET(sockets[s].host,&read);
         ++watched;
         if (sockets[s].host>highest) highest=sockets[s].host;
+        const unsigned arrivals=__atomic_load_n(&sockets[s].arrivals,__ATOMIC_ACQUIRE);
+        if (timeout_us && epoll_wake() && epoll_seen[s]!=arrivals) { FD_SET(sockets[s].host,&missed); any_missed=1; }
+        epoll_seen[s]=arrivals;
     }
     pthread_mutex_unlock(&socket_lock);
     struct timeval wait={timeout_us<0 ? 1 : timeout_us/1000000, timeout_us<0 ? 0 : timeout_us%1000000};
@@ -858,7 +897,15 @@ static ABI int32_t epoll_wait(int32_t epoll,EpollEvent *events,int32_t max,int32
 #endif
         return 0;
     }
-    if (select((int)highest+1,&read,NULL,NULL,&wait)<=0) return 0;
+    if (any_missed) read=missed;
+    else {
+        const int ready=select((int)highest+1,&read,NULL,NULL,&wait);
+        pthread_mutex_lock(&socket_lock); /* what woke it (or came meanwhile) is not news at the next wait */
+        for (int s=0;s<MAX_SOCKETS;++s)
+            if (sockets[s].used && FD_ISSET(sockets[s].host,&read)) epoll_seen[s]=__atomic_load_n(&sockets[s].arrivals,__ATOMIC_ACQUIRE);
+        pthread_mutex_unlock(&socket_lock);
+        if (ready<=0) return 0;
+    }
     int32_t count=0;
     pthread_mutex_lock(&socket_lock);
     for (int i=0;i<MAX_WATCHES && count<max;++i) {
