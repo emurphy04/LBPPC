@@ -2,6 +2,10 @@
 
     python -I tools/osk_wordlist.py --frequency en_50k.txt --scowl scowl-2020.12.07 \
         [--out data/osk/words_en.txt] [--size 30000] [--report]
+    python -I tools/osk_wordlist.py --strip [--out data/osk/words_en.txt]
+
+--strip needs no inputs: it takes the words the keyboard doesn't suggest (NOT_SUGGESTED_*) out of the list
+that is already there, for when only those sets change.
 
 Inputs (downloaded by hand, never committed; checked against the pinned versions):
   --frequency  hermitdave/FrequencyWords content/2018/en/en_50k.txt at 525f9b560de45753a5ea01069454e72e9aa541c6
@@ -15,7 +19,8 @@ What it does to the counts (the decisions behind it are in the commits that adde
   - The list is all lower case and splits contractions ("don" + "'t"): the fragments go, and the common
     contractions come back with a count taken from their fragment (CONTRACTIONS below).
   - Capitals: a word SCOWL knows only with a capital (Monday, London) gets it; "I" and its contractions too.
-  - Nothing is left out for being rude: the list is the subtitles' words as they come.
+  - Swear words, slurs, sexual words and hard drugs are left out (NOT_SUGGESTED_* below): the keyboard never
+    suggests them. The player can still type them; what the game does with typed text is the game's.
   - LittleBigPlanet's own words are added (LBP_NAMES, LBP_TOOLS, LBP_WORDS).
   - Only words in the keyboard's sense are kept (letters, ' or - between letters), the most common first.
 
@@ -36,6 +41,38 @@ WORD = re.compile(r"^[^\W\d_]+(?:['-][^\W\d_]+)*$")
 # English words are Latin letters only: the subtitles spell a few common words with a Greek look-alike
 # ("yοu" with an omicron), which the keyboard would suggest. (LBPPC took the list with those 13 lines removed.)
 LATIN = re.compile(r"^[A-Za-zÀ-ɏ'-]+$")
+
+# Words the keyboard never suggests: LittleBigPlanet is played by children, and subtitles are full of these.
+# A word is left out when it contains one of the parts, or is one of the words, and isn't in SUGGESTED_ANYWAY.
+# Parts are only those that sit in no harmless word of the list; the rest are whole words ("semen" is in
+# "basement", "twat" in "saltwater", "rapist" in "therapist"). Mild words stay (damn, hell, crap, butt).
+NOT_SUGGESTED_PARTS = (
+    "fuck", "shit", "cunt", "nigg", "fag", "bitch", "whore", "slut", "porn", "wank", "piss", "asshole", "arsehole",
+    "jizz", "dyke", "retard", "vagin", "dildo", "blowjob", "masturb", "molest", "orgasm", "prostitut", "hooker",
+    "nipple", "bondage", "fetish", "kinky", "scrotum", "testic", "rectum", "foreskin", "sodom", "cocksuck",
+    "dickhead", "douche", "skank", "incest", "pedophil", "paedophil", "clitor", "cocaine", "hitler", "motherf",
+    "goddamn", "bollock", "bastard", "genitalia", "butthole", "jerk-off", "lynch",
+)
+NOT_SUGGESTED_WORDS = frozenset((
+    "ass", "asses", "arse", "arses", "dumbass", "dumb-ass", "jackass", "smartass", "smart-ass", "badass", "bad-ass",
+    "big-ass", "kick-ass", "hard-ass", "punk-ass", "dick", "dicks", "cock", "cocks", "prick", "pricks", "pussy",
+    "pussies", "rape", "raped", "rapes", "raping", "rapist", "rapists", "cum", "anal", "anus", "penis", "penises",
+    "semen", "sperm", "erection", "pubic", "genital", "genitals", "boob", "boobs", "boobies", "tits", "titty",
+    "titties", "horny", "orgy", "sex", "sexy", "sexier", "sexiest", "sexual", "sexually", "sexuality", "sexes",
+    "stripper", "strippers", "milf", "bimbo", "hoes", "shag", "shagged", "shagging", "bugger", "buggers",
+    "buggered", "tosser", "twat", "slag", "tranny", "homo", "homos", "queer", "queers", "negro", "negroes", "coon",
+    "chink", "gook", "jap", "japs", "wop", "kike", "spic", "kraut", "krauts", "honky", "whitey", "injun", "squaw",
+    "hymie", "gringo", "gringos", "midget", "midgets", "nazi", "nazis", "holocaust", "heroin", "meth",
+))
+SUGGESTED_ANYWAY = frozenset(("yamashita", "swanky"))
+
+
+def not_suggested(word):
+    w = word.lower()
+    if w in SUGGESTED_ANYWAY:
+        return False
+    return w in NOT_SUGGESTED_WORDS or any(part in w for part in NOT_SUGGESTED_PARTS)
+
 
 # Pieces of contractions in the frequency list, never words of their own here.
 FRAGMENTS = {"don", "didn", "isn", "doesn", "wasn", "couldn", "wouldn", "shouldn", "haven", "hasn", "aren",
@@ -133,7 +170,7 @@ def build(args):
 
     words = {}  # lower -> [form, count]
     for w, c in counts.items():
-        if w in FRAGMENTS or w.startswith("'") or not WORD.match(w) or not LATIN.match(w):
+        if w in FRAGMENTS or w.startswith("'") or not WORD.match(w) or not LATIN.match(w) or not_suggested(w):
             continue
         if len(w) == 1 and w not in ("a", "i"):
             continue
@@ -172,6 +209,20 @@ def write(ranked, out):
     print(f"wrote {out}: {len(ranked)} words")
 
 
+def strip(out):
+    """The committed list without the words that aren't suggested (no inputs needed)."""
+    out = pathlib.Path(out)
+    kept, gone = [], []
+    for line in out.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("#") and not_suggested(line.split("\t")[0]):
+            gone.append(line.split("\t")[0])
+        else:
+            kept.append(line)
+    out.write_text("\n".join(kept) + "\n", encoding="utf-8", newline="\n")
+    print(f"{out}: {len(gone)} words taken out, {sum(1 for k in kept if not k.startswith('#'))} left")
+    return gone
+
+
 def report(ranked):
     forms = [f for f, _ in ranked]
     print("\n== capitals of words that are also names:")
@@ -186,12 +237,18 @@ def report(ranked):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--frequency", required=True)
-    p.add_argument("--scowl", required=True)
+    p.add_argument("--strip", action="store_true")
+    p.add_argument("--frequency")
+    p.add_argument("--scowl")
     p.add_argument("--out", default="data/osk/words_en.txt")
     p.add_argument("--size", type=int, default=30000)
     p.add_argument("--report", action="store_true")
     args = p.parse_args()
+    if args.strip:
+        strip(args.out)
+        return
+    if not args.frequency or not args.scowl:
+        p.error("--frequency and --scowl are needed (or --strip)")
     ranked = build(args)
     write(ranked, args.out)
     if args.report:

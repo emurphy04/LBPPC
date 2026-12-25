@@ -43,6 +43,8 @@ void NoteGameFrame();
 bool CapturesInput();
 /// rexyness/LBPPC#11: the on-screen keyboard (osk_overlay.h) is up; and with no menu over it. Any thread, no lock.
 bool KeyboardUp();
+/// Any thread: the overlay is set up and draws (the keyboard needs it).
+bool Ready();
 bool KeyboardOnTop();
 /// Window thread: a mouse event the Create-mode mouse must not see: the keyboard is up, or it is the release of the
 /// click that closed it.

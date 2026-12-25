@@ -42,9 +42,9 @@ typedef struct BbKeyboardRequest {
     uint32_t max_length, enter_label;
     int32_t player, multiline, password;
 } BbKeyboardRequest;
-/* Puts the keyboard up; its id, or 0 when there is no game window. */
+/* Puts the keyboard up; its id, or 0 when there is no game window or no overlay to draw it. */
 uint64_t bbgpu_keyboard_show(const BbKeyboardRequest *request);
-/* 0 while it is up; 1 confirmed: the answer in out (at most max units, NUL-terminated when it fits), its length in
+/* 0 while it is up; 1 confirmed: the answer in out (at most max units and then a NUL: out holds max + 1), its length in
  * *length; 2 cancelled. Once per answer. */
 int bbgpu_keyboard_poll(uint64_t id, uint16_t *out, uint32_t max, uint32_t *length);
 /* Takes it down without an answer (the game aborted or ended the dialog). */

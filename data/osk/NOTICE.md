@@ -25,6 +25,7 @@ http://opus.nlpl.eu/OpenSubtitles2018.php (subtitles from www.opensubtitles.org)
 - Names were given their capitals ("Monday", "London", "I") using SCOWL (below).
 - Words from LittleBigPlanet were added ("Sackboy", "Oddsock", "Popit", "Velociporter").
 - Only the 30,000 most common words were kept.
+- LBPPC removed 229 swear words, slurs, sexual words and names of hard drugs (the keyboard doesn't suggest them).
 - LBPPC removed 13 of them that the subtitles spell with a Greek look-alike letter (such as "you" with an omicron).
 
 ## List used to make it

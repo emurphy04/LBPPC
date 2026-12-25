@@ -535,7 +535,8 @@ void ShippedListChecks() {
     w.LoadList(text);
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     std::printf("  %zu words, loaded in %.1f ms\n", w.listSize(), ms);
-    CHECK_EQ(int(w.listSize()), 29987);  // lbp3-recompiled's 30,000 less the 13 Greek look-alikes
+    CHECK_EQ(int(w.listSize()), 29758);  // lbp3-recompiled's 30,000 less the 13 Greek look-alikes and the 229 not suggested
+    CHECK(w.Suggest(u"fuc", 100).empty());  // tools/osk_wordlist.py NOT_SUGGESTED_*
     CHECK(ms < 200.0);
     CHECK(text.find("\xce") == std::string::npos && text.find("\xcf") == std::string::npos);  // no Greek letters
     CHECK(!w.Suggest(u"th", 100).empty() && w.Suggest(u"th", 100)[0] == u"the");

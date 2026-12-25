@@ -95,7 +95,7 @@ namespace BbOverlay {
 namespace {
 
 std::mutex imgui_mutex; // the ImGui context: window thread (input) and present thread
-bool initialized = false;
+std::atomic<bool> initialized{false}; // read by any thread (Ready)
 std::atomic<bool> menu_open{false};
 bool l3_down = false, r3_down = false, back_down = false, start_down = false;
 
@@ -3804,6 +3804,10 @@ void ShowNotice(const std::string& title, const std::string& text) {
 
 bool CapturesInput() {
     return menu_open || KeyboardUp() || BbInvite::BoxShown() || choice_active;
+}
+
+bool Ready() {
+    return initialized.load(std::memory_order_relaxed);
 }
 
 bool KeyboardUp() {

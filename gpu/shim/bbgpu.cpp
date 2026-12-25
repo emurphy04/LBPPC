@@ -460,7 +460,8 @@ std::u16string Utf16Text(const uint16_t* text, size_t limit = 2048) {
 } // namespace
 
 extern "C" uint64_t bbgpu_keyboard_show(const BbKeyboardRequest* request) {
-    if (!g_window || !request) return 0;
+    // No overlay (its Vulkan side failed to start): nothing would draw or close the keyboard, so there is none.
+    if (!g_window || !request || !BbOverlay::Ready()) return 0;
     ui::osk::Request r;
     r.title = Utf16Text(request->title, 128);
     r.text = Utf16Text(request->text, request->max_length);
@@ -487,7 +488,7 @@ extern "C" int bbgpu_keyboard_poll(uint64_t id, uint16_t* out, uint32_t max, uin
     const uint32_t n = std::min<uint32_t>(uint32_t(keyboard_answer.text.size()), max);
     if (state == 1 && out) {
         std::memcpy(out, keyboard_answer.text.data(), n * sizeof(uint16_t));
-        if (n < max) out[n] = 0;
+        out[n] = 0; // always: the game's buffer holds max units and the NUL (as the text box's answer did)
     }
     if (length) *length = state == 1 ? n : 0;
     keyboard_answer = {};

@@ -299,7 +299,6 @@ live	281046
 miss	280930
 actually	279595
 huh	274656
-shit	273312
 both	270720
 heard	269851
 once	269704
@@ -313,7 +312,6 @@ hold	262367
 happy	262141
 door	261118
 such	261104
-fuck	260121
 brother	259877
 also	259803
 pretty	259500
@@ -351,7 +349,6 @@ phone	235246
 play	233865
 looks	233814
 couldn't	233368
-fucking	232845
 problem	232325
 few	231375
 friends	230464
@@ -620,7 +617,6 @@ shoot	106067
 touch	105846
 sound	105298
 top	105282
-ass	105009
 laughs	104913
 cannot	103913
 asking	102974
@@ -632,7 +628,6 @@ human	102595
 drive	102436
 hair	101852
 jack	101666
-bitch	101302
 luck	101228
 murder	101133
 happens	100847
@@ -656,7 +651,6 @@ others	96631
 catch	96609
 follow	96529
 sense	96442
-sex	96431
 lie	95930
 evening	95321
 master	95131
@@ -946,7 +940,6 @@ list	59557
 afternoon	59466
 brain	59464
 fix	59349
-bastard	59332
 proud	59309
 service	59277
 tea	59277
@@ -1391,7 +1384,6 @@ awful	37405
 large	37373
 local	37344
 deserve	37283
-goddamn	37270
 stone	37203
 jane	37198
 grace	37180
@@ -1405,11 +1397,9 @@ pants	36916
 sweetheart	36907
 skin	36861
 excellent	36849
-asshole	36844
 beach	36841
 faith	36815
 beg	36807
-fuckin	36802
 responsible	36781
 military	36733
 cheering	36723
@@ -1433,7 +1423,6 @@ although	36046
 princess	36046
 lights	36039
 flying	36023
-dick	35996
 rose	35942
 knowing	35876
 clearly	35837
@@ -1452,7 +1441,6 @@ stars	35549
 faster	35547
 cars	35472
 folks	35431
-bullshit	35397
 fellow	35335
 several	35232
 grandma	35216
@@ -1734,7 +1722,6 @@ process	27930
 sword	27928
 shower	27901
 weak	27884
-fucked	27883
 lonely	27863
 happiness	27844
 eric	27842
@@ -2102,7 +2089,6 @@ grave	21831
 chase	21830
 role	21813
 odd	21790
-sexy	21774
 faces	21771
 becomes	21768
 closes	21761
@@ -2121,7 +2107,6 @@ golden	21644
 patients	21543
 watched	21542
 committed	21517
-sexual	21499
 suffer	21496
 Arthur	21491
 wherever	21483
@@ -2187,7 +2172,6 @@ neighborhood	20746
 march	20744
 lips	20725
 midnight	20723
-piss	20720
 advantage	20711
 pure	20685
 India	20682
@@ -2215,7 +2199,6 @@ prime	20480
 heh	20476
 touched	20462
 talent	20450
-whore	20444
 piano	20426
 license	20413
 cooking	20410
@@ -2308,7 +2291,6 @@ holiday	19399
 riding	19398
 scoffs	19383
 hundreds	19379
-motherfucker	19379
 sue	19375
 bags	19374
 stealing	19327
@@ -2320,7 +2302,6 @@ issues	19278
 tip	19263
 fail	19258
 bride	19249
-pissed	19247
 penny	19236
 claim	19233
 friendship	19225
@@ -2570,7 +2551,6 @@ empire	16875
 international	16875
 curse	16867
 hire	16865
-bastards	16864
 puts	16846
 leads	16844
 id	16835
@@ -2612,7 +2592,6 @@ sports	16468
 wanting	16465
 debt	16464
 wishes	16453
-Hitler	16449
 wire	16416
 circle	16410
 thee	16410
@@ -2627,7 +2606,6 @@ joined	16342
 education	16326
 bravo	16320
 library	16307
-rape	16303
 wings	16298
 growling	16293
 thrown	16290
@@ -2925,7 +2903,6 @@ terribly	13954
 sec	13941
 charity	13935
 considering	13923
-pussy	13922
 donna	13918
 protecting	13916
 flag	13907
@@ -3274,7 +3251,6 @@ western	12101
 average	12100
 ease	12094
 interrupt	12088
-raped	12088
 judy	12085
 satisfied	12083
 beep	12076
@@ -3375,7 +3351,6 @@ jess	11577
 organization	11576
 hills	11575
 exam	11573
-cock	11565
 earl	11562
 fairy	11562
 comment	11561
@@ -3726,7 +3701,6 @@ fort	10152
 choices	10148
 alley	10145
 supper	10144
-penis	10143
 alibi	10141
 Sammy	10138
 pole	10136
@@ -3815,7 +3789,6 @@ soap	9811
 development	9803
 locker	9803
 images	9802
-prick	9801
 global	9793
 string	9786
 bitter	9785
@@ -3855,7 +3828,6 @@ pro	9706
 maintain	9704
 solved	9703
 wealth	9699
-bitches	9695
 possession	9686
 sang	9686
 gimme	9685
@@ -3871,7 +3843,6 @@ colleague	9669
 hostage	9667
 warehouse	9667
 shore	9666
-porn	9665
 Miami	9663
 fifteen	9662
 visitors	9662
@@ -3932,7 +3903,6 @@ appropriate	9500
 remarkable	9499
 transferred	9494
 drawn	9493
-tits	9493
 clicking	9492
 symbol	9490
 motor	9489
@@ -3945,7 +3915,6 @@ soda	9472
 checks	9469
 bears	9466
 cookies	9466
-slut	9463
 awfully	9457
 levels	9454
 stepped	9454
@@ -4320,7 +4289,6 @@ massage	8424
 diary	8423
 menu	8423
 raising	8423
-fucker	8421
 wagon	8420
 audition	8417
 mitch	8417
@@ -4569,7 +4537,6 @@ bait	7852
 dignity	7850
 explains	7850
 lean	7849
-heroin	7848
 Tracy	7845
 rex	7841
 barney	7839
@@ -4606,7 +4573,6 @@ coma	7770
 laying	7769
 coffin	7767
 Paula	7766
-cocaine	7765
 puppy	7764
 louder	7761
 announcement	7759
@@ -4726,7 +4692,6 @@ emotion	7482
 chap	7480
 dated	7478
 excuses	7477
-shitty	7475
 bin	7468
 jew	7465
 crushed	7462
@@ -4856,7 +4821,6 @@ Rosie	7206
 dings	7204
 trailer	7200
 cannon	7198
-arse	7196
 tables	7196
 ally	7195
 Lawrence	7193
@@ -4923,7 +4887,6 @@ Cameron	7085
 martial	7085
 controlled	7084
 lung	7084
-nigga	7077
 coal	7074
 upside	7074
 imperial	7073
@@ -5061,7 +5024,6 @@ retire	6786
 inspiration	6778
 overcome	6778
 benjamin	6777
-cunt	6777
 Nicky	6777
 thrilled	6775
 suggestion	6771
@@ -5069,7 +5031,6 @@ tae	6771
 dummy	6768
 sailor	6767
 destination	6765
-assholes	6760
 bass	6760
 picnic	6760
 idol	6759
@@ -5100,11 +5061,9 @@ butcher	6715
 chased	6714
 ministry	6714
 brandy	6713
-boobs	6711
 sweater	6711
 locate	6706
 apologise	6701
-nazi	6700
 examine	6694
 parole	6694
 candle	6692
@@ -5115,7 +5074,6 @@ passage	6681
 organ	6680
 reaching	6680
 directions	6678
-asses	6677
 morris	6677
 outer	6677
 proves	6677
@@ -5311,7 +5269,6 @@ pirate	6318
 performing	6317
 remained	6315
 Adams	6312
-prostitute	6312
 retirement	6309
 platform	6308
 Claus	6307
@@ -5365,7 +5322,6 @@ champ	6229
 negotiate	6229
 shotgun	6226
 cocktail	6224
-nigger	6224
 donkey	6222
 pointing	6222
 butler	6218
@@ -5488,7 +5444,6 @@ bowling	6056
 buttons	6055
 confusion	6054
 thud	6046
-hooker	6042
 dreadful	6041
 ruining	6041
 collecting	6036
@@ -5704,7 +5659,6 @@ Simpson	5745
 piper	5744
 knocks	5743
 gesture	5741
-sperm	5741
 materials	5740
 Lindsay	5736
 Alexis	5734
@@ -5919,7 +5873,6 @@ Agnes	5441
 transmission	5439
 panel	5438
 sequence	5438
-sexually	5438
 sole	5438
 Georgie	5436
 Hugo	5436
@@ -5994,7 +5947,6 @@ calendar	5363
 Hal	5363
 miracles	5363
 balcony	5359
-horny	5357
 regard	5357
 Valerie	5356
 fold	5355
@@ -6301,7 +6253,6 @@ deeds	5015
 Milan	5015
 attic	5014
 jr	5012
-whores	5012
 cooler	5011
 sentimental	5011
 Bert	5008
@@ -6347,7 +6298,6 @@ alcoholic	4973
 chapel	4973
 desperately	4973
 fabric	4971
-nazis	4969
 railway	4969
 sal	4969
 dame	4968
@@ -6409,7 +6359,6 @@ discount	4906
 slightest	4906
 yoga	4906
 rushing	4905
-vagina	4905
 make-up	4904
 modest	4904
 Wes	4902
@@ -6568,7 +6517,6 @@ preserve	4742
 dose	4741
 stove	4739
 codes	4738
-bugger	4737
 instantly	4737
 Vivian	4736
 yoon	4736
@@ -6716,7 +6664,6 @@ donor	4586
 mortgage	4586
 tunnels	4586
 enforcement	4585
-cocks	4584
 demanding	4584
 eliminated	4584
 Agh	4582
@@ -6757,7 +6704,6 @@ info	4533
 saddle	4531
 pretended	4528
 equals	4526
-motherfuckers	4524
 artificial	4523
 accomplish	4521
 burial	4520
@@ -6852,7 +6798,6 @@ te	4414
 tray	4414
 barrier	4413
 supposedly	4412
-faggot	4411
 disposal	4408
 hunch	4408
 yacht	4408
@@ -7274,13 +7219,11 @@ snacks	4056
 mint	4055
 fuse	4054
 Manuel	4054
-pissing	4054
 towers	4054
 freezer	4052
 inheritance	4051
 villages	4049
 Beckett	4045
-bollocks	4045
 jewel	4045
 shells	4044
 swept	4043
@@ -7333,7 +7276,6 @@ jammed	3994
 reflect	3994
 classy	3992
 sleeve	3992
-fag	3990
 Angelo	3989
 bananas	3988
 Bradley	3988
@@ -7422,7 +7364,6 @@ activate	3912
 slapped	3911
 heroic	3908
 roar	3907
-queer	3906
 matching	3905
 UK	3905
 trump	3904
@@ -7624,7 +7565,6 @@ hastings	3745
 container	3743
 Lori	3743
 secured	3742
-stripper	3741
 tossed	3741
 Steele	3740
 clamoring	3739
@@ -7759,7 +7699,6 @@ immigration	3656
 momma	3656
 Cho	3655
 culprit	3655
-jackass	3655
 reminder	3655
 Gabrielle	3654
 innit	3653
@@ -8045,7 +7984,6 @@ barb	3449
 Crawford	3449
 enters	3448
 maps	3448
-meth	3448
 fruits	3447
 ifyou	3447
 colored	3446
@@ -8373,7 +8311,6 @@ juvenile	3245
 paddy	3245
 canvas	3242
 memo	3242
-retarded	3242
 and-and	3241
 Daly	3241
 fa	3241
@@ -8386,7 +8323,6 @@ nicest	3238
 deceive	3237
 chopped	3236
 consultant	3236
-negro	3236
 heating	3234
 rifles	3234
 rays	3233
@@ -8431,7 +8367,6 @@ sixty	3216
 fantasies	3215
 heritage	3215
 fisherman	3213
-motherfucking	3213
 Armstrong	3212
 nder	3211
 complained	3210
@@ -8603,7 +8538,6 @@ stored	3113
 tropical	3113
 admired	3112
 altitude	3112
-dickhead	3112
 mamma	3112
 priya	3112
 Bombay	3111
@@ -8689,7 +8623,6 @@ inherit	3068
 Pennsylvania	3068
 pigeons	3068
 tempted	3068
-shitting	3067
 tens	3067
 gigantic	3066
 guv	3066
@@ -8740,7 +8673,6 @@ unsub	3040
 courier	3039
 carrots	3038
 Jeanne	3038
-fuckers	3037
 translated	3037
 cigars	3035
 longing	3035
@@ -8840,7 +8772,6 @@ slot	2985
 amazon	2984
 flooded	2983
 mermaid	2983
-rapist	2983
 torment	2983
 expects	2982
 Lisbon	2982
@@ -8862,7 +8793,6 @@ extract	2973
 nköö	2973
 you-you	2972
 cherish	2971
-prostitutes	2971
 logs	2970
 takin	2969
 sponge	2968
@@ -8897,7 +8827,6 @@ riddle	2949
 sunglasses	2949
 vega	2948
 newest	2946
-fucks	2945
 gangsters	2945
 geek	2945
 valve	2945
@@ -8905,7 +8834,6 @@ pies	2944
 publisher	2943
 troubling	2943
 conducting	2942
-douche	2942
 marathon	2942
 trembling	2942
 shrieks	2941
@@ -8935,7 +8863,6 @@ superstar	2925
 Byron	2924
 calculations	2924
 gravy	2924
-orgasm	2924
 vocal	2924
 hating	2923
 severely	2923
@@ -8971,7 +8898,6 @@ Renee	2904
 smartest	2904
 struggled	2903
 payback	2902
-prostitution	2902
 Buenos	2901
 vintage	2901
 courthouse	2900
@@ -9069,7 +8995,6 @@ exercises	2860
 testament	2860
 apocalypse	2859
 phew	2859
-dicks	2858
 headlines	2857
 paralyzed	2857
 breaths	2856
@@ -9296,7 +9221,6 @@ fireplace	2751
 gt	2751
 Horace	2751
 vicar	2751
-homo	2750
 pupil	2750
 restricted	2750
 skating	2750
@@ -9465,7 +9389,6 @@ recognised	2684
 eyebrows	2683
 livin	2683
 bouncing	2682
-nipples	2682
 pharaoh	2682
 pots	2682
 raft	2682
@@ -9701,7 +9624,6 @@ dungeon	2586
 groan	2586
 medicines	2586
 slowing	2586
-badass	2585
 chaps	2585
 consequence	2585
 intercept	2585
@@ -10104,7 +10026,6 @@ donated	2426
 moody	2426
 receiver	2426
 Reich	2426
-semen	2425
 converted	2424
 rags	2424
 harness	2423
@@ -10149,7 +10070,6 @@ squat	2412
 bangkok	2411
 groove	2411
 uncovered	2410
-lynch	2409
 mailbox	2409
 objections	2409
 commandant	2408
@@ -10179,7 +10099,6 @@ intercourse	2396
 copied	2395
 destructive	2395
 grilled	2395
-hookers	2395
 Oregon	2395
 panther	2395
 paycheck	2395
@@ -10483,12 +10402,10 @@ ingredient	2284
 itch	2284
 spreads	2284
 tablets	2284
-porno	2283
 prevented	2283
 pry	2283
 withdrawal	2283
 br	2282
-sexuality	2282
 Vinnie	2282
 oh-oh	2281
 considerate	2280
@@ -10711,7 +10628,6 @@ refugee	2202
 satellites	2202
 youngsters	2202
 luc	2201
-whitey	2201
 break-in	2200
 harassing	2200
 inhabitants	2200
@@ -10727,7 +10643,6 @@ Agatha	2195
 dilemma	2195
 mutt	2195
 prominent	2195
-retard	2195
 temples	2195
 hoover	2194
 cesar	2193
@@ -10798,7 +10713,6 @@ tasks	2173
 voyager	2173
 precaution	2172
 printer	2172
-boob	2171
 finishes	2171
 Rossi	2171
 nagging	2170
@@ -10894,7 +10808,6 @@ Osaka	2137
 penetrate	2137
 Tobias	2137
 Cairo	2136
-niggers	2136
 bowls	2135
 Jonny	2135
 patriot	2135
@@ -10905,7 +10818,6 @@ pits	2134
 surgeons	2134
 crooks	2133
 lettuce	2133
-shag	2133
 exaggerating	2132
 foryou	2132
 inferior	2132
@@ -10968,7 +10880,6 @@ eccentric	2115
 l-i	2115
 one-way	2115
 smiley	2115
-twat	2115
 Memphis	2114
 VI	2114
 wand	2114
@@ -10983,7 +10894,6 @@ welcomed	2113
 launching	2112
 tee	2112
 Wendell	2112
-cocksucker	2111
 crores	2110
 downs	2110
 retiring	2110
@@ -11228,7 +11138,6 @@ origins	2041
 Portugal	2041
 decorations	2040
 maths	2040
-niggas	2040
 Orion	2039
 kyung	2038
 ownership	2038
@@ -11365,7 +11274,6 @@ jog	2005
 slay	2005
 germs	2004
 ooo	2004
-shithead	2004
 sparkling	2004
 tiring	2004
 fuhrer	2003
@@ -11414,7 +11322,6 @@ WI	1995
 burner	1994
 fluffy	1994
 liberated	1994
-anal	1993
 melancholy	1993
 puppets	1993
 awe	1992
@@ -11558,7 +11465,6 @@ interpret	1956
 stargate	1956
 bosom	1955
 eighty	1955
-pisses	1955
 preaching	1955
 salsa	1955
 shred	1955
@@ -11608,7 +11514,6 @@ celestial	1944
 cetera	1944
 chariot	1944
 havoc	1944
-midget	1944
 Nino	1944
 blasting	1943
 it-it	1943
@@ -11658,7 +11563,6 @@ egyptians	1931
 langley	1931
 bankruptcy	1930
 lever	1930
-nipple	1930
 shaman	1930
 weeds	1930
 Becker	1929
@@ -11712,7 +11616,6 @@ armour	1916
 deliveries	1916
 Alexandra	1915
 parted	1915
-shits	1915
 syndicate	1915
 twinkle	1915
 Werner	1915
@@ -11762,7 +11665,6 @@ casa	1902
 firearms	1902
 offenders	1902
 pools	1902
-wanker	1902
 moan	1901
 obligations	1901
 signor	1901
@@ -11849,7 +11751,6 @@ workplace	1881
 bankers	1880
 clause	1880
 dixie	1880
-dumbass	1880
 superstitious	1880
 assignments	1879
 bennet	1879
@@ -12003,7 +11904,6 @@ representation	1850
 satisfying	1850
 assign	1849
 cheater	1849
-pornography	1849
 urn	1849
 auspicious	1848
 tripping	1848
@@ -12021,7 +11921,6 @@ lotion	1844
 scatter	1844
 dominated	1843
 opposing	1843
-testicles	1842
 transmit	1842
 unpack	1842
 violate	1842
@@ -12036,7 +11935,6 @@ prem	1839
 well-being	1839
 Eliot	1838
 rattles	1838
-titties	1838
 strengthen	1837
 Fitzgerald	1836
 removal	1836
@@ -12168,7 +12066,6 @@ refill	1805
 sneeze	1805
 platinum	1804
 provisions	1804
-shite	1804
 syringe	1804
 walkin	1804
 consumer	1803
@@ -12230,7 +12127,6 @@ whim	1789
 leaks	1788
 nada	1788
 colonial	1787
-cum	1787
 cupid	1787
 Hana	1787
 emptied	1786
@@ -12281,7 +12177,6 @@ suppress	1776
 viper	1776
 witty	1776
 encouragement	1775
-goddamned	1775
 intercepted	1775
 shogun	1775
 wonderfully	1775
@@ -12383,7 +12278,6 @@ projector	1753
 rugby	1753
 Baldwin	1752
 obscene	1752
-raping	1752
 zebra	1752
 analyst	1751
 elbows	1751
@@ -12655,11 +12549,9 @@ requirements	1692
 canoe	1691
 comprehend	1691
 Vermont	1691
-arsehole	1690
 baton	1690
 graduating	1690
 intimidating	1689
-kinky	1689
 microscope	1689
 partially	1689
 sensing	1689
@@ -12946,7 +12838,6 @@ engaging	1631
 jerking	1631
 ch	1630
 intro	1630
-orgy	1630
 piles	1630
 rescuing	1630
 Zane	1630
@@ -13223,7 +13114,6 @@ howls	1579
 Patti	1579
 prehistoric	1579
 suspense	1579
-japs	1578
 paints	1578
 relying	1578
 renounce	1578
@@ -13240,7 +13130,6 @@ spleen	1576
 stylish	1576
 artifact	1575
 cursing	1575
-erection	1575
 flavour	1575
 gravel	1575
 guiding	1575
@@ -13468,7 +13357,6 @@ registry	1535
 shooters	1535
 blinking	1534
 duo	1534
-fags	1534
 gymnastics	1534
 jag	1534
 shah	1534
@@ -13571,7 +13459,6 @@ costing	1515
 Leila	1515
 resisted	1515
 snail	1515
-strippers	1515
 tariq	1515
 Ursula	1515
 fiend	1514
@@ -13593,7 +13480,6 @@ Ringo	1512
 sophomore	1512
 uncommon	1512
 bailiff	1511
-dyke	1511
 wilder	1511
 Yamato	1511
 assassinated	1510
@@ -14328,7 +14214,6 @@ cheerleaders	1389
 conception	1389
 imply	1389
 sleepover	1389
-slutty	1389
 werewolves	1389
 aaaah	1388
 biker	1388
@@ -14504,7 +14389,6 @@ bugle	1363
 complexion	1363
 Fischer	1363
 gurney	1363
-holocaust	1363
 hoot	1363
 humanitarian	1363
 ridden	1363
@@ -14571,7 +14455,6 @@ adjusted	1353
 apparatus	1353
 Bartlett	1353
 curves	1353
-gringo	1353
 hormone	1353
 perceived	1353
 Rockefeller	1353
@@ -14675,7 +14558,6 @@ rink	1338
 swarm	1338
 Annabelle	1337
 drumming	1337
-shithole	1337
 Spartacus	1337
 bowels	1336
 density	1336
@@ -14700,7 +14582,6 @@ bravest	1334
 confide	1334
 fencing	1334
 Laurence	1334
-masturbate	1334
 painless	1334
 triggers	1334
 vale	1334
@@ -14749,8 +14630,6 @@ disable	1328
 gob	1328
 jars	1328
 phrases	1328
-pricks	1328
-pussies	1328
 Rivera	1328
 Tex	1328
 Godfrey	1327
@@ -14796,7 +14675,6 @@ Gogh	1321
 implement	1321
 lucious	1321
 simplest	1321
-skank	1321
 supervise	1321
 traits	1321
 airfield	1320
@@ -14842,7 +14720,6 @@ residential	1315
 blasts	1314
 completion	1314
 davenport	1314
-fetish	1314
 heartbreak	1314
 safari	1314
 tortoise	1314
@@ -14875,7 +14752,6 @@ meera	1310
 metals	1310
 one-time	1310
 prescribe	1310
-sluts	1310
 suicides	1310
 Thakur	1310
 accelerator	1309
@@ -14955,7 +14831,6 @@ snowy	1299
 aloha	1298
 calves	1298
 frantic	1298
-Negroes	1298
 pao	1298
 slashed	1298
 archaeologists	1297
@@ -15013,7 +14888,6 @@ convicts	1289
 freighter	1289
 jerky	1289
 leftover	1289
-slag	1289
 solemnly	1289
 ze	1289
 lemme	1288
@@ -15145,7 +15019,6 @@ bearded	1272
 booster	1272
 coffins	1272
 erratic	1272
-fucked-up	1272
 salami	1272
 typed	1272
 undergo	1272
@@ -15193,7 +15066,6 @@ vents	1265
 Carmichael	1264
 Celine	1264
 coz	1264
-dumb-ass	1264
 foggy	1264
 herpes	1264
 Himmler	1264
@@ -15620,7 +15492,6 @@ phoning	1211
 pledged	1211
 swapped	1211
 ancients	1210
-genitals	1210
 Yee	1210
 african-american	1209
 citizenship	1209
@@ -15634,7 +15505,6 @@ weakly	1209
 irons	1208
 lash	1208
 marshmallows	1208
-shagging	1208
 skis	1208
 tipping	1208
 trades	1208
@@ -15756,7 +15626,6 @@ rec	1194
 samir	1194
 shredded	1194
 souvenirs	1194
-anus	1193
 diaries	1193
 high-tech	1193
 Lucius	1193
@@ -15784,7 +15653,6 @@ airports	1191
 al-qaeda	1191
 believable	1191
 fearsome	1191
-molested	1191
 offerings	1191
 overrun	1191
 parlour	1191
@@ -15854,7 +15722,6 @@ piling	1182
 volts	1182
 Watkins	1182
 Yolanda	1182
-bimbo	1181
 commodity	1181
 Cullen	1181
 Eisenhower	1181
@@ -15925,7 +15792,6 @@ payoff	1174
 Raines	1174
 relevance	1174
 retaliation	1174
-whorehouse	1174
 wigs	1174
 amp	1173
 Cochran	1173
@@ -16215,7 +16081,6 @@ outraged	1140
 singular	1140
 delegate	1139
 directive	1139
-pedophile	1139
 ultimatum	1139
 hurtful	1138
 latino	1138
@@ -16372,7 +16237,6 @@ Hiro	1120
 Hoyt	1120
 judo	1120
 Karim	1120
-krauts	1120
 pj	1120
 ragged	1120
 rolf	1120
@@ -16398,7 +16262,6 @@ fanatic	1118
 generators	1118
 holdings	1118
 incriminating	1118
-jap	1118
 landmark	1118
 stimulate	1118
 unimaginable	1118
@@ -16483,7 +16346,6 @@ satin	1109
 accessed	1108
 Ashton	1108
 Avon	1108
-blowjob	1108
 canon	1108
 deployment	1108
 feeny	1108
@@ -16555,7 +16417,6 @@ koji	1101
 repairing	1101
 sox	1101
 spiked	1101
-bitching	1100
 featured	1100
 humidity	1100
 inquest	1100
@@ -16637,7 +16498,6 @@ fiasco	1091
 grasshopper	1091
 hardships	1091
 Jem	1091
-masturbation	1091
 rudi	1091
 tickling	1091
 falsely	1090
@@ -16840,7 +16700,6 @@ tiresome	1069
 visibility	1069
 wannabe	1069
 Alexa	1068
-bondage	1068
 indicted	1068
 insider	1068
 Kamal	1068
@@ -16934,7 +16793,6 @@ perfected	1059
 replicate	1059
 salts	1059
 Shiro	1059
-son-of-a-bitch	1059
 baboon	1058
 completing	1058
 medusa	1058
@@ -16950,7 +16808,6 @@ extradition	1057
 hoodie	1057
 karev	1057
 namaste	1057
-rapes	1057
 Sioux	1057
 stacks	1057
 stitched	1057
@@ -17043,7 +16900,6 @@ winged	1049
 Bernice	1048
 dumber	1048
 Erich	1048
-faggots	1048
 musketeers	1048
 petrified	1048
 stature	1048
@@ -17153,7 +17009,6 @@ cones	1037
 dreamy	1037
 electron	1037
 Lafayette	1037
-motherfuckin	1037
 airs	1036
 Asgard	1036
 bolivia	1036
@@ -17235,7 +17090,6 @@ Pancho	1028
 qué	1028
 taelon	1028
 translating	1028
-boobies	1027
 collide	1027
 Flores	1027
 iPhone	1027
@@ -17357,10 +17211,8 @@ explicit	1016
 jams	1016
 Mathias	1016
 neighboring	1016
-titty	1016
 alumni	1015
 anwar	1015
-bitchy	1015
 boop	1015
 dual	1015
 Edmond	1015
@@ -17729,7 +17581,6 @@ gambled	981
 medicinal	981
 mimicking	981
 weaving	981
-bullshitting	980
 contemplate	980
 physicists	980
 roofs	980
@@ -17936,7 +17787,6 @@ infernal	962
 insanely	962
 landscapes	962
 mousse	962
-pubic	962
 pubs	962
 rated	962
 utopia	962
@@ -17961,7 +17811,6 @@ handgun	960
 infections	960
 rabble	960
 tribune	960
-vaginal	960
 archaeological	959
 Augustine	959
 climbs	959
@@ -17983,7 +17832,6 @@ hanuman	957
 imagery	957
 lucid	957
 majors	957
-masturbating	957
 misconduct	957
 ornament	957
 preservation	957
@@ -18011,7 +17859,6 @@ ho-ho	955
 invoice	955
 Maris	955
 mime	955
-penises	955
 revelations	955
 shiv	955
 sprout	955
@@ -18260,7 +18107,6 @@ Rhys	935
 sapphire	935
 scariest	935
 seizing	935
-sexiest	935
 Sy	935
 unsuccessful	935
 Austen	934
@@ -18390,7 +18236,6 @@ smoky	925
 untraceable	925
 Aman	924
 bloodbath	924
-buggers	924
 Cassius	924
 deepak	924
 katia	924
@@ -18460,7 +18305,6 @@ nominate	919
 Nottingham	919
 occurring	919
 oh-oh-oh	919
-orgasms	919
 pamphlet	919
 sadist	919
 sculpting	919
@@ -18643,7 +18487,6 @@ Tiberius	906
 contingency	905
 corroborate	905
 deke	905
-dildo	905
 executions	905
 Prasad	905
 showering	905
@@ -18711,12 +18554,10 @@ confessor	899
 Danvers	899
 Dara	899
 diseased	899
-douchebag	899
 downloading	899
 EKG	899
 Eskimo	899
 galloping	899
-kraut	899
 Lamar	899
 lotto	899
 never-ending	899
@@ -18748,7 +18589,6 @@ malignant	897
 nibble	897
 world-famous	897
 zeros	897
-big-ass	896
 Britta	896
 candlelight	896
 Clancy	896
@@ -18807,7 +18647,6 @@ liege	892
 looky	892
 madden	892
 philosophers	892
-rapists	892
 recommending	892
 septic	892
 snip	892
@@ -18860,7 +18699,6 @@ Palin	888
 recycle	888
 sheesh	888
 unlawful	888
-wank	888
 archangel	887
 Brianna	887
 Briscoe	887
@@ -19045,7 +18883,6 @@ umbrellas	873
 Bjorn	872
 bleeping	872
 comma	872
-cunts	872
 demonstrating	872
 format	872
 godspeed	872
@@ -19110,7 +18947,6 @@ jig	866
 long-range	866
 poached	866
 sculpt	866
-sexier	866
 shivers	866
 underdog	866
 vinyl	866
@@ -19163,7 +18999,6 @@ Ori	862
 residual	862
 sancho	862
 schoolboy	862
-shitload	862
 stems	862
 striped	862
 tabloids	862
@@ -19380,7 +19215,6 @@ conferences	844
 dusted	844
 epiphany	844
 joseon	844
-kick-ass	844
 mantra	844
 motherhood	844
 silicone	844
@@ -19532,7 +19366,6 @@ daydreaming	832
 diablo	832
 exaggeration	832
 fam	832
-incest	832
 leone	832
 Mathilde	832
 shorten	832
@@ -19805,7 +19638,6 @@ pardoned	812
 quirky	812
 ritter	812
 sheds	812
-smart-ass	812
 sparring	812
 steamer	812
 yeong	812
@@ -20117,7 +19949,6 @@ mapped	793
 mummies	793
 plankton	793
 scented	793
-shitless	793
 songwriter	793
 ticked	793
 ahmet	792
@@ -20284,7 +20115,6 @@ Arden	782
 blunder	782
 cleavage	782
 detox	782
-goddamnit	782
 headmistress	782
 judgments	782
 panty	782
@@ -20392,7 +20222,6 @@ unpunished	774
 Yokohama	774
 applauds	773
 counselling	773
-dipshit	773
 grievous	773
 homeroom	773
 inflammation	773
@@ -20850,7 +20679,6 @@ tropics	744
 dune	743
 extinguish	743
 goguryeo	743
-horseshit	743
 juggle	743
 mobilize	743
 slots	743
@@ -21095,7 +20923,6 @@ poultry	729
 Roswell	729
 scrapbook	729
 Shrek	729
-sodom	729
 watered	729
 aristocrats	728
 chez	728
@@ -21460,7 +21287,6 @@ mausoleum	708
 muir	708
 promotions	708
 rhea	708
-smartass	708
 successes	708
 tarot	708
 tonsils	708
@@ -21492,7 +21318,6 @@ digestion	706
 imaginable	706
 kraang	706
 metaphors	706
-pornographic	706
 swindle	706
 taffy	706
 terrors	706
@@ -21775,7 +21600,6 @@ revolving	691
 trippin	691
 Wexler	691
 zoya	691
-bad-ass	690
 beaming	690
 blowout	690
 carbs	690
@@ -21792,12 +21616,10 @@ Scarface	690
 scenic	690
 stardust	690
 stationery	690
-testicle	690
 amit	689
 boo-boo	689
 bronco	689
 caper	689
-chink	689
 correspond	689
 cranes	689
 decorative	689
@@ -22257,7 +22079,6 @@ latrine	665
 Luftwaffe	665
 Maury	665
 platforms	665
-queers	665
 rookies	665
 sawing	665
 shyness	665
@@ -22800,7 +22621,6 @@ inadmissible	637
 mixes	637
 mutations	637
 radioactivity	637
-scrotum	637
 smoother	637
 Woodstock	637
 Addie	636
@@ -22870,7 +22690,6 @@ necktie	634
 post-traumatic	634
 royals	634
 scheduling	634
-sexes	634
 stumped	634
 undressing	634
 vaccines	634
@@ -22911,7 +22730,6 @@ ignited	632
 Jessup	632
 nationalist	632
 retake	632
-shagged	632
 solstice	632
 temperance	632
 therein	632
@@ -23118,7 +22936,6 @@ selecting	623
 shoppers	623
 top-notch	623
 varieties	623
-butthole	622
 ceilings	622
 coldest	622
 cossack	622
@@ -23200,7 +23017,6 @@ shrew	619
 taunt	619
 toothpick	619
 vasco	619
-wankers	619
 adapting	618
 amplified	618
 appétit	618
@@ -23440,7 +23256,6 @@ Cosby	607
 darken	607
 doh	607
 Ewan	607
-fuck-up	607
 gangway	607
 hairpin	607
 hanky	607
@@ -23537,12 +23352,10 @@ daydream	603
 ducts	603
 gangsta	603
 Jansen	603
-jerk-off	603
 kudos	603
 luau	603
 mahir	603
 Michal	603
-midgets	603
 nix	603
 one-third	603
 outcasts	603
@@ -24264,7 +24077,6 @@ ardent	573
 braids	573
 Bridger	573
 caws	573
-clitoris	573
 detailing	573
 jumpsuit	573
 magdalene	573
@@ -24344,7 +24156,6 @@ lien	570
 Lightman	570
 Lucio	570
 molasses	570
-molester	570
 müller	570
 optics	570
 perps	570
@@ -24521,7 +24332,6 @@ squeamish	564
 steamy	564
 tarnished	564
 teyla	564
-tosser	564
 tracer	564
 tribeca	564
 tripod	564
@@ -24550,7 +24360,6 @@ Bram	562
 clemency	562
 clutter	562
 cob	562
-coon	562
 endeavour	562
 hoses	562
 infatuated	562
@@ -24681,7 +24490,6 @@ stimulus	557
 sultry	557
 timers	557
 transparency	557
-vaginas	557
 absorbs	556
 adalind	556
 alluring	556
@@ -24833,7 +24641,6 @@ muffler	551
 negotiable	551
 pertaining	551
 playa	551
-rectum	551
 salutations	551
 sludge	551
 Sondra	551
@@ -25164,7 +24971,6 @@ satomi	539
 shotguns	539
 sided	539
 Simeon	539
-squaw	539
 ter	539
 tetsu	539
 tupac	539
@@ -25255,7 +25061,6 @@ knock-knock	535
 meteorites	535
 misfits	535
 mobilized	535
-molesting	535
 mover	535
 pasty	535
 patrik	535
@@ -25274,7 +25079,6 @@ drivel	534
 gatherings	534
 gawd	534
 ged	534
-honky	534
 hummus	534
 Lia	534
 looney	534
@@ -25377,8 +25181,6 @@ ulcers	531
 Vickers	531
 warns	531
 wasteful	531
-arses	530
-bitchin	530
 blueberries	530
 bugsy	530
 cartons	530
@@ -25428,7 +25230,6 @@ intestinal	529
 kaboom	529
 launder	529
 methodical	529
-molest	529
 ooze	529
 proletariat	529
 prowling	529
@@ -25578,7 +25379,6 @@ cosmopolitan	524
 cross-reference	524
 employing	524
 expressive	524
-gook	524
 halle	524
 Hoskins	524
 hurled	524
@@ -25879,7 +25679,6 @@ Alla	513
 Aussie	513
 Bacchus	513
 Bhavani	513
-buggered	513
 cemeteries	513
 Chrissie	513
 drowsy	513
@@ -25985,7 +25784,6 @@ deposed	509
 enabling	509
 entirety	509
 flog	509
-genital	509
 gripped	509
 hella	509
 leisurely	509
@@ -26182,7 +25980,6 @@ dips	502
 displacement	502
 grasped	502
 Harlow	502
-hoes	502
 Holliday	502
 lovey	502
 mays	502
@@ -26197,7 +25994,6 @@ shrouded	502
 signify	502
 symposium	502
 tidied	502
-wop	502
 advisable	501
 cinematic	501
 competence	501
@@ -26270,7 +26066,6 @@ evaporate	499
 frees	499
 Gilroy	499
 heroics	499
-Injun	499
 Judi	499
 mew	499
 mookie	499
@@ -26455,7 +26250,6 @@ gloating	493
 gust	493
 halted	493
 Healey	493
-Hymie	493
 Ibn	493
 insecurities	493
 irritation	493
@@ -26547,7 +26341,6 @@ seclusion	491
 serpents	491
 sor	491
 Tano	491
-tranny	491
 unanimously	491
 wicket	491
 akane	490
@@ -26669,7 +26462,6 @@ predecessors	487
 primordial	487
 psychoanalysis	487
 reminisce	487
-retards	487
 Salman	487
 saskia	487
 scorch	487
@@ -26736,7 +26528,6 @@ photogenic	485
 recourse	485
 redecorating	485
 referral	485
-sodomy	485
 take-out	485
 tunic	485
 v-fib	485
@@ -27086,7 +26877,6 @@ makeshift	474
 mightiest	474
 nyet	474
 originality	474
-pissy	474
 query	474
 replicator	474
 riveting	474
@@ -27204,12 +26994,10 @@ up-to-date	471
 Walkman	471
 workaholic	471
 Camillo	470
-chickenshit	470
 composure	470
 deteriorated	470
 Flavia	470
 gearbox	470
-jizz	470
 McPherson	470
 ode	470
 poise	470
@@ -27501,7 +27289,6 @@ cirque	461
 colossus	461
 dialling	461
 fumble	461
-genitalia	461
 geordi	461
 Goering	461
 hacienda	461
@@ -27533,7 +27320,6 @@ ballsy	460
 boosted	460
 coercion	460
 cur	460
-dickheads	460
 exec	460
 fayed	460
 filial	460
@@ -27581,7 +27367,6 @@ epidural	459
 finders	459
 fredo	459
 gasket	459
-gringos	459
 harnessed	459
 inquired	459
 munchkin	459
@@ -27674,7 +27459,6 @@ surveys	456
 thyme	456
 tusks	456
 vandal	456
-wanking	456
 auctioned	455
 blogger	455
 clique	455
@@ -27797,12 +27581,10 @@ foliage	452
 forty-two	452
 gamer	452
 henley	452
-homos	452
 introduces	452
 lambda	452
 lids	452
 moloch	452
-paedophile	452
 Philby	452
 sag	452
 sanada	452
@@ -27991,7 +27773,6 @@ nerve-racking	447
 outlined	447
 reconstructed	447
 roving	447
-shitter	447
 shoelace	447
 smite	447
 testifies	447
@@ -28219,7 +28000,6 @@ argues	440
 Aslam	440
 belvedere	440
 canoes	440
-cocksuckers	440
 comme	440
 deliberation	440
 Fillmore	440
@@ -28271,7 +28051,6 @@ obscured	439
 reconsidered	439
 sathya	439
 shamelessly	439
-shitheads	439
 Tommaso	439
 unselfish	439
 upheaval	439
@@ -28371,7 +28150,6 @@ muchas	436
 opt	436
 ortho	436
 peacekeeper	436
-pedophiles	436
 punt	436
 rafters	436
 regulator	436
@@ -28853,7 +28631,6 @@ provost	423
 ringside	423
 Scranton	423
 shilla	423
-skanky	423
 socializing	423
 spurt	423
 stifle	423
@@ -29065,7 +28842,6 @@ arid	417
 Baez	417
 beckons	417
 bhanu	417
-blowjobs	417
 breech	417
 clarified	417
 convened	417
@@ -29126,7 +28902,6 @@ disarray	416
 discontinued	416
 Ennis	416
 fsb	416
-hard-ass	416
 indu	416
 jc	416
 Mauser	416
@@ -29135,7 +28910,6 @@ Nelle	416
 northbound	416
 paddock	416
 preying	416
-punk-ass	416
 Ramadan	416
 Randi	416
 rerun	416
@@ -29508,7 +29282,6 @@ haemorrhage	406
 Jakarta	406
 kegs	406
 Kota	406
-milf	406
 milked	406
 minibus	406
 misfit	406
@@ -29575,7 +29348,6 @@ decepticon	404
 falsetto	404
 favoured	404
 foothills	404
-foreskin	404
 hitching	404
 hubris	404
 hyeong	404
@@ -29830,7 +29602,6 @@ irritates	398
 jiao	398
 life-forms	398
 linebacker	398
-lynching	398
 minty	398
 paragon	398
 penner	398

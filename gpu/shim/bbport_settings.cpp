@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
 #include <set>
 #include <string>
 #include <string_view>
@@ -716,6 +717,9 @@ std::vector<std::string> ReadLines(const char* path) {
 } // namespace
 
 void Save() {
+    // The present thread (the keyboard's settings) and the window thread (the menu closing) both save.
+    static std::mutex save_mutex;
+    std::scoped_lock save_lock{save_mutex};
     // lbppc (merge step G2): keys this file does not write (LittleBigPlanet 3 PC's, imported from lbp3.ini, which
     // their features read as they arrive; or ones a newer version wrote) are kept after ours, not dropped.
     const std::vector<std::string> before = ReadLines(Path());
