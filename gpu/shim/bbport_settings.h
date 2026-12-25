@@ -33,6 +33,9 @@ inline bool IsMlFrameGen(int provider) {
     return provider == FrameGenFsr401 || provider == FrameGenFsr402;
 }
 enum Fsr411Backend : int { Fsr411Vulkan = 0, Fsr411Dx12 = 1 };
+/// lbppc: Values::trophy_popups.
+enum : int { TrophyPopupsOff, TrophyPopupsOn, TrophyPopupsAuto, TrophyPopupsCount };
+
 /// lbp3 (merge M-R8): Values::menu_style.
 /// merge M-R9: MenuStyleSheet = their page layout too (blueprint sheet, sidebar with sticker tags, switches).
 /// M-R13: MenuStyleStitched = the LBPPC look (the launcher's night felt, lime stitching, cardboard tags), the default;
@@ -231,6 +234,9 @@ struct Values {
     std::atomic<float> osk_place_x{-1.0f}, osk_place_y{-1.0f};
     /// lbp3 (merge M-R6): trophies recorded (src/runtime_trophies.c; lbppc.ini trophies, LBPPC_TROPHIES=0 for a session).
     std::atomic<bool> trophies{true};
+    /// lbppc: the corner notice when a trophy unlocks (lbppc.ini trophy_popups): TrophyPopupsOff, On, or Automatic (on
+    /// with a trophy key that opens this game's trophy file, off without one). Unlocks are recorded either way.
+    std::atomic<int> trophy_popups{TrophyPopupsAuto};
     /// lbp3 (merge M-R7): their video recording (lbp3_record.h; F9, the menu's Recording page). lbppc.ini recording,
     /// off by default: F9 does nothing until the page turns it on. Their record_* keys are lbppc.ini lines too.
     std::atomic<bool> recording{false};
@@ -356,6 +362,9 @@ bool CreateLimitNeedsRestart();
 bool VsyncOn();
 /// lbp3 (merge M-R6): lbppc.ini trophies, unless LBPPC_TROPHIES=0 turned them off for this session.
 bool TrophiesOn();
+/// lbppc: lbppc.ini trophy_popups, or what LBPPC_TROPHY_POPUP=0|1 set for this session (TrophyPopupsFixed: -1 unset).
+int TrophyPopups();
+int TrophyPopupsFixed();
 bool FrameRateNeedsRestart();
 /// lbp3 (merge M-R6): one lbppc.ini line applied live, as the menu would (menu file LBPPC_MENU_FILE, tests). False:
 /// a key this file does not know. frame_gen / frame_rate_limit keep the never-both rule.

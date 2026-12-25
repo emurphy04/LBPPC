@@ -72,6 +72,10 @@ struct Values {
     /// LBPPC_TELEPORT_ONLINE=1 (a co-op test): teleport online too (offline only by default).
     bool teleport_online = false;
     bool trophies_forced_off = false;     ///< LBPPC_TROPHIES=0
+    bool trophies_on = true;              ///< the Trophies switch
+    bool trophy_popups_fixed = false;     ///< LBPPC_TROPHY_POPUP
+    int trophy_popups = 2;                ///< BbSettings::TrophyPopups (2 automatic)
+    bool trophy_key_fits = false;         ///< the trophy list has names: a key that opens this game's trophy file
     bool motion_sensors_off = false;      ///< LBPPC_MOTION_SENSORS=0
     const char* vsync_fixed = nullptr;    ///< BbSettings::VsyncFixed(): why V-Sync cannot change (VRR, BB_PRESENT_MODE)
     bool local_players_fixed = false;     ///< LBPPC_LOCAL_PLAYERS is set (a tester's switch; wins over local_coop)
@@ -89,7 +93,7 @@ enum Id : int {
     ShowFps, ShowFrameTimes, ShowLatency, ShowVram, ShowGpu, ShowCpu, ShowRam, ShowGraph, ShowUpscaler,
     GraphGameFrames, ShowRamTotal, ShowVramDriver, ShowGpu3d, CounterColors,
     CounterCorner, CounterSize, CounterOpacity, CounterLayout,
-    Trophies, TrophyList, SaveChooser, DiscordInGame, MuteBackground, CreateLimit, MenuLook,
+    Trophies, TrophyPopups, TrophyList, SaveChooser, DiscordInGame, MuteBackground, CreateLimit, MenuLook,
     Recording, RecordingSettings, RecordingInputs, FreeCamera, Teleport, EffectCapture,
     BugReport, BugReportKey, ReportPicture,
     Version, RowCount

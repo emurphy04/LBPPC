@@ -4027,7 +4027,7 @@ class ExtrasPage:
 
     ROW = 34
     COLUMNS = 3  # the counter's items: three columns
-    KEY_H = 62   # the trophy key row and its hint, under the switches
+    KEY_H = 62 + 58  # the trophy key and the pop-ups rows, each with its hint, under the switches
 
     def __init__(self, launcher, x, y, w, h):
         self.launcher, self.scene = launcher, launcher.scene
@@ -4137,7 +4137,24 @@ class ExtrasPage:
         launcher.text(x + 22, y + 38, launcher.fit(t("Your own PS4's trophy key, as shadPS4 uses (32 hex digits): it "
                                                      "gives trophies their names. LBPPC never ships it or asks for it "
                                                      "online."), w - 44), HINT_FONT, MUTED, 'nw')
+        self.trophy_popups_row(x, y + 62, w)
         self.show_trophy_key_state()
+
+    def trophy_popups_row(self, x, y, w):
+        """The notice when a trophy unlocks: Automatic (only with a key that fits), On or Off (lbppc.ini
+        trophy_popups; the menu's Game page has the same row)."""
+        launcher, scene = self.launcher, self.scene
+        title = theme.text_image(t('Trophy pop-ups'), 13, TEXT, 'Medium')
+        scene.image('label:trophy_popups', title, x + 20, y + 5)
+        names = [t(name) for name, _value in LO.TROPHY_POPUPS]
+        self.trophy_popups = tk.StringVar(value=names[LO.trophy_popups(self.ini.values)])
+        box = ttk.Combobox(launcher, textvariable=self.trophy_popups, values=names, state='readonly', font=UI_FONT,
+                           style='Night.TCombobox')
+        box.bind('<<ComboboxSelected>>', lambda _e: (
+            self.ini.save('trophy_popups', LO.TROPHY_POPUPS[names.index(self.trophy_popups.get())][1]),
+            launcher.selection_clear()))
+        scene.widget(box, x + 20 + title.width + 14, y, 160, 28)
+        launcher.text(x + 22, y + 36, launcher.fit(t(LO.TROPHY_POPUPS_HINT), w - 44), HINT_FONT, MUTED, 'nw')
 
     def toggle_trophy_key_shown(self):
         self.trophy_key_shown = not self.trophy_key_shown
@@ -4204,6 +4221,8 @@ class ExtrasPage:
             self.show_more(self.more_shown)
             self.refresh()
             self.show_trophy_key_state()  # the game folder may have changed since
+            # Insert in the game changes the same line.
+            self.trophy_popups.set(t(LO.TROPHY_POPUPS[LO.trophy_popups(ini_values())][0]))
 
 
 def tk_key_name(event):

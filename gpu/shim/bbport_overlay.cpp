@@ -1440,11 +1440,33 @@ std::atomic<int> trophy_list_state{0}; // 0 none, 1 decoding, 2 decoded (texture
 std::vector<Lbp3Png::Image> trophy_list_pictures;
 std::vector<ImTextureData*> trophy_list_textures;
 
+template <size_t N>
+void ChoiceCombo(const char* label, std::atomic<int>& target, const char* const (&labels)[N], const int* values = nullptr);
+
+// lbppc: the trophy list has names: the player's key opened this game's trophy file (src/runtime_trophies.c `listed`;
+// without a key every trophy is a picture with the grade '?').
+bool TrophyKeyFits() {
+    const int count = std::min(Lbp3Runtime::TrophyCount(nullptr, 0), 128);
+    RuntimeTrophy entry{};
+    for (int i = 0; i < count; ++i) {
+        if (Lbp3Runtime::TrophyGet(i, &entry)) {
+            return entry.grade != '?';
+        }
+    }
+    return false;
+}
+
 void TrophiesRows() {
     auto& s = BbSettings::Get();
     RowCheckbox(MenuRows::Trophies, s.trophies); // M-R13: greyed with LBPPC_TROPHIES=0, with the reason
+    static const char* const popups[] = {"Automatic", "On", "Off"};
+    static const int popup_values[] = {BbSettings::TrophyPopupsAuto, BbSettings::TrophyPopupsOn, BbSettings::TrophyPopupsOff};
+    ImGui::BeginDisabled(MenuRows::StatusOf(MenuRows::TrophyPopups, menu_values).state == MenuRows::State::Greyed);
+    ChoiceCombo(MenuRows::Get(MenuRows::TrophyPopups).label, s.trophy_popups, popups, popup_values);
+    ImGui::EndDisabled();
+    Describe(MenuRows::TrophyPopups);
     if (!BbSettings::TrophiesOn()) {
-        ImGui::TextDisabled("Trophies are off. They don't unlock and no notices appear.");
+        ImGui::TextDisabled("Trophies are off. They don't unlock and no pop-ups appear.");
         return;
     }
     ImGui::Separator();
@@ -1932,7 +1954,7 @@ void BugReportToast() {
 
 // Recording (their F1 > Recording; lbp3_record.h). Off unless switched on here (lbppc.ini recording=1).
 template <size_t N>
-void ChoiceCombo(const char* label, std::atomic<int>& target, const char* const (&labels)[N], const int* values = nullptr) {
+void ChoiceCombo(const char* label, std::atomic<int>& target, const char* const (&labels)[N], const int* values) {
     int current = 0;
     for (int i = 0; i < int(N); ++i) {
         if ((values ? values[i] : i) == target) {
@@ -2310,6 +2332,10 @@ MenuRows::Values MenuValues() {
     const char* teleport_online = std::getenv("LBPPC_TELEPORT_ONLINE");
     v.teleport_online = teleport_online && teleport_online[0] == '1';
     v.trophies_forced_off = trophies && trophies[0] == '0';
+    v.trophies_on = s.trophies;
+    v.trophy_popups_fixed = BbSettings::TrophyPopupsFixed() >= 0;
+    v.trophy_popups = s.trophy_popups;
+    v.trophy_key_fits = TrophyKeyFits();
     v.motion_sensors_off = sensors && sensors[0] == '0';
     v.vsync_fixed = BbSettings::VsyncFixed();
     v.local_players_fixed = env_on("LBPPC_LOCAL_PLAYERS");

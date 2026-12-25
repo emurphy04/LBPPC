@@ -95,6 +95,7 @@ constexpr IntKey IntKeys[] = {
     {"overlay_opacity", &Values::overlay_opacity, 0, 100},
     {"overlay_layout", &Values::overlay_layout, 0, 1},
     {"keyboard_player", &Values::keyboard_player, 0, 4},
+    {"trophy_popups", &Values::trophy_popups, 0, TrophyPopupsCount - 1}, // lbppc: 0 off, 1 on, 2 automatic
 };
 
 /// lbp3 (merge M-R7): other modules' keys (RegisterKeys).
@@ -460,6 +461,17 @@ bool CreateLimitNeedsRestart() {
 
 bool TrophiesOn() {
     return Get().trophies.load() && !trophies_env_off;
+}
+
+int TrophyPopupsFixed() {
+    // Read each call: tests set it.
+    const char* env = std::getenv("LBPPC_TROPHY_POPUP");
+    return !env || !*env ? -1 : env[0] == '0' ? TrophyPopupsOff : TrophyPopupsOn;
+}
+
+int TrophyPopups() {
+    const int fixed = TrophyPopupsFixed();
+    return fixed >= 0 ? fixed : Get().trophy_popups.load();
 }
 
 void SetFrameRateLimit(int limit) {

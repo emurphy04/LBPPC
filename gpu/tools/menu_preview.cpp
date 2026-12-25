@@ -66,6 +66,7 @@ struct Choices {
 const char* const DisplayModes[] = {"Windowed", "Borderless", "Exclusive fullscreen"};
 const char* const Corners[] = {"Top left", "Top right", "Bottom left", "Bottom right"};
 const char* const Layouts[] = {"One line", "One item per line"};
+const char* const Popups[] = {"Automatic", "On", "Off"};
 const char* const Looks[] = {"LBPPC", "Blueprint", "Plain", "Craft"};
 const char* const CreateLimits[] = {"Normal", "150%"};
 const char* const FrameRates[] = {"30 (original)", "60", "120", "Match display (240)", "Unlimited", "Custom"};
@@ -86,6 +87,7 @@ Kind KindOf(MenuRows::Id id) {
     case CounterOpacity:
         return Slider;
     case DisplayMode: case CounterCorner: case CounterLayout: case MenuLook: case CreateLimit:
+    case TrophyPopups:
         return Stepper;
     case ButtonMapping: case ResetMapping: case TrophyList: case EffectCapture: case BugReport:
         return Button;
@@ -104,6 +106,7 @@ Choices ChoicesOf(MenuRows::Id id) {
     case CounterLayout: return {Layouts, 2};
     case MenuLook: return {Looks, 4};
     case CreateLimit: return {CreateLimits, 2};
+    case TrophyPopups: return {Popups, 3};
     case FrameRate: return {FrameRates, 6};
     case FrameGen: return {FrameGens, 3};
     case PlayerController: case KeyboardPlayer: return {Players, 3};

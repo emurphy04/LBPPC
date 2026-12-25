@@ -17,6 +17,8 @@ static int notices, last_notice_grade;
 void lbp3gpu_trophy_notice(const char *icon, const char *name, int grade) { (void)icon; (void)name; notices++; last_notice_grade=grade; }
 static int trophies_on=1;
 int lbp3gpu_trophies_enabled(void) { return trophies_on; }
+static int popups=2; /* automatic, the default */
+int lbp3gpu_trophy_popups(void) { return popups; }
 
 /* A trophy list as scripts/trophies.py writes it: platinum 0, gold 1 and bronze 2 under it,
  * and bronze 3 outside the platinum (a DLC-style group). */
@@ -95,6 +97,27 @@ int main(void) {
     assert(runtime_trophy_get(2,&entry) && entry.grade=='B' && entry.hidden==1 && entry.platinum_set && entry.unlocked);
     assert(!strcmp(entry.name,"Second") && strstr(entry.icon,"TROP002.PNG"));
     assert(runtime_trophy_get(3,&entry) && !entry.platinum_set && !runtime_trophy_get(4,&entry));
+    /* "Trophy pop-ups" without a key: only the title line and the pictures. Automatic shows nothing, On shows a notice,
+     * Off none; every unlock is recorded and listed either way. */
+    char path[400];
+    snprintf(path,sizeof(path),"%s/trophies.txt",trophy_dir);
+    { FILE *f=fopen(path,"wb"); assert(f); fputs("title\tNPWR99999_00\t\t\n",f); fclose(f); }
+    for (int i=0;i<4;++i) {
+        snprintf(path,sizeof(path),"%s/TROP%03d.PNG",trophy_dir,i);
+        FILE *f=fopen(path,"wb"); assert(f); fclose(f);
+    }
+    snprintf(path,sizeof(path),"%s/trophies.log",test_user_dir);
+    remove(path);
+    memset(&trophies,0,sizeof(trophies));
+    notices=0;
+    popups=2;
+    assert(trophy_unlock(1,1,0,&platinum)==0 && notices==0);
+    popups=1;
+    assert(trophy_unlock(1,1,1,&platinum)==0 && notices==1 && last_notice_grade==0);
+    popups=0;
+    assert(trophy_unlock(1,1,2,&platinum)==0 && notices==1 && log_lines()==3);
+    assert(trophy_unlock_state(1,1,flags,&count)==0 && flags[0]==0x7 && count==4);
+    assert(runtime_trophy_get(0,&entry) && entry.unlocked && entry.grade=='?');
     printf("trophies-test: all passed\n");
     return 0;
 }

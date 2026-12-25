@@ -113,6 +113,9 @@ int lbp3gpu_trophies_enabled(void) {
     // for a session; M-R6: the menu's Trophies switch (lbppc.ini trophies).
     return BbSettings::TrophiesOn() ? 1 : 0;
 }
+int lbp3gpu_trophy_popups(void) {
+    return BbSettings::TrophyPopups();
+}
 int lbp3gpu_player_pad(int player, char* out, uint64_t size) {
     // merge M-R8: the Players page's controller choice; 0 = "auto" (LBPPC's assignment).
     if (player < 0 || player >= 4 || !out || !size) {
