@@ -478,4 +478,329 @@
 476|Gi dem nytt navn slik spillet kaller dem, eller pakk ut med et verktøy som beholder navnene.
 477|Pakk ut spillet og oppdatering 1.28 på nytt.
 478|Ingen eboot.bin i denne mappen. «{name}» er én del av en nedlasting som Google Drive delte opp i flere zip-filer: pakk ut alle delene i samme mappe, og velg så mappen med eboot.bin i.
+479|Gjenopprett en sikkerhetskopi...
+480|Gjenopprettingen erstatter filene i denne lagringen; de sikkerhetskopieres først, så det kan angres.
+481|Ingen sikkerhetskopier ennå: det lages en hver gang spillet starter.
+482|Gjenopprett
+483|Lukk
+484|Gjenopprett {name}
+485|Lagringene dine kopieres før hver start. Velg kopien du vil gå tilbake til.
+486|Sikkerhetskopi
+487|Sikkerhetskopier av lagringer
+488|Trykk på Gjenopprett igjen for å gå tilbake til {when}.
+489|Lagringer gjenopprettet fra {when}
+490|Sikkerhetskopien kunne ikke gjenopprettes: {error}
+491|Importer fra LittleBigPlanet 3 PC...
+492|Tegnet av spillet, 60 FPS (beta, frakoblet)
+493|Tegnet av spillet, 120 FPS (beta, frakoblet)
+494|Tegnet av spillet, skjermens frekvens (beta, frakoblet)
+495|Velg mappen til LittleBigPlanet 3 PC
+496|Importert fra LittleBigPlanet 3 PC: {what}
+497|Ingen lagringer eller innstillinger fra LittleBigPlanet 3 PC i den mappen
+498|Importen mislyktes: {error}
+499|Start trege PC-er på 30
+500|Med en bildefrekvens over 30: hvis spillet sist kjørte under 25 steg i sekundet på denne PC-en, starter det neste gang på 30.
+501|Oppskalering
+502|PC-ens totale RAM
+503|Videoopptak (F9)
+504|Mus i skapermodus
+505|Videominne (driver)
+506|Skjermkortets 3D-motor
+507|DLSS (NVIDIA RTX 40/50)
+508|FSR 1, ingen skarphet
+509|FSR 1, lav skarphet
+510|FSR 1, middels skarphet
+511|FSR 1, høy skarphet
+512|FSR 1, maksimal skarphet
+513|30 (original)
+514|60 (beta, frakoblet)
+515|120 (beta, frakoblet)
+516|Følg skjermen (beta, frakoblet)
+517|Spillet kjører 30 steg i sekundet; mer er jevnere.
+518|Genererte bilder mellom spillets: dobbel frekvens.
+519|Senk trege PC-er til 30
+520|Med en bildefrekvens over 30: når spillet kjører under 25 steg i sekundet i 15 sekunder, går det ned til 30 resten av spilløkten.
+521|Ubegrenset (valgt i spillet)
+522|{limit} (valgt i spillet)
+523|Ekstra
+524|Discord-status
+525|Insert i spillet endrer disse mens du spiller.
+526|Flere målinger
+527|Menyens utseende
+528|Bevegelsesfølsomhet
+529|Discord-status: brukes neste gang spillet starter.
+530|Nettspill blir på 30 inntil videre.
+531|Måler
+532|Hjørnet, størrelsen og oppsettet: i spillet, Insert > Counter.
+533|Opptak og rapporter
+534|F9 starter og stopper en video; rapporter er lokale filer du selv velger å sende.
+535|Kontrollere
+536|Kontrolleren til hver spiller og knappedetaljene: i spillet, Insert > Controls.
+537|Viktigste målinger
+538|LBPPC
+539|LittleBigPlanet 3 PC (mørk)
+540|LittleBigPlanet 3 PC (hobby)
+541|LittleBigPlanet 3 PC (menyen deres: sidepanel)
+542|FPS
+543|VRAM
+544|VRAM (driver)
+545|Også bildegenereringens bilder
+546|F12 lagrer en feilrapport
+547|Bilde av spillet i rapporten
+548|Trofeer
+549|Liste over lagringer med bilder
+550|Kontrollere virker mens spillet er i bakgrunnen
+551|Spiller LittleBigPlanet 3
+552|Hvor jeg er i spillet
+553|Effektopptak (F10)
+554|F10 skriver tegnelistene og tidene for de neste bildene til user/captures, til en feilrapport.
+555|Importer en PS4-lagring...
+556|Åpne mappen med lagringer...
+557|60
+558|120
+559|Følg skjermen
+560|Skjermmodus
+561|Over 30 tegner spillet selv ekstra bilder.
+562|Legger til genererte bilder mellom spillets.
+563|Oppskalering (FSR 1)
+564|Hopp over trege skjermkortlesinger
+565|Bygger nye shadere uten pause. Av: ingenting dukker opp for sent, men spillet fryser korte øyeblikk.
+566|Neste start på 30 hvis denne PC-en var for treg
+567|Hvis den siste spilløkten over 30 gikk for tregt.
+568|Gå ned til 30 under spillet hvis denne PC-en er for treg
+569|Etter 15 sekunder med for treg kjøring, resten av spilløkten.
+570|Logger
+571|Rettelser
+572|Testregler: bildefrekvens over 30
+573|Flere målinger ({count})
+574|Utseendet på menyen i spillet
+575|Krever videoopptak
+576|Åpne loggfil
+577|Egen fremgang. Innstillinger og kontoen din deles.
+578|Discord viser på profilen din hvor du er i spillet.
+579|Brukes neste gang spillet starter.
+580|DLSS er ikke installert her: FSR 3.1 brukes.
+581|Ytelsesmåler
+582|Menyer og trofeer
+583|Utseendet på Insert-menyen og måleren.
+584|Bildegenerering er av
+585|Bare frakoblet (beta.env)
+586|Nett er huket av: spillet kjører på 30.
+587|Beta. Bare frakoblet: nettspill blir på 30.
+588|Krever en bildefrekvens over 30
+589|Færre målinger
+590|Legger til bilder mellom spillets egne.
+591|Legger til bilder mellom spillets {rate}: {double} fps eller mer.
+592|Avhukingen slår bare på F9-tasten. Videoer lagres i user-mappen til LBPPC.
+593|Lagres på denne PC-en; ingenting sendes. Bildet viser det som er på skjermen.
+594|En liste å velge fra når spillet spør hvilken lagring som skal brukes.
+595|LittleBigPlanet 3 PC (sidepanel)
+596|Slå av lyden når spillet er i bakgrunnen
+597|Spiller + hvor jeg er (pod, brett, skapermodus)
+598|Trofénøkkel
+599|Lagre
+600|Trofénavn: på fra neste gang du trykker på Spill.
+601|Trofénøkkelen til din egen PS4, som shadPS4 bruker (32 heksadesimale sifre): den gir trofeene navn. LBPPC leverer den aldri og ber aldri om den på nett.
+602|Trofénavn: på
+603|Ingen nøkkel: trofeer låses fortsatt opp, uten navn
+604|Denne nøkkelen åpner ikke troféfilen til spillet ditt
+605|Nøkkelen er lagret. Den sjekkes når spillet ditt er satt opp.
+606|Bare 0-9 og A-F (mellomrom og 0x er greit).
+607|En trofénøkkel er 32 heksadesimale sifre; denne har {count}.
+608|keys.json kunne ikke lagres: {error}
+609|Spillere på denne PC-en
+610|Lagret: {count} på denne PC-en.
+611|Spillet tegner de ekstra bildene selv, også på nett.
+612|Hver ekstra kontroller er en spiller til (spiller 1 beholder tastatur og mus); i Insert > Players velger du hvem som har hvilken. Ikke testet på nett ennå. Brukes ved neste start.
+613|Ingen skarphet
+614|Lav skarphet
+615|Middels skarphet
+616|Høy skarphet
+617|Maksimal skarphet
+618|Lavere går raskere på en treg PC; bredere enn 16:9 viser mer.
+619|Bruk innstillinger for treg PC
+620|Behold mine
+621|Integrert grafikk
+622|Spillet kommer til å kjøre på {gpu}. De vanlige 60 fps i 1920 x 1080 i LBPPC kan bli for mye for integrert grafikk. Innstillingene for treg PC er 1280 x 720 med FSR 1, 30 fps og bildegenerering av.
+623|Du kan endre hver av dem tilbake på siden Spill, og velge dem igjen der med Innstillinger for treg PC.
+624|Innstillinger for treg PC
+625|Lagret: 1 spiller på denne PC-en.
+626|Lagret: {count} spillere på denne PC-en.
+627|Innstillingene for treg PC er allerede valgt.
+628|Innstillinger for treg PC: brukes neste gang spillet starter.
+629|Innstillinger for treg PC: {count} endret
+630|Var {name} før Innstillinger for treg PC.
+631|LittleBigPlanet 3 PC
+632|Enkel
+633|Hver ekstra kontroller er en spiller til (spiller 1 beholder tastatur og mus); i Insert > Controls velger du hvem som har hvilken. På nett spiller de som gjestene til spiller 1. Brukes ved neste start.
+634|Slå av lyden i bakgrunnen
+635|Kontrollere i bakgrunnen
+636|Lavere går raskere; bredere enn 16:9 viser mer.
+637|Statistikk
+638|Hjørnet, størrelsen og oppsettet: i spillet, Insert > Stats.
+639|Utseendet på Insert-menyen og statistikken.
+640|Plantegning
+641|Mørk
+642|Hobby
+643|Nett: nytt, si fra hvis co-op kommer i utakt
+644|Hopp over
+645|Trofeer låses opp mens du spiller, med eller uten nøkkel. Trofénøkkelen til din egen PS4 (32 heksadesimale sifre, som shadPS4 bruker) gir dem navn. Den er valgfri: legg den til nå, eller senere i Ekstra > Menyer og trofeer.
+646|Trofénøkkel (valgfritt)
+647|Lagres bare på denne PC-en, i keys.json ved siden av lbppc.ini. LBPPC leverer aldri en nøkkel, ber aldri om den på nett og utelater den fra logger og rapporter.
+648|Lokal co-op: opptil 4 spillere. Trykk på Options / Start på en annen kontroller i spillet for å bli med; spiller 1 beholder tastatur og mus. I Insert > Controls velger du hvem som har hvilken kontroller.
+649|Bestemt av LBPPC_LOCAL_PLAYERS={value} (beta.env)
+650|Spiller 1 beholder tastatur og mus. I spillet velger du i Insert > Controls hvem som har hvilken kontroller.
+651|Opptil 4 spillere: trykk på Options / Start eller PS / Guide på en annen kontroller i spillet for å bli med.
+652|Én spiller: ingen kan bli med, og alle kontrollere styrer spiller 1.
+653|Lokal co-op
+654|Spiller 1 beholder tastaturet, musen og den første kontrolleren som brukes. I spillet velger du i Insert > Controls hvem som har hvilken kontroller.
+655|Kopier detaljer
+656|Detaljene er kopiert: lim dem inn i hjelpeinnlegget ditt.
+657|arabisk
+658|brasiliansk portugisisk
+659|dansk
+660|nederlandsk
+661|finsk
+662|fransk
+663|tysk
+664|italiensk
+665|latinamerikansk spansk
+666|norsk
+667|polsk
+668|portugisisk
+669|russisk
+670|spansk
+671|svensk
+672|Kan ikke spilles
+673|Kan krasje
+674|Merk
+675|OK
+676|Ikke kontrollert
+677|Spillfilene kunne ikke kontrolleres.
+678|Feil: {error}
+679|Prøv igjen. Hvis det fortsetter, lag en rapport.
+680|Noen stemmeopptak på andre språk mangler eller er annerledes (språk: {languages}, filer: {count}).
+681|Får ikke tilgang til spillmappen.
+682|Disken kan ha blitt koblet fra, eller mappen kan ha blitt flyttet eller fått nytt navn.
+683|Koble til disken igjen, eller velg spillmappen på nytt.
+684|Denne utgaven av spillet ({id}) kan ikke kontrolleres.
+685|LBPPC har bare en liste over filene i den amerikanske og den europeiske versjonen.
+686|Bruk den amerikanske (CUSA00473) eller europeiske (CUSA00063) versjonen.
+687|Denne kopien er fortsatt kryptert, så den kan ikke kjøre på en PC.
+688|Den kommer fra en pakkefil fra PlayStation Store, ikke fra en PS4-dump.
+689|Dump spillet og oppdatering 1.28 fra din egen PS4: PS4-en dekrypterer dem underveis.
+690|Oppdatering 1.28 mangler i denne kopien.
+691|Velg mappen med oppdatering 1.28 (rundt 1,3 GB) som oppdateringsmappe.
+692|Oppdateringen i denne kopien er ikke versjon 1.28.
+693|Kopier oppdatering 1.28 fra PS4-en din på nytt, og velg den mappen.
+694|Hovedprogrammet til spillet er endret.
+695|En patch, en mod eller et verktøy som bygde pakken på nytt, har endret det, og endrede kopier krasjer ved oppstart.
+696|Bruk en uendret oppdatering 1.28: kopier den fra PS4-en din på nytt.
+697|PC-en lot ikke LBPPC lese noen av spillfilene (berørte filer: {count}).
+698|Et annet program bruker dem kanskje (som regel et antivirussøk), eller kontoen din har ikke lov til å lese mappen.
+699|Lukk andre programmer, og kontroller igjen. Hvis det fortsetter, flytt spillmappen til et enkelt sted som C:\Games.
+700|Noen spillfiler kan ikke leses på grunn av en diskfeil (berørte filer: {count}).
+701|Disken kan være i ferd med å svikte, eller den ble koblet fra under kontrollen.
+702|Kopier spillet til en annen disk, og velg det der.
+703|Noen spillfiler ligger bare på nettet i OneDrive, ikke på denne PC-en (berørte filer: {count}).
+704|OneDrive må laste dem ned mens spillet kjører, så det kan hakke eller svikte uten internett.
+705|Høyreklikk på spillmappen i Filutforsker, og velg «Behold alltid på denne enheten», eller flytt spillet ut av OneDrive.
+706|Spillmappen ligger for dypt til at Windows kan åpne noen av filene (berørte filer: {count}).
+707|Den fulle banen er lengre enn Windows tillater (260 tegn).
+708|Flytt spillmappen til et kortere sted, for eksempel C:\Games\LBP3, og velg den igjen.
+709|Kopien din av spillet er ufullstendig. Filer som mangler: {count}.
+710|Kopier spillet fra PS4-en din på nytt, med nok ledig plass på disken.
+711|Noen spillfiler er ufullstendige eller hører ikke til dette spillet (berørte filer: {count}).
+712|Kopier spillet og oppdatering 1.28 fra PS4-en din på nytt.
+713|Noen spillfiler er skadet (berørte filer: {count}).
+714|De har riktig størrelse, men feil innhold: en avbrutt kopiering, en disk som svikter, eller filer endret av en mod.
+715|Kopier spillet fra PS4-en din på nytt. Hvis det fortsetter, sjekk disken for feil.
+716|Noen filnavn skiller seg fra spillets bare i store og små bokstaver (berørte filer: {count}).
+717|Denne mappen skiller mellom store og små bokstaver (den ble laget slik, for eksempel av WSL), så spillet finner dem ikke.
+718|Kopier spillet til en vanlig mappe, for eksempel C:\Games\LBP3, og velg det der.
+719|De brukes bare når spillet spilles på det språket; ellers brukes de engelske stemmene.
+720|Ingenting å gjøre: spillet fungerer fint.
+721|Bare grunnspillet ble funnet (versjon {version}).
+722|Bare grunnspillet ble funnet.
+723|Denne kopien blander to regioner: den {a} oppdateringen med {b} spillfiler.
+724|Spillet og oppdateringen må komme fra samme region.
+725|Kopier spillet og oppdatering 1.28 for samme region fra PS4-en din: begge amerikanske (CUSA00473) eller begge europeiske (CUSA00063).
+726|Denne kopien blander kanskje to regioner: den {a} oppdateringen med {b} spillfiler.
+727|Spillet og oppdateringen bør komme fra samme region, ellers kan spillet krasje.
+728|Hovedprogrammet til spillet er fra versjon {version}.
+729|Hovedprogrammet til spillet er fra en annen versjon, selv om kopien sier 1.28.
+730|Det skjer som regel når kopieringen fra PS4-en ble avbrutt, eller disken gikk tom for plass.
+731|Noen filer kom ikke med da spillet ble kopiert.
+732|Noen er bitte små erstatningsfiler i stedet for de ekte, som i kopier der filer er fjernet for å spare plass.
+733|Størrelsen stemmer ikke med LittleBigPlanet 3 1.28: som regel en kopiering som stoppet halvveis, eller filer fra en annen versjon blandet inn.
+734|Noen stemmeopptak på {l0} mangler eller er annerledes (filer: {count}).
+735|Noen stemmeopptak på {l0} og {l1} mangler eller er annerledes (filer: {count}).
+736|Noen stemmeopptak på {l0}, {l1} og {l2} mangler eller er annerledes (filer: {count}).
+737|Kopien din av spillet er i orden: alle filene stemmer med LittleBigPlanet 3 1.28.
+738|Kopien din av spillet er komplett.
+739|Hvis spillet krasjer eller ser feil ut, klikk på Kontroller filer i Sett opp for å kontrollere hver byte.
+740|{severity} ({code}): {headline}
+741|{headline} ({code})
+742|{problem} Klikk på Sett opp... for å se hva du skal gjøre.
+743|Også: {problem}
+744|Advarsel
+745|Stemmer på {count} språk mangler i kopien din.
+746|Stemmene på {language} mangler i kopien din, og spillet ditt er satt til {language}.
+747|Figurene snakker engelsk i stedet, og noen replikker kan være uten lyd.
+748|Kopier spillet på nytt fra din egen PS4 eller plate for å få dem.
+749|Stemmene på {l0} mangler i kopien din.
+750|Stemmene på {l0} og {l1} mangler i kopien din.
+751|Når spillet er satt til {l0}, snakker figurene engelsk i stedet, og noen replikker kan være uten lyd.
+752|Når spillet er satt til et av disse språkene, snakker figurene engelsk i stedet, og noen replikker kan være uten lyd.
+753|Loggen viser ingen kjent årsak.
+754|Klikk på Lag rapport, og send den til oss, så vi kan se på det.
+755|Skjermkortet sluttet å svare, og driveren tilbakestilte det.
+756|Oppdater skjermkortdriveren, og start PC-en på nytt. Hvis det fortsetter, prøv en lavere Oppløsning.
+757|Skjermkortet gikk tomt for minne.
+758|Lukk andre programmer som bruker skjermkortet, eller velg en lavere Oppløsning.
+759|PC-en gikk tom for minne.
+760|Lukk andre programmer, og start spillet igjen. Hvis det fortsetter, la Windows styre størrelsen på sidevekslingsfilen.
+761|Denne prosessoren kan ikke kjøre spillet.
+762|LBPPC krever en Intel Core av 4. generasjon (2013) eller nyere, eller en AMD Ryzen.
+763|En fil spillet trenger, er for gammel eller mangler, oftest skjermkortdriveren.
+764|Installer den nyeste driveren for skjermkortet ditt, start PC-en på nytt, og start LBPPC igjen.
+765|Denne kopien av spillet er ikke versjon 1.28.
+766|Åpne Sett opp, og velg mappen med oppdatering 1.28.
+767|Noen av filene til spillet mangler eller er skadet ({detail}).
+768|Åpne Sett opp, og klikk på Kontroller filer. Hvis filer mangler, kopier spillet på nytt fra din egen PS4 eller plate.
+769|Spillet klarte ikke å gjøre seg klart i minnet da det startet.
+770|Start det igjen. Hvis det fortsetter, start PC-en på nytt.
+771|Spillet krasjet inne i skjermkortdriveren ({detail}).
+772|Oppdater skjermkortdriveren, og start PC-en på nytt.
+773|Spillet krasjet inne i overlegget til et annet program ({detail}).
+774|Slå av overlegg (for eksempel RivaTuner, Discord eller opptaksprogrammer) for LBPPC, og start spillet igjen.
+775|Spillet frøs før det ble lukket.
+776|Klikk på Lag rapport, og send den til oss: den viser hvor spillet satt fast.
+777|Grafikken i spillet støtte på en feil den ikke kunne komme seg videre fra.
+778|Oppdater skjermkortdriveren. Hvis det skjer igjen, klikk på Lag rapport, og send den til oss.
+779|Spillet brukte en PS4-funksjon LBPPC ikke støtter ennå.
+780|Klikk på Lag rapport, og send den til oss, sammen med hva du holdt på med.
+781|Spillet krasjet.
+782|Start det igjen. Hvis det skjer igjen på samme sted, klikk på Lag rapport, og send den til oss.
+783|Start én gang med trygge innstillinger starter spillet en enkelt gang med de ekstra bildene (60 FPS) og bildegenerering slått av. De lagrede innstillingene dine blir som de er.
+784|Start én gang med trygge innstillinger starter spillet en enkelt gang med de ekstra bildene (60 FPS) slått av. De lagrede innstillingene dine blir som de er.
+785|Start én gang med trygge innstillinger starter spillet en enkelt gang med bildegenerering slått av. De lagrede innstillingene dine blir som de er.
+786|Lag rapport
+787|Spillet ble uventet lukket
+788|Kode {code} (avslutningskode fra spillet {exit})
+789|Spillet ble lukket
+790|Start én gang med trygge innstillinger
+791|Nytt i LBPPC {version}
+792|Oppdatert
+793|Filer du hadde lagt i programmappene til LBPPC, er tatt vare på i {folder}.
+794|Installer språkpakken på din egen PS4, og kopier spillet på nytt for å få dem.
+795|Stemmene på {count} språk i kopien din er plassholdere.
+796|Stemmene på {language} i kopien din er plassholdere, og spillet ditt er satt til {language}.
+797|Språkpakken for {language} var ikke installert på PS4-en da kopien ble laget. Figurene snakker engelsk i stedet.
+798|Stemmene på {l0} i kopien din er plassholdere.
+799|Stemmene på {l0} og {l1} i kopien din er plassholdere.
+800|Språkpakken for {l0} var ikke installert på PS4-en da kopien ble laget. Når spillet er satt til {l0}, snakker figurene engelsk i stedet.
+801|De språkpakkene var ikke installert på PS4-en da kopien ble laget. Når spillet er satt til et av disse språkene, snakker figurene engelsk i stedet.
+802|Del shaderlisten min for å hjelpe andre spillere
+803|Sender hvilke av spillets shadere denne PC-en har brukt og med hvilke innstillinger. Ingen personopplysninger, filbaner eller kontonavn.
 804|Ordforslag

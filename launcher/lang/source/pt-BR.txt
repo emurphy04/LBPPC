@@ -478,4 +478,329 @@
 476|Renomeie como o jogo os chama, ou extraia com uma ferramenta que mantenha os nomes.
 477|Extraia de novo o jogo e a atualização 1.28.
 478|Não há eboot.bin nesta pasta. "{name}" é uma parte de um download que o Google Drive dividiu em vários arquivos zip: extraia todas as partes na mesma pasta e depois escolha a pasta que tem o eboot.bin.
+479|Restaurar um backup...
+480|Restaurar substitui o progresso deste save; antes disso é feito um backup, então dá para desfazer.
+481|Ainda não há backups: um é feito toda vez que o jogo inicia.
+482|Restaurar
+483|Fechar
+484|Restaurar {name}
+485|Seus saves são copiados antes de cada início. Escolha a cópia para a qual quer voltar.
+486|Backup
+487|Backups dos saves
+488|Clique em Restaurar de novo para voltar a {when}.
+489|Saves restaurados de {when}
+490|Não foi possível restaurar o backup: {error}
+491|Importar do LittleBigPlanet 3 PC...
+492|Desenhados pelo jogo, 60 FPS (beta, offline)
+493|Desenhados pelo jogo, 120 FPS (beta, offline)
+494|Desenhados pelo jogo, taxa da tela (beta, offline)
+495|Escolha a pasta do LittleBigPlanet 3 PC
+496|Importado do LittleBigPlanet 3 PC: {what}
+497|Não há saves nem configurações do LittleBigPlanet 3 PC nessa pasta
+498|A importação falhou: {error}
+499|Iniciar em 30 em PCs lentos
+500|Com taxa de quadros acima de 30: se na última sessão assim o jogo rodou a menos de 25 passos por segundo neste PC, a próxima começa em 30.
+501|Upscaler
+502|RAM total do PC
+503|Gravação de vídeo (F9)
+504|Mouse no modo Criar
+505|Memória de vídeo (driver)
+506|Motor 3D da GPU
+507|DLSS (NVIDIA RTX 40/50)
+508|FSR 1, sem nitidez extra
+509|FSR 1, nitidez baixa
+510|FSR 1, nitidez média
+511|FSR 1, nitidez alta
+512|FSR 1, nitidez máxima
+513|30 (original)
+514|60 (beta, offline)
+515|120 (beta, offline)
+516|Igual à tela (beta, offline)
+517|O jogo roda a 30 passos por segundo; mais é mais fluido.
+518|Quadros gerados entre os do jogo: o dobro da taxa.
+519|Baixar para 30 em PCs lentos
+520|Com taxa de quadros acima de 30: se o jogo rodar a menos de 25 passos por segundo por 15 segundos, ele passa para 30 até o fim da sessão.
+521|Sem limite (definido no jogo)
+522|{limit} (definido no jogo)
+523|Extras
+524|Status no Discord
+525|Insert no jogo muda isso enquanto você joga.
+526|Mais itens do contador
+527|Visual do menu
+528|Sensibilidade ao movimento
+529|Status no Discord: usado na próxima vez que o jogo iniciar.
+530|Por enquanto, os jogos online ficam em 30.
+531|Contador
+532|O canto, o tamanho e o layout: no jogo, Insert > Counter.
+533|Gravação e relatórios
+534|F9 inicia e para um vídeo; os relatórios são arquivos locais que você só envia se quiser.
+535|Controles
+536|O controle de cada jogador e os detalhes dos botões: no jogo, Insert > Controls.
+537|Itens principais do contador
+538|LBPPC
+539|LittleBigPlanet 3 PC (escuro)
+540|LittleBigPlanet 3 PC (artesanal)
+541|LittleBigPlanet 3 PC (o menu deles: barra lateral)
+542|FPS
+543|VRAM
+544|VRAM (driver)
+545|Incluir os quadros gerados
+546|F12 salva um relatório de bug
+547|Imagem do jogo no relatório
+548|Troféus
+549|Lista de saves com imagens
+550|Os controles funcionam com o jogo em segundo plano
+551|Jogando LittleBigPlanet 3
+552|Onde estou no jogo
+553|Captura de efeitos (F10)
+554|F10 grava as listas de desenho e os tempos dos próximos quadros em user/captures, para um relatório de bug.
+555|Importar um save do PS4...
+556|Abrir pasta dos saves...
+557|60
+558|120
+559|Igual à tela
+560|Modo de tela
+561|Acima de 30, o próprio jogo desenha quadros extras.
+562|Adiciona quadros gerados entre os do jogo.
+563|Upscaling (FSR 1)
+564|Pular leituras lentas da GPU
+565|Compila shaders novos sem pausar. Desligado: nada aparece atrasado, mas há travadinhas.
+566|Próximo início em 30 se este PC foi lento demais
+567|Se a última sessão acima de 30 rodou devagar demais.
+568|Passar para 30 durante o jogo se este PC for lento demais
+569|Depois de 15 segundos rodando devagar demais, até o fim da sessão.
+570|Logs
+571|Correções
+572|Regras de teste: taxa de quadros acima de 30
+573|Mais itens ({count})
+574|Visual do menu no jogo
+575|Precisa da gravação de vídeo
+576|Abrir arquivo de log
+577|Progresso separado. As configurações e sua conta são compartilhadas.
+578|O Discord vai mostrar no seu perfil onde você está no jogo.
+579|Usado na próxima vez que o jogo iniciar.
+580|O DLSS não está instalado aqui: o FSR 3.1 é usado.
+581|Contador de desempenho
+582|Menus e troféus
+583|O visual do menu Insert e do contador.
+584|A geração de quadros está desligada
+585|Só offline (beta.env)
+586|Online está marcado: este jogo roda em 30.
+587|Beta. Só offline: os jogos online ficam em 30.
+588|Precisa de taxa de quadros acima de 30
+589|Menos itens
+590|Adiciona quadros entre os do próprio jogo.
+591|Adiciona quadros entre os {rate} do jogo: {double} fps ou mais.
+592|Marcar isto só ativa a tecla F9. Os vídeos são salvos na pasta user do LBPPC.
+593|Salvo neste PC; nada é enviado. A imagem mostra o que está na tela.
+594|Uma lista para escolher quando o jogo pergunta qual save usar.
+595|LittleBigPlanet 3 PC (barra lateral)
+596|Silenciar quando o jogo está em segundo plano
+597|Jogando + onde estou (Pod, fase, Criar)
+598|Chave de troféus
+599|Salvar
+600|Nomes dos troféus: ligados a partir da próxima vez que você clicar em Jogar.
+601|A chave de troféus do seu próprio PS4, como a que o shadPS4 usa (32 dígitos hexadecimais): ela dá os nomes aos troféus. O LBPPC nunca a inclui nem a pede online.
+602|Nomes dos troféus: ligados
+603|Sem chave: os troféus ainda são desbloqueados, sem nomes
+604|Esta chave não abre o arquivo de troféus do seu jogo
+605|Chave salva. Ela é verificada quando seu jogo estiver configurado.
+606|Só 0-9 e A-F (espaços e 0x não são problema).
+607|Uma chave de troféus tem 32 dígitos hexadecimais; esta tem {count}.
+608|Não foi possível salvar o keys.json: {error}
+609|Jogadores neste PC
+610|Salvo: {count} neste PC.
+611|O próprio jogo desenha os quadros extras, online também.
+612|Cada controle a mais é outro jogador (o jogador 1 fica com o teclado e o mouse); em Insert > Players você escolhe quem fica com qual. Ainda não testado online. Usado no próximo início.
+613|Sem nitidez extra
+614|Nitidez baixa
+615|Nitidez média
+616|Nitidez alta
+617|Nitidez máxima
+618|Mais baixa roda mais rápido num PC lento; mais larga que 16:9 mostra mais.
+619|Usar configurações para PC lento
+620|Manter as minhas
+621|Vídeo integrado
+622|O jogo vai rodar em {gpu}. Os 60 fps a 1920 x 1080 de costume do LBPPC podem ser demais para vídeo integrado. As configurações para PC lento são 1280 x 720 com FSR 1, 30 fps e geração de quadros desligada.
+623|Você pode mudar cada uma de volta na página Jogo, e aplicá-las de novo lá com Configurações para PC lento.
+624|Configurações para PC lento
+625|Salvo: 1 jogador neste PC.
+626|Salvo: {count} jogadores neste PC.
+627|As configurações para PC lento já estão aplicadas.
+628|Configurações para PC lento: usadas na próxima vez que o jogo iniciar.
+629|Configurações para PC lento: {count} alteradas
+630|Era {name} antes das Configurações para PC lento.
+631|LittleBigPlanet 3 PC
+632|Simples
+633|Cada controle a mais é outro jogador (o jogador 1 fica com o teclado e o mouse); em Insert > Controls você escolhe quem fica com qual. Online, eles jogam como convidados do jogador 1. Usado no próximo início.
+634|Silenciar em segundo plano
+635|Controles em segundo plano
+636|Mais baixa roda mais rápido; mais larga que 16:9 mostra mais.
+637|Estatísticas
+638|O canto, o tamanho e o layout: no jogo, Insert > Stats.
+639|O visual do menu Insert e das estatísticas.
+640|Planta
+641|Escuro
+642|Artesanal
+643|Online: é novo, avise a gente se o cooperativo sair de sincronia
+644|Pular
+645|Os troféus são desbloqueados enquanto você joga, com ou sem chave. A chave de troféus do seu próprio PS4 (32 dígitos hexadecimais, como a que o shadPS4 usa) dá os nomes a eles. É opcional: adicione agora, ou depois em Extras > Menus e troféus.
+646|Chave de troféus (opcional)
+647|Fica só neste PC, em keys.json ao lado do lbppc.ini. O LBPPC nunca inclui uma chave nem a pede online, e a deixa fora dos logs e relatórios.
+648|Cooperativo local: até 4 jogadores. Aperte Options / Start em outro controle durante o jogo para entrar; o jogador 1 fica com o teclado e o mouse. Em Insert > Controls você escolhe quem fica com qual controle.
+649|Definido por LBPPC_LOCAL_PLAYERS={value} (beta.env)
+650|O jogador 1 fica com o teclado e o mouse. No jogo, em Insert > Controls você escolhe quem fica com qual controle.
+651|Até 4 jogadores: aperte Options / Start ou PS / Guide em outro controle durante o jogo para entrar.
+652|Um jogador: ninguém pode entrar, e qualquer controle joga como jogador 1.
+653|Cooperativo local
+654|O jogador 1 fica com o teclado, o mouse e o primeiro controle usado. No jogo, em Insert > Controls você escolhe quem fica com qual controle.
+655|Copiar detalhes
+656|Detalhes copiados: cole no seu post de ajuda.
+657|árabe
+658|português do Brasil
+659|dinamarquês
+660|holandês
+661|finlandês
+662|francês
+663|alemão
+664|italiano
+665|espanhol latino-americano
+666|norueguês
+667|polonês
+668|português
+669|russo
+670|espanhol
+671|sueco
+672|Não dá para jogar
+673|Pode travar
+674|Nota
+675|OK
+676|Não verificado
+677|Não foi possível verificar os arquivos do jogo.
+678|Erro: {error}
+679|Tente de novo. Se continuar acontecendo, crie um relatório.
+680|Algumas gravações de voz em outros idiomas estão faltando ou são diferentes (idiomas: {languages}, arquivos: {count}).
+681|Não é possível acessar a pasta do jogo.
+682|A unidade pode ter sido desconectada, ou a pasta movida ou renomeada.
+683|Reconecte a unidade, ou escolha a pasta do jogo de novo.
+684|Não é possível verificar esta edição do jogo ({id}).
+685|O LBPPC só tem a lista de arquivos das versões norte-americana e europeia.
+686|Use a versão norte-americana (CUSA00473) ou europeia (CUSA00063).
+687|Esta cópia ainda está criptografada, então não roda no PC.
+688|Ela vem de um arquivo de pacote da PlayStation Store, não de uma extração (dump) do PS4.
+689|Extraia o jogo e a atualização 1.28 do seu próprio PS4: o PS4 os descriptografa durante a extração.
+690|Falta a atualização 1.28 nesta cópia.
+691|Escolha a pasta com a atualização 1.28 (cerca de 1,3 GB) como pasta da atualização.
+692|A atualização desta cópia não é a versão 1.28.
+693|Copie de novo a atualização 1.28 do seu PS4 e escolha essa pasta.
+694|O programa principal do jogo foi modificado.
+695|Ele foi alterado por um patch, um mod ou uma ferramenta que reconstruiu o pacote, e cópias modificadas travam na inicialização.
+696|Use uma atualização 1.28 sem modificações: copie de novo do seu PS4.
+697|Seu PC não deixou o LBPPC ler alguns arquivos do jogo (arquivos afetados: {count}).
+698|Outro programa pode estar usando os arquivos (normalmente uma verificação do antivírus), ou sua conta não tem permissão para ler essa pasta.
+699|Feche os outros programas e verifique de novo. Se continuar acontecendo, mova a pasta do jogo para um lugar simples, como C:\Games.
+700|Não é possível ler alguns arquivos do jogo por causa de um erro da unidade (arquivos afetados: {count}).
+701|A unidade pode estar com defeito, ou foi desconectada durante a verificação.
+702|Copie o jogo para outra unidade e escolha-o lá.
+703|Alguns arquivos do jogo estão guardados só online no OneDrive, não neste PC (arquivos afetados: {count}).
+704|O OneDrive precisa baixá-los enquanto o jogo roda, o que pode causar travadinhas, ou falhar sem internet.
+705|No Explorador de Arquivos, clique com o botão direito na pasta do jogo e escolha "Sempre manter neste dispositivo", ou tire o jogo do OneDrive.
+706|A pasta do jogo está funda demais para o Windows abrir alguns arquivos (arquivos afetados: {count}).
+707|O caminho completo deles é maior do que o Windows permite (260 caracteres).
+708|Mova a pasta do jogo para um lugar mais curto, como C:\Games\LBP3, e escolha-a de novo.
+709|Sua cópia do jogo está incompleta. Arquivos faltando: {count}.
+710|Copie o jogo do seu PS4 de novo, com espaço livre suficiente na unidade.
+711|Alguns arquivos do jogo estão incompletos ou não são deste jogo (arquivos afetados: {count}).
+712|Copie de novo o jogo e a atualização 1.28 do seu PS4.
+713|Alguns arquivos do jogo estão danificados (arquivos afetados: {count}).
+714|Eles têm o tamanho certo, mas o conteúdo está errado: uma cópia interrompida, uma unidade com defeito ou arquivos alterados por um mod.
+715|Copie o jogo do seu PS4 de novo. Se continuar acontecendo, verifique se a unidade tem erros.
+716|Alguns nomes de arquivos diferem dos do jogo só nas maiúsculas (arquivos afetados: {count}).
+717|Esta pasta diferencia maiúsculas de minúsculas (foi criada assim, por exemplo pelo WSL), então o jogo não encontra os arquivos.
+718|Copie o jogo para uma pasta normal, como C:\Games\LBP3, e escolha-o lá.
+719|Elas só são usadas quando se joga nesse idioma; no lugar delas, são usadas as vozes em inglês.
+720|Nada a fazer: o jogo funciona bem.
+721|Só o jogo base foi encontrado (versão {version}).
+722|Só o jogo base foi encontrado.
+723|Esta cópia mistura duas regiões (atualização: {a}; arquivos do jogo: {b}).
+724|O jogo e a atualização precisam ser da mesma região.
+725|Copie do seu PS4 o jogo e a atualização 1.28 da mesma região: ambos da versão norte-americana (CUSA00473) ou ambos da europeia (CUSA00063).
+726|Esta cópia pode misturar duas regiões (atualização: {a}; arquivos do jogo: {b}).
+727|O jogo e a atualização devem ser da mesma região, senão o jogo pode travar.
+728|O programa principal do jogo é da versão {version}.
+729|O programa principal do jogo é de outra versão, embora a cópia diga 1.28.
+730|Isso costuma acontecer quando a cópia do PS4 foi interrompida, ou a unidade ficou sem espaço.
+731|Alguns arquivos ficaram de fora quando o jogo foi copiado.
+732|Alguns são pequenos arquivos substitutos no lugar dos verdadeiros, como em cópias que tiveram arquivos removidos para ficarem menores.
+733|O tamanho deles não bate com LittleBigPlanet 3 1.28: normalmente é uma cópia que parou no meio, ou arquivos de outra versão misturados.
+734|Algumas gravações de voz em {l0} estão faltando ou são diferentes (arquivos: {count}).
+735|Algumas gravações de voz em {l0} e {l1} estão faltando ou são diferentes (arquivos: {count}).
+736|Algumas gravações de voz em {l0}, {l1} e {l2} estão faltando ou são diferentes (arquivos: {count}).
+737|Sua cópia do jogo está boa: todos os arquivos batem com LittleBigPlanet 3 1.28.
+738|Sua cópia do jogo está completa.
+739|Se o jogo travar ou aparecer errado, clique em Verificar arquivos, em Configurar, para verificar cada byte.
+740|{severity} ({code}): {headline}
+741|{headline} ({code})
+742|{problem} Clique em Configurar... para saber o que fazer.
+743|Também: {problem}
+744|Aviso
+745|Faltam na sua cópia as vozes em {count} idiomas.
+746|Faltam na sua cópia as vozes em {language}, e seu jogo está em {language}.
+747|Os personagens vão falar em inglês, e algumas falas podem ficar sem som.
+748|Para ter essas vozes, copie o jogo de novo do seu próprio PS4 ou disco.
+749|Faltam na sua cópia as vozes em {l0}.
+750|Faltam na sua cópia as vozes em {l0} e {l1}.
+751|Com o jogo em {l0}, os personagens falam em inglês, e algumas falas podem ficar sem som.
+752|Com o jogo em um destes idiomas, os personagens falam em inglês, e algumas falas podem ficar sem som.
+753|O log não mostra uma causa conhecida.
+754|Clique em Criar relatório e envie o arquivo para nós, para podermos ver o que houve.
+755|A placa de vídeo parou de responder e o driver a reiniciou.
+756|Atualize o driver de vídeo e reinicie o PC. Se continuar acontecendo, tente uma Resolução menor.
+757|A placa de vídeo ficou sem memória.
+758|Feche outros programas que usem a placa de vídeo, ou escolha uma Resolução menor.
+759|Seu PC ficou sem memória.
+760|Feche outros programas e inicie o jogo de novo. Se continuar acontecendo, deixe o Windows gerenciar o tamanho do arquivo de paginação.
+761|Este processador não consegue rodar o jogo.
+762|O LBPPC precisa de um Intel Core de 4ª geração (2013) ou mais novo, ou de um AMD Ryzen.
+763|Um arquivo de que o jogo precisa é antigo demais ou está faltando, quase sempre o driver de vídeo.
+764|Instale o driver mais recente da sua placa de vídeo, reinicie o PC e abra o LBPPC de novo.
+765|Esta cópia do jogo não é a versão 1.28.
+766|Abra Configurar e escolha a pasta da atualização 1.28.
+767|Alguns arquivos do jogo estão faltando ou danificados ({detail}).
+768|Abra Configurar e clique em Verificar arquivos. Se faltarem arquivos, copie o jogo de novo do seu próprio PS4 ou disco.
+769|O jogo não conseguiu preparar a memória ao iniciar.
+770|Inicie de novo. Se continuar acontecendo, reinicie o PC.
+771|O jogo travou dentro do driver de vídeo ({detail}).
+772|Atualize o driver de vídeo e reinicie o PC.
+773|O jogo travou dentro da sobreposição de outro programa ({detail}).
+774|Desligue as sobreposições (como as do RivaTuner, do Discord ou de programas de gravação) para o LBPPC e inicie o jogo de novo.
+775|O jogo congelou antes de fechar.
+776|Clique em Criar relatório e envie o arquivo para nós: ele mostra onde o jogo ficou preso.
+777|Os gráficos do jogo tiveram um erro do qual não conseguiram se recuperar.
+778|Atualize o driver de vídeo. Se acontecer de novo, clique em Criar relatório e envie o arquivo para nós.
+779|O jogo usou um recurso do PS4 que o LBPPC ainda não suporta.
+780|Clique em Criar relatório e envie o arquivo para nós, com o que você estava fazendo.
+781|O jogo travou.
+782|Inicie de novo. Se acontecer outra vez no mesmo lugar, clique em Criar relatório e envie o arquivo para nós.
+783|Iniciar uma vez com configurações seguras inicia o jogo uma única vez com os quadros extras (60 FPS) e a geração de quadros desligados. Suas configurações salvas ficam como estão.
+784|Iniciar uma vez com configurações seguras inicia o jogo uma única vez com os quadros extras (60 FPS) desligados. Suas configurações salvas ficam como estão.
+785|Iniciar uma vez com configurações seguras inicia o jogo uma única vez com a geração de quadros desligada. Suas configurações salvas ficam como estão.
+786|Criar relatório
+787|O jogo fechou inesperadamente
+788|Código {code} (saída do jogo {exit})
+789|Jogo fechado
+790|Iniciar uma vez com configurações seguras
+791|Novidades do LBPPC {version}
+792|Atualizado
+793|Os arquivos que você tinha colocado nas pastas de programa do LBPPC foram guardados em {folder}.
+794|Para ter essas vozes, instale o pacote de idioma no seu próprio PS4 e copie o jogo de novo.
+795|As vozes em {count} idiomas na sua cópia são só arquivos substitutos.
+796|As vozes em {language} na sua cópia são só arquivos substitutos, e seu jogo está em {language}.
+797|O pacote de idioma ({language}) não estava instalado no PS4 quando a cópia foi feita. Os personagens vão falar em inglês.
+798|As vozes em {l0} na sua cópia são só arquivos substitutos.
+799|As vozes em {l0} e {l1} na sua cópia são só arquivos substitutos.
+800|O pacote de idioma ({l0}) não estava instalado no PS4 quando a cópia foi feita. Com o jogo em {l0}, os personagens falam em inglês.
+801|Esses pacotes de idioma não estavam instalados no PS4 quando a cópia foi feita. Com o jogo em um destes idiomas, os personagens falam em inglês.
+802|Compartilhar minha lista de shaders para ajudar outros jogadores
+803|Envia quais shaders do jogo este PC usou e com quais configurações. Sem dados pessoais, caminhos de arquivos ou nome da conta.
 804|Sugestões de palavras

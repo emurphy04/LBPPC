@@ -478,4 +478,329 @@
 476|Nimeä ne niin kuin peli ne nimeää, tai pura työkalulla, joka säilyttää nimet.
 477|Pura peli ja päivitys 1.28 uudelleen.
 478|Tässä kansiossa ei ole eboot.bin-tiedostoa. "{name}" on yksi osa latauksesta, jonka Google Drive jakoi useaan zip-tiedostoon: pura kaikki osat samaan kansioon ja valitse sitten kansio, jossa eboot.bin on.
+479|Palauta varmuuskopio...
+480|Palautus korvaa tämän tallennuksen tiedot; niistä otetaan ensin varmuuskopio, joten sen voi perua.
+481|Ei vielä varmuuskopioita: sellainen tehdään aina, kun peli käynnistyy.
+482|Palauta
+483|Sulje
+484|Palauta {name}
+485|Tallennuksesi kopioidaan ennen jokaista käynnistystä. Valitse kopio, johon palataan.
+486|Varmuuskopio
+487|Tallennusten varmuuskopiot
+488|Paina Palauta uudelleen palataksesi kopioon: {when}.
+489|Tallennukset palautettu kopiosta: {when}
+490|Varmuuskopiota ei voitu palauttaa: {error}
+491|Tuo LittleBigPlanet 3 PC:stä...
+492|Pelin piirtämä, 60 FPS (beta, offline)
+493|Pelin piirtämä, 120 FPS (beta, offline)
+494|Pelin piirtämä, näytön taajuus (beta, offline)
+495|Valitse LittleBigPlanet 3 PC:n kansio
+496|Tuotu LittleBigPlanet 3 PC:stä: {what}
+497|Tässä kansiossa ei ole LittleBigPlanet 3 PC:n tallennuksia tai asetuksia
+498|Tuonti epäonnistui: {error}
+499|Käynnistä hitaat PC:t 30:llä
+500|Kun kuvataajuus on yli 30: jos peli toimi viime kerralla tällä PC:llä alle 25 askeleella sekunnissa, seuraava kerta alkaa 30:llä.
+501|Skaalaus
+502|PC:n koko RAM-muisti
+503|Videon tallennus (F9)
+504|Hiiri luontitilassa
+505|Videomuisti (ajuri)
+506|Näytönohjaimen 3D-moottori
+507|DLSS (NVIDIA RTX 40/50)
+508|FSR 1, ei terävöintiä
+509|FSR 1, matala terävöinti
+510|FSR 1, keskitason terävöinti
+511|FSR 1, korkea terävöinti
+512|FSR 1, maksimiterävöinti
+513|30 (alkuperäinen)
+514|60 (beta, offline)
+515|120 (beta, offline)
+516|Näytön mukaan (beta, offline)
+517|Peli toimii 30 askeleella sekunnissa; suurempi on sulavampi.
+518|Luodut kuvat pelin omien välissä: kaksinkertainen taajuus.
+519|Pudota hitaat PC:t 30:een
+520|Kun kuvataajuus on yli 30: jos peli toimii alle 25 askeleella sekunnissa 15 sekunnin ajan, se siirtyy 30:een loppukerraksi.
+521|Rajoittamaton (asetettu pelissä)
+522|{limit} (asetettu pelissä)
+523|Lisät
+524|Discord-tila
+525|Insert pelissä muuttaa näitä pelatessa.
+526|Lisää mittarin kohteita
+527|Valikon ulkoasu
+528|Liiketunnistuksen herkkyys
+529|Discord-tila: käytetään seuraavalla pelin käynnistyksellä.
+530|Verkkopelit pysyvät toistaiseksi 30:ssä.
+531|Mittari
+532|Sen kulma, koko ja asettelu: pelissä Insert > Counter.
+533|Tallennus ja raportit
+534|F9 aloittaa ja lopettaa videon; raportit ovat paikallisia tiedostoja, jotka lähetät itse halutessasi.
+535|Ohjaimet
+536|Kunkin pelaajan ohjain ja painikkeiden tiedot: pelissä Insert > Controls.
+537|Mittarin pääkohteet
+538|LBPPC
+539|LittleBigPlanet 3 PC (tumma)
+540|LittleBigPlanet 3 PC (askartelu)
+541|LittleBigPlanet 3 PC (sen oma valikko: sivupalkki)
+542|FPS
+543|Videomuisti
+544|Videomuisti (ajuri)
+545|Myös kuvien luonnin kuvat
+546|F12 tallentaa vikaraportin
+547|Kuva pelistä raporttiin
+548|Pokaalit
+549|Tallennuslista kuvilla
+550|Ohjaimet toimivat, kun peli on taustalla
+551|Pelaa LittleBigPlanet 3:a
+552|Missä olen pelissä
+553|Efektien kaappaus (F10)
+554|F10 kirjoittaa seuraavien kuvien piirtolistat ja ajat kansioon user/captures vikaraporttia varten.
+555|Tuo PS4-tallennus...
+556|Avaa tallennuskansio...
+557|60
+558|120
+559|Näytön mukaan
+560|Näyttötila
+561|Yli 30:llä peli piirtää lisäkuvat itse.
+562|Lisää luotuja kuvia pelin omien väliin.
+563|Skaalaus (FSR 1)
+564|Ohita hitaat näytönohjaimen luvut
+565|Kokoaa uudet varjostimet pysäyttämättä. Pois: mikään ei ilmesty myöhässä, mutta peli jäätyy välillä hetkeksi.
+566|Aloita seuraavaksi 30:llä, jos tämä PC oli liian hidas
+567|Jos peli toimi viimeksi yli 30:llä liian hitaasti.
+568|Siirry 30:een kesken pelin, jos tämä PC on liian hidas
+569|Kun peli on toiminut 15 sekuntia liian hitaasti; loppukerraksi.
+570|Lokit
+571|Korjaukset
+572|Testisäännöt: kuvataajuus yli 30
+573|Lisää kohteita ({count})
+574|Pelin sisäisen valikon ulkoasu
+575|Vaatii videon tallennuksen
+576|Avaa lokitiedosto
+577|Erillinen edistyminen. Asetukset ja tilisi ovat yhteisiä.
+578|Discord näyttää profiilissasi, missä olet pelissä.
+579|Käytetään seuraavalla pelin käynnistyksellä.
+580|DLSS:ää ei ole asennettu: käytetään FSR 3.1:tä.
+581|Suorituskykymittari
+582|Valikot ja pokaalit
+583|Insert-valikon ja mittarin ulkoasu.
+584|Kuvien luonti on pois päältä
+585|Vain offline (beta.env)
+586|Verkkopeli on valittu: tämä peli toimii 30:llä.
+587|Beta. Vain offline: verkkopelit pysyvät 30:ssä.
+588|Vaatii yli 30:n kuvataajuuden
+589|Vähemmän kohteita
+590|Lisää kuvia pelin omien väliin.
+591|Lisää kuvia pelin omien väliin ({rate}): vähintään {double} fps.
+592|Valinta vain ottaa F9-näppäimen käyttöön. Videot tallennetaan LBPPC:n user-kansioon.
+593|Tallennetaan tälle PC:lle; mitään ei lähetetä. Kuvassa näkyy se, mitä ruudulla on.
+594|Lista, josta valitset, kun peli kysyy, mitä tallennusta käytetään.
+595|LittleBigPlanet 3 PC (sivupalkki)
+596|Mykistä, kun peli on taustalla
+597|Peli + missä olen (Pod, kenttä, luontitila)
+598|Pokaaliavain
+599|Tallenna
+600|Pokaalien nimet: käytössä, kun painat seuraavan kerran Pelaa.
+601|Oman PS4:si pokaaliavain, jota shadPS4 käyttää (32 heksanumeroa): sen avulla pokaalit saavat nimensä. LBPPC ei koskaan sisällä sitä eikä kysy sitä verkossa.
+602|Pokaalien nimet: käytössä
+603|Ei avainta: pokaalit avautuvat silti, mutta ilman nimiä
+604|Tämä avain ei avaa pelisi pokaalitiedostoa
+605|Avain tallennettu. Se tarkistetaan, kun pelisi on asennettu.
+606|Vain 0-9 ja A-F (välilyönnit ja 0x käyvät).
+607|Pokaaliavaimessa on 32 heksanumeroa; tässä on {count}.
+608|keys.json-tiedostoa ei voitu tallentaa: {error}
+609|Pelaajat tällä PC:llä
+610|Tallennettu: {count} tällä PC:llä.
+611|Peli piirtää lisäkuvat itse, myös verkossa.
+612|Jokainen lisäohjain on uusi pelaaja (pelaaja 1 pitää näppäimistön ja hiiren); kohdassa Insert > Players valitaan, kenellä on mikäkin. Ei vielä testattu verkossa. Käytetään seuraavalla käynnistyksellä.
+613|Ei terävöintiä
+614|Matala terävöinti
+615|Keskitason terävöinti
+616|Korkea terävöinti
+617|Maksimiterävöinti
+618|Pienempi toimii nopeammin hitaalla PC:llä; leveämpi kuin 16:9 näyttää enemmän.
+619|Käytä hitaan PC:n asetuksia
+620|Pidä omani
+621|Integroitu näytönohjain
+622|Peli käyttää näytönohjainta {gpu}. LBPPC:n tavallinen 60 fps resoluutiolla 1920 x 1080 voi olla liikaa integroidulle näytönohjaimelle. Hitaan PC:n asetukset ovat 1280 x 720 ja FSR 1, 30 fps ja kuvien luonti pois.
+623|Voit muuttaa jokaisen takaisin Peli-sivulla ja ottaa ne siellä uudelleen käyttöön painikkeella Hitaan PC:n asetukset.
+624|Hitaan PC:n asetukset
+625|Tallennettu: 1 pelaaja tällä PC:llä.
+626|Tallennettu: {count} pelaajaa tällä PC:llä.
+627|Hitaan PC:n asetukset ovat jo käytössä.
+628|Hitaan PC:n asetukset: käytetään seuraavalla pelin käynnistyksellä.
+629|Hitaan PC:n asetukset: {count} muutettu
+630|Oli {name} ennen hitaan PC:n asetuksia.
+631|LittleBigPlanet 3 PC
+632|Pelkistetty
+633|Jokainen lisäohjain on uusi pelaaja (pelaaja 1 pitää näppäimistön ja hiiren); kohdassa Insert > Controls valitaan, kenellä on mikäkin. Verkossa he pelaavat pelaajan 1 vieraina. Käytetään seuraavalla käynnistyksellä.
+634|Mykistä taustalla
+635|Ohjaimet toimivat taustalla
+636|Pienempi toimii nopeammin; leveämpi kuin 16:9 näyttää enemmän.
+637|Tilastot
+638|Niiden kulma, koko ja asettelu: pelissä Insert > Stats.
+639|Insert-valikon ja tilastojen ulkoasu.
+640|Piirustus
+641|Tumma
+642|Askartelu
+643|Verkossa: uutta, kerro meille, jos yhteispeli menee epätahtiin
+644|Ohita
+645|Pokaalit avautuvat pelatessa, avaimella tai ilman. Oman PS4:si pokaaliavain (32 heksanumeroa, sama jota shadPS4 käyttää) antaa niille nimet. Se on valinnainen: lisää se nyt tai myöhemmin kohdassa Lisät > Valikot ja pokaalit.
+646|Pokaaliavain (valinnainen)
+647|Säilytetään vain tällä PC:llä, tiedostossa keys.json lbppc.ini-tiedoston vieressä. LBPPC ei koskaan sisällä avainta eikä kysy sitä verkossa, ja se jätetään pois lokeista ja raporteista.
+648|Paikallinen yhteispeli: enintään 4 pelaajaa. Liity painamalla pelissä Options / Start toisella ohjaimella; pelaaja 1 pitää näppäimistön ja hiiren. Kohdassa Insert > Controls valitaan, kenellä on mikäkin ohjain.
+649|Asetettu: LBPPC_LOCAL_PLAYERS={value} (beta.env)
+650|Pelaaja 1 pitää näppäimistön ja hiiren. Pelissä kohdassa Insert > Controls valitaan, kenellä on mikäkin ohjain.
+651|Enintään 4 pelaajaa: liity painamalla pelissä Options / Start tai PS / Guide toisella ohjaimella.
+652|Yksi pelaaja: kukaan ei voi liittyä, ja kaikki ohjaimet ohjaavat pelaajaa 1.
+653|Paikallinen yhteispeli
+654|Pelaaja 1 pitää näppäimistön, hiiren ja ensimmäisenä käytetyn ohjaimen. Pelissä kohdassa Insert > Controls valitaan, kenellä on mikäkin ohjain.
+655|Kopioi tiedot
+656|Tiedot kopioitu: liitä ne avunpyyntöösi.
+657|arabia
+658|brasilianportugali
+659|tanska
+660|hollanti
+661|suomi
+662|ranska
+663|saksa
+664|italia
+665|latinalaisen Amerikan espanja
+666|norja
+667|puola
+668|portugali
+669|venäjä
+670|espanja
+671|ruotsi
+672|Ei voi pelata
+673|Voi kaatua
+674|Huomautus
+675|OK
+676|Ei tarkistettu
+677|Pelitiedostoja ei voitu tarkistaa.
+678|Virhe: {error}
+679|Yritä uudelleen. Jos tämä toistuu, tee raportti.
+680|Joitakin muunkielisiä puhetiedostoja puuttuu tai ne poikkeavat (kielet: {languages}, tiedostoja: {count}).
+681|Pelikansioon ei saada yhteyttä.
+682|Asema on ehkä irrotettu, tai kansio on siirretty tai nimetty uudelleen.
+683|Liitä asema uudelleen tai valitse pelikansio uudelleen.
+684|Tätä pelin versiota ({id}) ei voi tarkistaa.
+685|LBPPC:llä on vain yhdysvaltalaisen ja eurooppalaisen version tiedostoluettelot.
+686|Käytä yhdysvaltalaista (CUSA00473) tai eurooppalaista (CUSA00063) versiota.
+687|Tämä kopio on yhä salattu, joten se ei voi toimia PC:llä.
+688|Se on peräisin PlayStation Storen pakettitiedostosta, ei PS4:ltä dumpatusta kopiosta.
+689|Dumppaa peli ja päivitys 1.28 omalta PS4:ltäsi: PS4 purkaa salauksen dumpatessa.
+690|Tästä kopiosta puuttuu päivitys 1.28.
+691|Valitse päivityskansioksi kansio, jossa on päivitys 1.28 (noin 1,3 Gt).
+692|Tämän kopion päivitys ei ole versio 1.28.
+693|Kopioi päivitys 1.28 uudelleen PS4:ltäsi ja valitse se kansio.
+694|Pelin pääohjelmaa on muokattu.
+695|Sitä on muuttanut korjaustiedosto, modi tai työkalu, joka rakensi paketin uudelleen, ja muokatut kopiot kaatuvat käynnistyksessä.
+696|Käytä muokkaamatonta päivitystä 1.28: kopioi se uudelleen PS4:ltäsi.
+697|PC ei antanut LBPPC:n lukea joitakin pelitiedostoja (tiedostoja: {count}).
+698|Toinen ohjelma saattaa käyttää niitä (yleensä virustarkistus), tai tililläsi ei ole oikeutta lukea kansiota.
+699|Sulje muut ohjelmat ja tarkista uudelleen. Jos tämä toistuu, siirrä pelikansio yksinkertaiseen paikkaan, kuten C:\Games.
+700|Joitakin pelitiedostoja ei voi lukea levyvirheen vuoksi (tiedostoja: {count}).
+701|Asema saattaa olla vikaantumassa, tai se irrotettiin tarkistuksen aikana.
+702|Kopioi peli toiselle asemalle ja valitse se sieltä.
+703|Jotkin pelitiedostot ovat vain verkossa OneDrivessa, eivät tällä PC:llä (tiedostoja: {count}).
+704|OneDrive joutuu lataamaan ne pelin aikana, jolloin peli voi nykiä tai olla toimimatta ilman verkkoyhteyttä.
+705|Napsauta pelikansiota hiiren oikealla Resurssienhallinnassa ja valitse "Säilytä aina tässä laitteessa", tai siirrä peli pois OneDrivesta.
+706|Pelikansio on liian syvällä, jotta Windows voisi avata kaikki tiedostot (tiedostoja: {count}).
+707|Niiden koko polku on pidempi kuin Windows sallii (260 merkkiä).
+708|Siirrä pelikansio lyhyempään paikkaan, kuten C:\Games\LBP3, ja valitse se uudelleen.
+709|Pelikopiosi on keskeneräinen. Puuttuvia tiedostoja: {count}.
+710|Kopioi peli uudelleen PS4:ltäsi ja varmista, että asemalla on tarpeeksi vapaata tilaa.
+711|Jotkin pelitiedostot ovat keskeneräisiä tai eivät kuulu tähän peliin (tiedostoja: {count}).
+712|Kopioi peli ja päivitys 1.28 uudelleen PS4:ltäsi.
+713|Jotkin pelitiedostot ovat vioittuneet (tiedostoja: {count}).
+714|Ne ovat oikean kokoisia, mutta sisältö on väärä: kopiointi keskeytyi, asema on vikaantumassa tai modi on muuttanut tiedostoja.
+715|Kopioi peli uudelleen PS4:ltäsi. Jos tämä toistuu, tarkista asema virheiden varalta.
+716|Jotkin tiedostonimet poikkeavat pelin nimistä vain isojen ja pienten kirjainten osalta (tiedostoja: {count}).
+717|Tämä kansio erottaa isot ja pienet kirjaimet (esimerkiksi WSL on voinut asettaa sen niin), joten peli ei löydä tiedostoja.
+718|Kopioi peli tavalliseen kansioon, kuten C:\Games\LBP3, ja valitse se sieltä.
+719|Niitä käytetään vain, kun peliä pelataan sillä kielellä; niiden tilalla käytetään englanninkielisiä ääniä.
+720|Ei tehtävää: peli toimii hyvin.
+721|Vain peruspeli löytyi (versio {version}).
+722|Vain peruspeli löytyi.
+723|Tässä kopiossa on sekaisin kaksi aluetta: päivitys on {a}, mutta peli {b}.
+724|Pelin ja sen päivityksen on oltava samalta alueelta.
+725|Kopioi PS4:ltäsi saman alueen peli ja päivitys 1.28: molemmat yhdysvaltalaisia (CUSA00473) tai molemmat eurooppalaisia (CUSA00063).
+726|Tässä kopiossa voi olla sekaisin kaksi aluetta: päivitys on {a}, mutta peli {b}.
+727|Pelin ja sen päivityksen pitäisi olla samalta alueelta, tai peli voi kaatua.
+728|Pelin pääohjelma on versiosta {version}.
+729|Pelin pääohjelma on toisesta versiosta, vaikka kopio ilmoittaa versioksi 1.28.
+730|Näin käy yleensä, kun kopiointi PS4:ltä keskeytyi tai asemalta loppui tila.
+731|Joitakin tiedostoja jäi pois, kun peli kopioitiin.
+732|Jotkin ovat pikkuruisia korviketiedostoja oikeiden sijaan, kuten kopioissa, joista on poistettu tiedostoja koon pienentämiseksi.
+733|Niiden koko ei vastaa LittleBigPlanet 3 1.28:aa: yleensä kopiointi on jäänyt kesken tai mukana on toisen version tiedostoja.
+734|Joitakin puhetiedostoja puuttuu tai ne poikkeavat (kieli: {l0}, tiedostoja: {count}).
+735|Joitakin puhetiedostoja puuttuu tai ne poikkeavat (kielet: {l0} ja {l1}, tiedostoja: {count}).
+736|Joitakin puhetiedostoja puuttuu tai ne poikkeavat (kielet: {l0}, {l1} ja {l2}, tiedostoja: {count}).
+737|Pelikopiosi on kunnossa: kaikki tiedostot vastaavat LittleBigPlanet 3 1.28:aa.
+738|Pelikopiosi on täydellinen.
+739|Jos peli kaatuu tai näyttää väärältä, napsauta Tarkista tiedostot kohdassa Asenna, niin jokainen tavu tarkistetaan.
+740|{severity} ({code}): {headline}
+741|{headline} ({code})
+742|{problem} Napsauta Asenna... nähdäksesi, mitä tehdä.
+743|Lisäksi: {problem}
+744|Varoitus
+745|Kopiostasi puuttuvat {count} kielen äänet.
+746|Kopiostasi puuttuvat äänet, joiden kieli on {language}, ja pelisi kieleksi on asetettu {language}.
+747|Hahmot puhuvat sen sijaan englantia, ja jotkin repliikit voivat olla äänettömiä.
+748|Saat ne kopioimalla pelin uudelleen omalta PS4:ltäsi tai levyltäsi.
+749|Kopiostasi puuttuu ääniä (kieli: {l0}).
+750|Kopiostasi puuttuu ääniä (kielet: {l0} ja {l1}).
+751|Kun pelin kieli on {l0}, hahmot puhuvat sen sijaan englantia, ja jotkin repliikit voivat olla äänettömiä.
+752|Kun pelin kieli on jokin näistä, hahmot puhuvat sen sijaan englantia, ja jotkin repliikit voivat olla äänettömiä.
+753|Lokissa ei näy tunnettua syytä.
+754|Napsauta Tee raportti ja lähetä se meille, niin voimme tutkia asiaa.
+755|Näytönohjain lakkasi vastaamasta, ja sen ajuri käynnisti sen uudelleen.
+756|Päivitä näytönohjaimen ajuri ja käynnistä PC uudelleen. Jos tämä toistuu, kokeile pienempää resoluutiota.
+757|Näytönohjaimen muisti loppui.
+758|Sulje muut näytönohjainta käyttävät ohjelmat tai valitse pienempi resoluutio.
+759|PC:n muisti loppui.
+760|Sulje muut ohjelmat ja käynnistä peli uudelleen. Jos tämä toistuu, anna Windowsin hallita sivutustiedoston kokoa.
+761|Peli ei toimi tällä suorittimella.
+762|LBPPC tarvitsee 4. sukupolven (2013) tai uudemman Intel Core -suorittimen tai AMD Ryzenin.
+763|Jokin pelin tarvitsema tiedosto on liian vanha tai puuttuu, useimmiten näytönohjaimen ajuri.
+764|Asenna näytönohjaimesi uusin ajuri, käynnistä PC uudelleen ja avaa LBPPC taas.
+765|Tämä pelikopio ei ole versio 1.28.
+766|Avaa Asenna ja valitse päivityksen 1.28 kansio.
+767|Jotkin pelin tiedostot puuttuvat tai ovat vioittuneet ({detail}).
+768|Avaa Asenna ja napsauta Tarkista tiedostot. Jos tiedostoja puuttuu, kopioi peli uudelleen omalta PS4:ltäsi tai levyltäsi.
+769|Peli ei saanut varattua muistia käynnistyessään.
+770|Käynnistä se uudelleen. Jos tämä toistuu, käynnistä PC uudelleen.
+771|Peli kaatui näytönohjaimen ajurissa ({detail}).
+772|Päivitä näytönohjaimen ajuri ja käynnistä PC uudelleen.
+773|Peli kaatui toisen ohjelman peittokuvassa ({detail}).
+774|Poista peittokuvat (kuten RivaTuner, Discord tai tallennusohjelmat) käytöstä LBPPC:ssä ja käynnistä peli uudelleen.
+775|Peli jumittui ennen kuin se sulkeutui.
+776|Napsauta Tee raportti ja lähetä se meille: siitä näkee, mihin peli jumittui.
+777|Pelin grafiikassa tapahtui virhe, josta se ei voinut toipua.
+778|Päivitä näytönohjaimen ajuri. Jos näin käy uudelleen, napsauta Tee raportti ja lähetä se meille.
+779|Peli käytti PS4:n ominaisuutta, jota LBPPC ei vielä tue.
+780|Napsauta Tee raportti ja lähetä se meille. Kerro myös, mitä olit tekemässä.
+781|Peli kaatui.
+782|Käynnistä se uudelleen. Jos näin käy taas samassa kohdassa, napsauta Tee raportti ja lähetä se meille.
+783|Käynnistä kerran turva-asetuksilla käynnistää pelin yhden kerran ilman lisäkuvia (60 FPS) ja kuvien luontia. Tallennetut asetuksesi pysyvät ennallaan.
+784|Käynnistä kerran turva-asetuksilla käynnistää pelin yhden kerran ilman lisäkuvia (60 FPS). Tallennetut asetuksesi pysyvät ennallaan.
+785|Käynnistä kerran turva-asetuksilla käynnistää pelin yhden kerran ilman kuvien luontia. Tallennetut asetuksesi pysyvät ennallaan.
+786|Tee raportti
+787|Peli sulkeutui odottamatta
+788|Koodi {code} (pelin lopetuskoodi {exit})
+789|Peli suljettu
+790|Käynnistä kerran turva-asetuksilla
+791|Uutta versiossa LBPPC {version}
+792|Päivitetty
+793|Tiedostot, jotka olit lisännyt LBPPC:n ohjelmakansioihin, säilytettiin kansiossa {folder}.
+794|Saat ne asentamalla kielipaketin omalle PS4:llesi ja kopioimalla pelin uudelleen.
+795|Kopiossasi {count} kielen äänet ovat pelkkiä paikkamerkkejä.
+796|Kopiossasi on pelkkiä paikkamerkkejä ääninä, joiden kieli on {language}, ja pelisi kieleksi on asetettu {language}.
+797|Kielipakettia ({language}) ei ollut asennettu PS4:lle, kun kopio tehtiin. Hahmot puhuvat sen sijaan englantia.
+798|Osa kopiosi äänistä on pelkkiä paikkamerkkejä (kieli: {l0}).
+799|Osa kopiosi äänistä on pelkkiä paikkamerkkejä (kielet: {l0} ja {l1}).
+800|Kielipakettia ({l0}) ei ollut asennettu PS4:lle, kun kopio tehtiin. Kun pelin kieli on {l0}, hahmot puhuvat sen sijaan englantia.
+801|Näitä kielipaketteja ei ollut asennettu PS4:lle, kun kopio tehtiin. Kun pelin kieli on jokin näistä, hahmot puhuvat sen sijaan englantia.
+802|Jaa varjostinluetteloni muiden pelaajien avuksi
+803|Lähettää tiedon siitä, mitä pelin varjostimia tämä PC käytti ja millä asetuksilla. Ei henkilötietoja, tiedostopolkuja eikä tilin nimeä.
 804|Sanaehdotukset

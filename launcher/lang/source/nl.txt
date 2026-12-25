@@ -478,4 +478,329 @@
 476|Hernoem ze zoals de game ze noemt, of pak uit met een tool die de namen behoudt.
 477|Pak de game en update 1.28 opnieuw uit.
 478|Geen eboot.bin in deze map. "{name}" is een deel van een download die Google Drive in meerdere zipbestanden heeft opgesplitst: pak alle delen uit in dezelfde map en kies dan de map met eboot.bin erin.
+479|Back-up terugzetten...
+480|Terugzetten vervangt de gegevens van deze save; daar wordt eerst een back-up van gemaakt, dus je kunt het ongedaan maken.
+481|Nog geen back-ups: bij elke start van de game wordt er een gemaakt.
+482|Terugzetten
+483|Sluiten
+484|{name} terugzetten
+485|Je saves worden voor elke start gekopieerd. Kies de kopie waarnaar je terug wilt.
+486|Back-up
+487|Back-ups van saves
+488|Druk nog eens op Terugzetten om terug te gaan naar {when}.
+489|Saves teruggezet van {when}
+490|De back-up kon niet worden teruggezet: {error}
+491|Importeren uit LittleBigPlanet 3 PC...
+492|Getekend door de game, 60 FPS (bèta, offline)
+493|Getekend door de game, 120 FPS (bèta, offline)
+494|Getekend door de game, schermfrequentie (bèta, offline)
+495|Kies de map van LittleBigPlanet 3 PC
+496|Geïmporteerd uit LittleBigPlanet 3 PC: {what}
+497|Geen saves of instellingen van LittleBigPlanet 3 PC in die map
+498|Importeren mislukt: {error}
+499|Trage pc's op 30 starten
+500|Bij een framerate boven 30: als de game in de vorige sessie boven 30 op deze pc minder dan 25 stappen per seconde haalde, start de volgende op 30.
+501|Upscaler
+502|Totale RAM van de pc
+503|Video-opname (F9)
+504|Muis in de Maakmodus
+505|Videogeheugen (driver)
+506|3D-engine van de GPU
+507|DLSS (NVIDIA RTX 40/50)
+508|FSR 1, geen verscherping
+509|FSR 1, lage verscherping
+510|FSR 1, gemiddelde verscherping
+511|FSR 1, hoge verscherping
+512|FSR 1, maximale verscherping
+513|30 (origineel)
+514|60 (bèta, offline)
+515|120 (bèta, offline)
+516|Gelijk aan scherm (bèta, offline)
+517|De game draait 30 stappen per seconde; meer is vloeiender.
+518|Gegenereerde frames tussen die van de game: 2x de framerate.
+519|Trage pc's naar 30 verlagen
+520|Bij een framerate boven 30: als de game 15 seconden lang minder dan 25 stappen per seconde haalt, gaat hij voor de rest van de sessie naar 30.
+521|Onbeperkt (ingesteld in de game)
+522|{limit} (ingesteld in de game)
+523|Extra's
+524|Discord-status
+525|Insert in de game verandert deze terwijl je speelt.
+526|Meer onderdelen van de overlay
+527|Uiterlijk van het menu
+528|Bewegingsgevoeligheid
+529|Discord-status: gebruikt bij de volgende start van de game.
+530|Onlinegames blijven voorlopig op 30.
+531|Overlay
+532|Hoek, grootte en indeling: in de game, Insert > Counter.
+533|Opname en rapporten
+534|F9 start en stopt een video; rapporten zijn lokale bestanden die je alleen zelf verstuurt.
+535|Controllers
+536|De controller van elke speler en de details van de knoppen: in de game, Insert > Controls.
+537|Hoofdonderdelen van de overlay
+538|LBPPC
+539|LittleBigPlanet 3 PC (donker)
+540|LittleBigPlanet 3 PC (knutselstijl)
+541|LittleBigPlanet 3 PC (hun menu: zijbalk)
+542|FPS
+543|VRAM
+544|VRAM (driver)
+545|Ook de frames van framegeneratie
+546|F12 bewaart een bugrapport
+547|Beeld van de game in het rapport
+548|Trofeeën
+549|Lijst met saves met afbeeldingen
+550|Controllers werken terwijl de game op de achtergrond is
+551|Speelt LittleBigPlanet 3
+552|Waar ik ben in de game
+553|Effectopname (F10)
+554|F10 schrijft de tekenlijsten en tijden van de volgende frames naar user/captures, voor een bugrapport.
+555|PS4-save importeren...
+556|Savemap openen...
+557|60
+558|120
+559|Gelijk aan scherm
+560|Weergavemodus
+561|Boven 30 tekent de game zelf extra frames.
+562|Voegt gegenereerde frames toe tussen die van de game.
+563|Opschalen (FSR 1)
+564|Trage GPU-terugleesacties overslaan
+565|Bouwt nieuwe shaders zonder te pauzeren. Uit: niets verschijnt te laat, maar wel korte haperingen.
+566|Volgende start op 30 als deze pc te traag was
+567|Als de vorige sessie boven 30 te traag liep.
+568|Tijdens het spelen naar 30 gaan als deze pc te traag is
+569|Na 15 seconden te traag draaien, voor de rest van de sessie.
+570|Logs
+571|Fixes
+572|Testregels: framerate boven 30
+573|Meer onderdelen ({count})
+574|Uiterlijk van het menu in de game
+575|Heeft video-opname nodig
+576|Logbestand openen
+577|Aparte voortgang. Instellingen en je account worden gedeeld.
+578|Discord toont op je profiel waar je bent in de game.
+579|Gebruikt bij de volgende start van de game.
+580|DLSS is hier niet geïnstalleerd: FSR 3.1 wordt gebruikt.
+581|Prestatie-overlay
+582|Menu's en trofeeën
+583|Het uiterlijk van het Insert-menu en de overlay.
+584|Framegeneratie staat uit
+585|Alleen offline (beta.env)
+586|Online is aangevinkt: deze game draait op 30.
+587|Bèta. Alleen offline: onlinegames blijven op 30.
+588|Heeft een framerate boven 30 nodig
+589|Minder onderdelen
+590|Voegt frames toe tussen de eigen frames van de game.
+591|Voegt frames toe tussen de {rate} van de game: {double} fps of meer.
+592|Aanvinken schakelt alleen de F9-toets in. Video's worden bewaard in de map user van LBPPC.
+593|Opgeslagen op deze pc; er wordt niets verzonden. Het beeld toont wat er op het scherm staat.
+594|Een lijst om uit te kiezen als de game vraagt welke save je wilt gebruiken.
+595|LittleBigPlanet 3 PC (zijbalk)
+596|Dempen als de game op de achtergrond is
+597|Speelt + waar ik ben (Pod, level, Maken)
+598|Trofeesleutel
+599|Opslaan
+600|Trofeenamen: aan vanaf de volgende keer dat je op Spelen drukt.
+601|De trofeesleutel van je eigen PS4, zoals shadPS4 die gebruikt (32 hexadecimale tekens): die geeft trofeeën hun naam. LBPPC levert hem nooit mee en vraagt er online nooit om.
+602|Trofeenamen: aan
+603|Geen sleutel: je krijgt trofeeën nog steeds, maar zonder naam
+604|Deze sleutel opent het trofeebestand van je game niet
+605|Sleutel opgeslagen. Hij wordt gecontroleerd zodra je game is ingesteld.
+606|Alleen 0-9 en A-F (spaties en 0x mogen).
+607|Een trofeesleutel heeft 32 hexadecimale tekens; deze heeft er {count}.
+608|keys.json kon niet worden opgeslagen: {error}
+609|Spelers op deze pc
+610|Opgeslagen: {count} op deze pc.
+611|De game tekent de extra frames zelf, ook online.
+612|Elke volgende controller is een extra speler (speler 1 houdt het toetsenbord en de muis); via Insert > Players kies je wie welke heeft. Online nog niet getest. Gebruikt bij de volgende start.
+613|Geen verscherping
+614|Lage verscherping
+615|Gemiddelde verscherping
+616|Hoge verscherping
+617|Maximale verscherping
+618|Lager draait sneller op een trage pc; breder dan 16:9 laat meer zien.
+619|Instellen voor trage pc
+620|Die van mij houden
+621|Geïntegreerde graphics
+622|De game gaat draaien op {gpu}. De gebruikelijke 60 fps van LBPPC op 1920 x 1080 kan te veel zijn voor geïntegreerde graphics. De instellingen voor trage pc's zijn 1280 x 720 met FSR 1, 30 fps en framegeneratie uit.
+623|Je kunt ze stuk voor stuk terugzetten op de pagina Game, en ze daar opnieuw instellen met Instellingen voor trage pc's.
+624|Instellingen voor trage pc's
+625|Opgeslagen: 1 speler op deze pc.
+626|Opgeslagen: {count} spelers op deze pc.
+627|De instellingen voor trage pc's zijn al ingesteld.
+628|Instellingen voor trage pc's: gebruikt bij de volgende start van de game.
+629|Instellingen voor trage pc's: {count} gewijzigd
+630|Was {name} vóór Instellingen voor trage pc's.
+631|LittleBigPlanet 3 PC
+632|Eenvoudig
+633|Elke volgende controller is een extra speler (speler 1 houdt het toetsenbord en de muis); via Insert > Controls kies je wie welke heeft. Online spelen ze als gasten van speler 1. Gebruikt bij de volgende start.
+634|Dempen op de achtergrond
+635|Controllers op de achtergrond
+636|Lager draait sneller; breder dan 16:9 laat meer zien.
+637|Statistieken
+638|Hoek, grootte en indeling: in de game, Insert > Stats.
+639|Het uiterlijk van het Insert-menu en de statistieken.
+640|Blauwdruk
+641|Donker
+642|Knutselstijl
+643|Online: nieuw, laat het ons weten als co-op niet meer gelijk loopt
+644|Overslaan
+645|Je krijgt trofeeën terwijl je speelt, met of zonder sleutel. De trofeesleutel van je eigen PS4 (32 hexadecimale tekens, zoals shadPS4 die gebruikt) geeft ze hun naam. Het is optioneel: voeg hem nu toe, of later via Extra's > Menu's en trofeeën.
+646|Trofeesleutel (optioneel)
+647|Blijft alleen op deze pc, in keys.json naast lbppc.ini. LBPPC levert nooit een sleutel mee, vraagt er online nooit om en laat hem weg uit logs en rapporten.
+648|Lokale co-op: tot 4 spelers. Druk in de game op Options / Start op een andere controller om mee te doen; speler 1 houdt het toetsenbord en de muis. Via Insert > Controls kies je wie welke controller heeft.
+649|Ingesteld door LBPPC_LOCAL_PLAYERS={value} (beta.env)
+650|Speler 1 houdt het toetsenbord en de muis. In de game kies je via Insert > Controls wie welke controller heeft.
+651|Tot 4 spelers: druk in de game op Options / Start of PS / Guide op een andere controller om mee te doen.
+652|Eén speler: niemand kan meedoen, en elke controller speelt als speler 1.
+653|Lokale co-op
+654|Speler 1 houdt het toetsenbord, de muis en de eerst gebruikte controller. In de game kies je via Insert > Controls wie welke controller heeft.
+655|Details kopiëren
+656|Details gekopieerd: plak ze in je hulpbericht.
+657|Arabisch
+658|Portugees (Brazilië)
+659|Deens
+660|Nederlands
+661|Fins
+662|Frans
+663|Duits
+664|Italiaans
+665|Spaans (Latijns-Amerika)
+666|Noors
+667|Pools
+668|Portugees
+669|Russisch
+670|Spaans
+671|Zweeds
+672|Niet speelbaar
+673|Kan crashen
+674|Opmerking
+675|OK
+676|Niet gecontroleerd
+677|De gamebestanden konden niet worden gecontroleerd.
+678|Fout: {error}
+679|Probeer het opnieuw. Als het blijft gebeuren, maak dan een rapport.
+680|Sommige stemopnamen in andere talen ontbreken of zijn anders (talen: {languages}, bestanden: {count}).
+681|De gamemap is niet bereikbaar.
+682|Misschien is de schijf losgekoppeld, of is de map verplaatst of hernoemd.
+683|Sluit de schijf weer aan, of kies de gamemap opnieuw.
+684|Deze editie van de game ({id}) kan niet worden gecontroleerd.
+685|LBPPC heeft alleen een lijst van de bestanden van de Amerikaanse en Europese versie.
+686|Gebruik de Amerikaanse (CUSA00473) of Europese (CUSA00063) versie.
+687|Deze kopie is nog versleuteld en kan dus niet draaien op een pc.
+688|Hij komt uit een pakketbestand van de PlayStation Store, niet uit een PS4-dump.
+689|Dump de game en update 1.28 van je eigen PS4: de PS4 ontsleutelt ze tijdens het dumpen.
+690|Update 1.28 ontbreekt in deze kopie.
+691|Kies de map met update 1.28 (ongeveer 1,3 GB) als updatemap.
+692|De update in deze kopie is niet versie 1.28.
+693|Kopieer update 1.28 opnieuw van je PS4 en kies die map.
+694|Het hoofdprogramma van de game is aangepast.
+695|Een patch, een mod of een tool die het pakket opnieuw heeft gebouwd, heeft het veranderd, en aangepaste kopieën crashen bij het starten.
+696|Gebruik een ongewijzigde update 1.28: kopieer hem opnieuw van je PS4.
+697|Je pc liet LBPPC sommige gamebestanden niet lezen (betrokken bestanden: {count}).
+698|Misschien gebruikt een ander programma ze (meestal een virusscan), of mag je account die map niet lezen.
+699|Sluit andere programma's en controleer opnieuw. Als het blijft gebeuren, verplaats de gamemap dan naar een eenvoudige plek zoals C:\Games.
+700|Sommige gamebestanden zijn niet leesbaar door een schijffout (betrokken bestanden: {count}).
+701|Misschien gaat de schijf stuk, of is hij tijdens de controle losgekoppeld.
+702|Kopieer de game naar een andere schijf en kies hem daar.
+703|Sommige gamebestanden staan alleen online in OneDrive, niet op deze pc (betrokken bestanden: {count}).
+704|OneDrive moet ze downloaden terwijl de game draait, waardoor die kan haperen of zonder internet niet werkt.
+705|Klik in Verkenner met rechts op de gamemap en kies "Altijd behouden op dit apparaat", of haal de game uit OneDrive.
+706|De gamemap zit te diep, waardoor Windows sommige bestanden niet kan openen (betrokken bestanden: {count}).
+707|Hun volledige pad is langer dan Windows toestaat (260 tekens).
+708|Verplaats de gamemap naar een kortere plek, zoals C:\Games\LBP3, en kies hem opnieuw.
+709|Je kopie van de game is onvolledig. Ontbrekende bestanden: {count}.
+710|Kopieer de game opnieuw van je PS4, met genoeg vrije ruimte op de schijf.
+711|Sommige gamebestanden zijn onvolledig of horen niet bij deze game (betrokken bestanden: {count}).
+712|Kopieer de game en update 1.28 opnieuw van je PS4.
+713|Sommige gamebestanden zijn beschadigd (betrokken bestanden: {count}).
+714|Ze hebben de juiste grootte, maar de inhoud klopt niet: het kopiëren is onderbroken, de schijf gaat stuk, of een mod heeft bestanden veranderd.
+715|Kopieer de game opnieuw van je PS4. Als het blijft gebeuren, controleer de schijf dan op fouten.
+716|Sommige bestandsnamen verschillen alleen in hoofdletters van die van de game (betrokken bestanden: {count}).
+717|Deze map maakt onderscheid tussen hoofdletters en kleine letters (zo is hij gemaakt, bijvoorbeeld door WSL), dus de game kan ze niet vinden.
+718|Kopieer de game naar een gewone map, zoals C:\Games\LBP3, en kies hem daar.
+719|Ze worden alleen gebruikt als je de game in die taal speelt; in plaats daarvan worden Engelse stemmen gebruikt.
+720|Niets te doen: de game speelt prima.
+721|Alleen de basisgame is gevonden (versie {version}).
+722|Alleen de basisgame is gevonden.
+723|Deze kopie mengt twee regio's: {a} versie (update) en {b} versie (gamebestanden).
+724|De game en zijn update moeten uit dezelfde regio komen.
+725|Kopieer de game en update 1.28 van dezelfde regio van je PS4: allebei Amerikaans (CUSA00473) of allebei Europees (CUSA00063).
+726|Deze kopie mengt misschien twee regio's: {a} versie (update) en {b} versie (gamebestanden).
+727|De game en zijn update horen uit dezelfde regio te komen, anders kan de game crashen.
+728|Het hoofdprogramma van de game is van versie {version}.
+729|Het hoofdprogramma van de game is van een andere versie, ook al zegt de kopie 1.28.
+730|Dit gebeurt meestal als het kopiëren van de PS4 is onderbroken, of als de schijf vol raakte.
+731|Bij het kopiëren van de game zijn sommige bestanden overgeslagen.
+732|Sommige zijn piepkleine plaatsvervangers in plaats van de echte bestanden, zoals in kopieën waaruit bestanden zijn verwijderd om ze kleiner te maken.
+733|Hun grootte klopt niet met LittleBigPlanet 3 1.28: meestal een kopie die halverwege is gestopt, of er zitten bestanden van een andere versie tussen.
+734|Sommige stemopnamen in het {l0} ontbreken of zijn anders (bestanden: {count}).
+735|Sommige stemopnamen in het {l0} en {l1} ontbreken of zijn anders (bestanden: {count}).
+736|Sommige stemopnamen in het {l0}, {l1} en {l2} ontbreken of zijn anders (bestanden: {count}).
+737|Je kopie van de game is in orde: elk bestand komt overeen met LittleBigPlanet 3 1.28.
+738|Je kopie van de game is volledig.
+739|Als de game crasht of er verkeerd uitziet, klik dan op Bestanden controleren in Instellen om elke byte te controleren.
+740|{severity} ({code}): {headline}
+741|{headline} ({code})
+742|{problem} Klik op Instellen... om te zien wat je kunt doen.
+743|Ook: {problem}
+744|Waarschuwing
+745|De stemmen in {count} talen ontbreken in je kopie.
+746|De stemmen in het {language} ontbreken in je kopie, en je game staat op {language}.
+747|Personages spreken dan Engels, en sommige zinnen kunnen stil zijn.
+748|Kopieer de game opnieuw van je eigen PS4 of schijf om ze te krijgen.
+749|De stemmen in het {l0} ontbreken in je kopie.
+750|De stemmen in het {l0} en {l1} ontbreken in je kopie.
+751|Als de game op {l0} staat, spreken personages Engels, en sommige zinnen kunnen stil zijn.
+752|Als de game op een van deze talen staat, spreken personages Engels, en sommige zinnen kunnen stil zijn.
+753|Het log toont geen bekende oorzaak.
+754|Klik op Rapport maken en stuur het naar ons, zodat we ernaar kunnen kijken.
+755|De grafische kaart reageerde niet meer, en de driver heeft hem gereset.
+756|Werk je grafische driver bij en start de pc opnieuw op. Als het blijft gebeuren, probeer dan een lagere Resolutie.
+757|Het geheugen van de grafische kaart was vol.
+758|Sluit andere programma's die de grafische kaart gebruiken, of kies een lagere Resolutie.
+759|Het geheugen van je pc was vol.
+760|Sluit andere programma's en start de game opnieuw. Als het blijft gebeuren, laat Windows dan de grootte van het wisselbestand beheren.
+761|Deze processor kan de game niet draaien.
+762|LBPPC heeft een Intel Core van de 4e generatie (2013) of nieuwer nodig, of een AMD Ryzen.
+763|Een bestand dat de game nodig heeft, is te oud of ontbreekt, meestal de grafische driver.
+764|Installeer de nieuwste driver voor je grafische kaart, start de pc opnieuw op en open LBPPC weer.
+765|Deze kopie van de game is niet versie 1.28.
+766|Open Instellen en kies de map van update 1.28.
+767|Sommige bestanden van de game ontbreken of zijn beschadigd ({detail}).
+768|Open Instellen en klik op Bestanden controleren. Als er bestanden ontbreken, kopieer de game dan opnieuw van je eigen PS4 of schijf.
+769|De game kon zichzelf bij het starten niet in het geheugen klaarzetten.
+770|Start hem opnieuw. Als het blijft gebeuren, start de pc dan opnieuw op.
+771|De game is gecrasht in de grafische driver ({detail}).
+772|Werk je grafische driver bij en start de pc opnieuw op.
+773|De game is gecrasht in de overlay van een ander programma ({detail}).
+774|Zet overlays (zoals RivaTuner, Discord of opnameprogramma's) uit voor LBPPC en start de game opnieuw.
+775|De game liep vast voordat hij sloot.
+776|Klik op Rapport maken en stuur het naar ons: het laat zien waar de game vastliep.
+777|De graphics van de game kregen een fout waarvan ze niet konden herstellen.
+778|Werk je grafische driver bij. Als het weer gebeurt, klik dan op Rapport maken en stuur het naar ons.
+779|De game gebruikte een PS4-functie die LBPPC nog niet ondersteunt.
+780|Klik op Rapport maken en stuur het naar ons, met wat je aan het doen was.
+781|De game is gecrasht.
+782|Start hem opnieuw. Als het op dezelfde plek weer gebeurt, klik dan op Rapport maken en stuur het naar ons.
+783|Eén keer starten met veilige instellingen start de game eenmalig zonder de extra frames (60 FPS) en zonder framegeneratie. Je opgeslagen instellingen blijven zoals ze zijn.
+784|Eén keer starten met veilige instellingen start de game eenmalig zonder de extra frames (60 FPS). Je opgeslagen instellingen blijven zoals ze zijn.
+785|Eén keer starten met veilige instellingen start de game eenmalig zonder framegeneratie. Je opgeslagen instellingen blijven zoals ze zijn.
+786|Rapport maken
+787|De game is onverwacht gesloten
+788|Code {code} (exitcode van de game: {exit})
+789|Game gesloten
+790|Eén keer starten met veilige instellingen
+791|Wat is er nieuw in LBPPC {version}
+792|Bijgewerkt
+793|Bestanden die je in de programmamappen van LBPPC had gezet, zijn bewaard in {folder}.
+794|Installeer het taalpakket op je eigen PS4 en kopieer de game opnieuw om ze te krijgen.
+795|De stemmen in {count} talen in je kopie zijn alleen plaatsvervangers.
+796|De stemmen in het {language} in je kopie zijn alleen plaatsvervangers, en je game staat op {language}.
+797|Het taalpakket {language} was niet op de PS4 geïnstalleerd toen de kopie werd gemaakt. Personages spreken dan Engels.
+798|De stemmen in het {l0} in je kopie zijn alleen plaatsvervangers.
+799|De stemmen in het {l0} en {l1} in je kopie zijn alleen plaatsvervangers.
+800|Het taalpakket {l0} was niet op de PS4 geïnstalleerd toen de kopie werd gemaakt. Als de game op {l0} staat, spreken personages Engels.
+801|Die taalpakketten waren niet op de PS4 geïnstalleerd toen de kopie werd gemaakt. Als de game op een van deze talen staat, spreken personages Engels.
+802|Mijn shaderlijst delen om andere spelers te helpen
+803|Verstuurt welke shaders van de game deze pc heeft gebruikt en met welke instellingen. Geen persoonlijke gegevens, bestandspaden of accountnaam.
 804|Woordsuggesties
