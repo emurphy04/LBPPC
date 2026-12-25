@@ -79,7 +79,9 @@ cp -r patches "$dest/"
 cp tools/shadnet_account.py tools/refresh_account.py "$dest/tools/"
 # The on-screen keyboard's English word list with its licence notice (data/osk/NOTICE.md), beside bin/.
 mkdir -p "$dest/data" && cp -r data/osk "$dest/data/"
-cp run.py input.ini LICENSE LICENSE-GPL-2.0 README.md "$dest/"
+cp run.py LICENSE LICENSE-GPL-2.0 README.md "$dest/"
+# The default controls: packaging/input.ini (the working copy, input.ini, is the developer's and is not in git).
+cp packaging/input.ini "$dest/input.ini"
 # Test builds (0.1.6-beta1): the test switches, every line off (run.py reads beta.env beside lbppc.ini).
 [[ $version == *-* ]] && cp packaging/beta.env "$dest/"
 mkdir -p "$dest/assets" && cp launcher/assets/logo-128.rgba "$dest/assets/"  # the game window's icon (run.py)

@@ -1,10 +1,10 @@
 {
  "0.2.1": [
+  "A PS4-style on-screen keyboard, for typing with a controller",
   "Fire, gas and smoke no longer run wild at high frame rates",
   "Sharper menus and map with DLSS/FSR",
-  "Performance and Balanced presets now really upscale at 1080p",
-  "Fixes for crashes when returning to the Pod, and the Back Up freeze",
-  "The updater keeps files you added yourself",
-  "Clearer game file check"
+  "Ultrawide: movies, photos and loading tips no longer stretched",
+  "Create mode limit: Normal or 150% (offline), and a V-Sync switch",
+  "Fixes for crashes when returning to the Pod, and the Back Up freeze"
  ]
 }
