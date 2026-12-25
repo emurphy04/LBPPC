@@ -1979,6 +1979,156 @@ static void net_log_install(void) {
     }
     printf("Net: message log %s\n",ok ? "on" : "not added (unexpected game code)");
 }
+/* lbppc: Create mode's thermometer. A level has 37 budgets (0x14 bytes each at meter+0x10: limit +4, used +8, flags
+ * +0xc, counted again +0x10, in use +0x11); the bar shows the fullest, and those with flag 0x10 stop placing, saving
+ * over the limit and changing mode. 0x74af60 fills in the limits (from limits_settings.lmt) when a level starts, and
+ * every check compares with that copy. LBPPC_LEVEL_LIMITS=N (percent, 100 = the game's own; 10 to 800) scales the
+ * memory, shape and streaming budgets there. Offline only: online, both games must agree on what fits.
+ * Shape pieces stop at METER_MAX_SHAPES whatever the percentage: the collision step (0x7a010) has room for 0x2800 (10240)
+ * shapes and gathers them in batches of a tenth of the objects; the batch that does not fit and all after it get no
+ * collision, fall through the floor and are deleted below the level.
+ * Players choose it in PC Settings (Game, "Create mode limit": lbppc.ini create_limit, 100 or 150); the variable wins.
+ * LBPPC_LEVEL_LIMITS_LOG=1 prints the enforced budgets every 5 seconds, =2 the others too. */
+enum { METER_INIT=0x74af60, METER_INIT_SITE=0x18efbd, METER_UPDATE=0x74c310, METER_UPDATE_SITE=0x19440a,
+       METER_UPDATE_SITE2=0x2553cb, METER_BUDGETS=37, METER_MAX_SHAPES=9900, METER_MOST_SHAPES=10200,
+       METER_OWN_SHAPES=6600, METER_LAG_MS=250, METER_EMIT=0x149440, METER_EMIT_SITE=0x14bfe1 };
+typedef struct { uint32_t type, limit, used, flags; uint8_t stale, active, pad[2]; } MeterBudget;
+_Static_assert(sizeof(MeterBudget)==0x14,"meter budget size");
+static ABI void (*meter_init)(uint64_t,uint64_t);
+static ABI void (*meter_update)(uint64_t,uint64_t,uint32_t,uint32_t);
+static unsigned meter_percent=100;
+static struct { uint32_t before, biggest; int made; } meter_copies; /* see meter_room_hook */
+static const char *const meter_names[METER_BUDGETS]={[1]="stickers",[2]="decorations",
+    [3]="physics vertices",[4]="shape pieces",[5]="shapes",[6]="moving shapes",[7]="objects",[8]="joints",[9]="enemies",
+    [10]="switches",[11]="mesh vertices",[16]="user pictures",[25]="level memory",
+    [26]="graphics (unmapped)",[27]="graphics (mapped)",[28]="graphics (local)",[29]="sequencers",[30]="voice",
+    [31]="motion recording",[32]="crossplay",[33]="objects in one area",[34]="connected objects",[35]="massive islands"};
+static ABI void meter_init_hook(uint64_t meter,uint64_t world) {
+    const int fresh=*(int32_t *)(uintptr_t)(meter+0x334)<1;
+    meter_init(meter,world);
+    if (fresh) memset(&meter_copies,0,sizeof(meter_copies));
+    if (!fresh || meter_percent==100) return;
+    static const uint8_t scaled[]={4,16,25,26,27,28,29,33,34,35};
+    MeterBudget *b=*(MeterBudget **)(uintptr_t)(meter+0x10);
+    for (size_t i=0;i<sizeof(scaled);++i)
+        if (b[scaled[i]].active) b[scaled[i]].limit=(uint32_t)((uint64_t)b[scaled[i]].limit*meter_percent/100);
+    if (b[4].limit>METER_MAX_SHAPES) b[4].limit=METER_MAX_SHAPES;
+    printf("Level limits: %u%% of the game's own\n",meter_percent); fflush(stdout);
+}
+static ABI void meter_update_hook(uint64_t meter,uint64_t world,uint32_t create,uint32_t d) {
+    meter_update(meter,world,create,d);
+    if (*(int32_t *)(uintptr_t)(meter+0x334)<1) return;
+    const MeterBudget *b=*(const MeterBudget **)(uintptr_t)(meter+0x10);
+    if (meter_copies.made && b[4].used>meter_copies.before) {
+        if (b[4].used-meter_copies.before>meter_copies.biggest) meter_copies.biggest=b[4].used-meter_copies.before;
+        meter_copies.made=0;
+    }
+    static int logged=-1;
+    static uint64_t next;
+    if (logged<0) { const char *v=getenv("LBPPC_LEVEL_LIMITS_LOG"); logged=v && (*v=='1' || *v=='2') ? *v-'0' : 0; }
+    const uint64_t now=GetTickCount64();
+    if (!logged || now<next) return;
+    next=now+5000;
+    const int all=logged==2;
+    printf("Level limits: %s",(create&0xff) ? "create" : "play");
+    for (int i=0;i<METER_BUDGETS;++i)
+        if (b[i].active && ((b[i].flags&0x10) || all) && b[i].limit)
+            printf("; %s %u/%u (%.1f%%)",meter_names[i] ? meter_names[i] : "?",b[i].used,b[i].limit,
+                   100.0*b[i].used/b[i].limit);
+    printf("\n"); fflush(stdout);
+}
+static int meter_hook_site(uint64_t site,uint64_t callee,void *hook) { /* a call or a tail jump */
+    int32_t rel;
+    memcpy(&rel,image+site+1,4);
+    if ((image[site]!=0xe8 && image[site]!=0xe9) || site+5+(int64_t)rel!=callee) return 0;
+    unsigned char *stub=near_image_alloc();
+    if (!stub) return 0;
+    const uint64_t target=(uint64_t)(uintptr_t)hook;
+    stub[0]=0xff; stub[1]=0x25; memset(stub+2,0,4); memcpy(stub+6,&target,8);
+    rel=(int32_t)((intptr_t)stub-(intptr_t)(image+site+5));
+    memcpy(image+site+1,&rel,4);
+    return 1;
+}
+/* Emitters (and the game's other copies made while playing) ask 0x194380(world, cost) first, which looks at the memory
+ * budgets only (25 to 28), not at shape pieces. The game's own 6600 leaves the collision step 3640 shapes for them; a level
+ * at METER_MAX_SHAPES leaves 340. So past the game's own limit they also wait while the level's pieces plus the copy's would
+ * pass METER_MOST_SHAPES: the game skips the copy, as when its memory is full. An emitter (0x149440) has its copy ready
+ * when it asks (the cost is emitter+0xec, the copy's parts at +0xd8). The level is counted a few steps later, so what
+ * emitters really made in the last METER_LAG_MS (they return the copy, or 0 when something is in its way) counts as well.
+ * For the other copies the most that one has added in this level stands in. */
+static ABI uint64_t (*meter_room)(uint64_t,const uint32_t *);
+static ABI uint64_t (*meter_emit)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
+static uint32_t meter_asked; /* the pieces of the copy an emitter asked room for, 0 if refused */
+static uint32_t meter_recent(uint32_t add) { /* pieces emitted in the last one to two METER_LAG_MS */
+    static uint64_t slot;
+    static uint32_t made[2];
+    const uint64_t now=GetTickCount64()/METER_LAG_MS;
+    if (now!=slot) { made[1]=now==slot+1 ? made[0] : 0; made[0]=0; slot=now; }
+    made[0]+=add;
+    return made[0]+made[1];
+}
+static uint64_t meter_room_for(uint64_t world,const uint32_t *cost,uint32_t pieces) {
+    const MeterBudget *b=*(const MeterBudget **)(uintptr_t)(world+0xad0+0x10);
+    const uint32_t used=b[4].used;
+    if (!(meter_room(world,cost)&0xff)) return 0;
+    if (used>METER_OWN_SHAPES && used+meter_recent(0)+pieces>METER_MOST_SHAPES) return 0;
+    return 1;
+}
+static ABI uint64_t meter_room_hook(uint64_t world,const uint32_t *cost) {
+    const uint64_t room=meter_room_for(world,cost,meter_copies.biggest);
+    if (room) {
+        meter_copies.before=(*(const MeterBudget **)(uintptr_t)(world+0xad0+0x10))[4].used;
+        meter_copies.made=1;
+    }
+    return room;
+}
+static ABI uint64_t meter_emitter_hook(uint64_t world,const uint32_t *cost) {
+    const uint64_t emitter=(uint64_t)(uintptr_t)cost-0xec;
+    const uint64_t *parts=*(const uint64_t **)(uintptr_t)(emitter+0xd8);
+    uint32_t pieces=0;
+    for (uint32_t i=0, n=*(const uint32_t *)(uintptr_t)(emitter+0xe0);parts && i<n;++i) {
+        const uint64_t shape=parts[i] ? *(const uint64_t *)(uintptr_t)(parts[i]+0x48) : 0;
+        const uint64_t hull=shape ? *(const uint64_t *)(uintptr_t)(shape+0x108) : 0;
+        if (hull) pieces+=*(const uint32_t *)(uintptr_t)(hull+0x38);
+    }
+    const uint64_t room=meter_room_for(world,cost,pieces);
+    meter_asked=room ? pieces : 0;
+    return room;
+}
+static ABI uint64_t meter_emit_hook(uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t e) {
+    meter_asked=0;
+    const uint64_t copy=meter_emit(a,b,c,d,e);
+    if (copy) meter_recent(meter_asked);
+    return copy;
+}
+static void level_limits_install(void) {
+    const char *percent=getenv("LBPPC_LEVEL_LIMITS"), *log=getenv("LBPPC_LEVEL_LIMITS_LOG");
+    const char *flag=getenv("BB_ONLINE"), *npid=getenv("BB_SHADNET_NPID"), *user=getenv("LBPPC_NP_USER");
+    const int online=(flag && flag[0]=='1') || (npid && *npid) || (user && *user); /* as BbSettings::FrameRateOnline */
+    const int logged=log && (log[0]=='1' || log[0]=='2');
+    const int from_env=percent && *percent;
+    const long v=from_env ? strtol(percent,NULL,10) : lbp3gpu_create_limit();
+    if (from_env || v!=100) {
+        if (v<10 || v>800) fprintf(stderr,"LBPPC_LEVEL_LIMITS: 10 to 800 (percent), not applied\n");
+        else if (online && v!=100) printf("Level limits: the game's own while online\n");
+        else meter_percent=(unsigned)v;
+    }
+    if (meter_percent==100 && !logged) return;
+    meter_init=(ABI void (*)(uint64_t,uint64_t))(uintptr_t)(image+METER_INIT);
+    meter_update=(ABI void (*)(uint64_t,uint64_t,uint32_t,uint32_t))(uintptr_t)(image+METER_UPDATE);
+    int ok=meter_hook_site(METER_INIT_SITE,METER_INIT,(void *)meter_init_hook);
+    if (meter_percent>100) {
+        static const uint64_t copies[]={0x3c20e,0x1b60a3,0x883859,0x883f2e};
+        meter_room=(ABI uint64_t (*)(uint64_t,const uint32_t *))(uintptr_t)(image+0x194380);
+        meter_emit=(ABI uint64_t (*)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t))(uintptr_t)(image+METER_EMIT);
+        ok=ok && meter_hook_site(0x149580,0x194380,(void *)meter_emitter_hook) &&
+           meter_hook_site(METER_EMIT_SITE,METER_EMIT,(void *)meter_emit_hook);
+        for (size_t i=0;i<sizeof(copies)/sizeof(*copies);++i) ok=ok && meter_hook_site(copies[i],0x194380,(void *)meter_room_hook);
+    }
+    if (logged || meter_percent>100) ok=ok && meter_hook_site(METER_UPDATE_SITE,METER_UPDATE,(void *)meter_update_hook) &&
+                   meter_hook_site(METER_UPDATE_SITE2,METER_UPDATE,(void *)meter_update_hook);
+    printf("Level limits: %s\n",ok ? "ready" : "not changed (unexpected game code)");
+}
 /* lbppc: online co-op, the guest whose players stand still after a load (rexyness/LBPPC#18). Each game decodes the
  * host's frames of combined inputs as deltas from the frame before it (0x357890 against lockstep+0x2040): a key frame
  * starts over, a delta keeps each input's player id from the frame before. Frames that come while a game (re)loads are
@@ -3734,6 +3884,7 @@ int main(int argc, char **argv) {
     friend_log_install();
     net_log_install();
     frame_skip_install();
+    level_limits_install();
     lbp2_log_install();
     guards_install();
     hooks_install(getenv("BB_HOOK"));

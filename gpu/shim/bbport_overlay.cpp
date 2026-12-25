@@ -2140,6 +2140,28 @@ void BugHuntingRows() {
 }
 
 void LookRows(); // below (the menu look's choice)
+void CreateLimitRow() {
+    auto& s = BbSettings::Get();
+    const char* labels[2] = {"Normal", "150%"};
+    const bool greyed = MenuRows::StatusOf(MenuRows::CreateLimit, menu_values).state == MenuRows::State::Greyed;
+    int index = s.create_limit == BbSettings::CreateLimitMore ? 1 : 0;
+    bool changed = false;
+    ImGui::BeginDisabled(greyed);
+    if (stitched_active) {
+        changed = MenuSheet::StepperRow(MenuRows::Get(MenuRows::CreateLimit).label, &index, labels, 2);
+        last_widget_hot = MenuSheet::RowHot();
+    } else {
+        changed = ImGui::Combo(MenuRows::Get(MenuRows::CreateLimit).label, &index, labels, 2);
+    }
+    ImGui::EndDisabled();
+    if (changed && !greyed) {
+        s.create_limit = index ? BbSettings::CreateLimitMore : BbSettings::CreateLimitNormal;
+        dirty = true;
+        std::printf("Menu: Create mode limit %s\n", labels[index]);
+        std::fflush(stdout);
+    }
+    Describe(MenuRows::CreateLimit);
+}
 void GameExtrasRows() {
     auto& s = BbSettings::Get();
     PageSection("Saves and status");
@@ -2147,6 +2169,8 @@ void GameExtrasRows() {
     RowCheckbox(MenuRows::DiscordInGame, s.discord_in_game);
     PageSection("Sound");
     RowCheckbox(MenuRows::MuteBackground, s.mute_unfocused);
+    PageSection("Create mode");
+    CreateLimitRow();
     PageSection("Menu look");
     LookRows();
 }
@@ -2289,6 +2313,8 @@ MenuRows::Values MenuValues() {
     v.motion_sensors_off = sensors && sensors[0] == '0';
     v.vsync_fixed = BbSettings::VsyncFixed();
     v.local_players_fixed = env_on("LBPPC_LOCAL_PLAYERS");
+    v.create_limit_fixed = env_on("LBPPC_LEVEL_LIMITS");
+    v.create_limit_restart = BbSettings::CreateLimitNeedsRestart();
     v.recording_active = Lbp3Record::GetStatus().active;
     v.other_restart = BbSettings::FsrSettingsNeedRestart() || s.object_motion != s.startup_object_motion ||
                       BbSettings::ResolutionNeedsRestart();

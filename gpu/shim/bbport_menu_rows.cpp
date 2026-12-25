@@ -134,6 +134,15 @@ Status TrophiesStatus(const Values& v) {
 Status SaveChooserStatus(const Values&) {
     return {State::NextUse, "Used the next time the game asks which save to load."};
 }
+Status CreateLimitStatus(const Values& v) {
+    if (v.create_limit_fixed) {
+        return {State::Greyed, "Set for this session by LBPPC_LEVEL_LIMITS (beta.env)."};
+    }
+    if (v.online) {
+        return {State::Greyed, "Normal while online: everyone in a level needs the same limit."};
+    }
+    return {State::AfterRestart, "After a restart. A level built past the normal limit may not work on a PS4."};
+}
 Status MuteStatus(const Values&) {
     return {State::Live, "Applies at once: you hear it when you switch to another window."};
 }
@@ -278,6 +287,8 @@ const Row Rows[RowCount] = {
      "Shows where you are (pod, level, Create) on your Discord profile. Needs the Discord app running.", Live},
     {MuteBackground, PageGame, "Mute in the background",
      "Silences the game while its window is not the one in use.", MuteStatus},
+    {CreateLimit, PageGame, "Create mode limit",
+     "How full a level can get before the thermometer stops you. 150%: half as much again.", CreateLimitStatus},
     {MenuLook, PageGame, "Menu look",
      "The look of this menu and the stats: LBPPC's, the blueprint look, or plain.", Live},
     // Capture
@@ -391,6 +402,9 @@ std::string RestartNote(const Values& values) {
     }
     if (values.mouse_create && !values.create_hooks && !MouseOffOnline(values)) {
         add("Mouse in Create mode: after a restart");
+    }
+    if (values.create_limit_restart && !values.create_limit_fixed && !values.online) {
+        add("Create mode limit: after a restart");
     }
     if (values.other_restart) {
         add("Upscaling: after a restart");

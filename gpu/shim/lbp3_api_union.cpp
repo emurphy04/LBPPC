@@ -78,6 +78,9 @@ int lbp3gpu_pad_background(void) {
 int lbp3gpu_local_coop(void) {
     return BbSettings::Get().local_coop ? 1 : 0;
 }
+int lbp3gpu_create_limit(void) {
+    return BbSettings::Get().startup_create_limit;
+}
 int lbp3gpu_gyro_enabled(void) {
     static const bool on = [] {
         const char* env = std::getenv("LBPPC_MOTION_SENSORS");

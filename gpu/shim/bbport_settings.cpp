@@ -226,6 +226,8 @@ bool Set(Values& v, const std::string& key, const std::string& value) {
         v.bloom = i != 0;
     } else if (key == "vsync") { // lbppc: the Display page's V-Sync
         v.vsync = i != 0;
+    } else if (key == "create_limit") { // lbppc: the Game page's Create mode limit
+        v.create_limit = i >= CreateLimitMore ? CreateLimitMore : CreateLimitNormal;
     } else if (key == "async_shaders") {
         v.async_shaders = i != 0;
     } else if (key == "output_res") {
@@ -420,6 +422,7 @@ void Load() {
     // lbp3 (merge X2/M-R6): LBPPC_TROPHIES=0 turns trophies off for a session (the file's choice is kept).
     const char* trophies = std::getenv("LBPPC_TROPHIES");
     trophies_env_off = trophies && trophies[0] == '0';
+    v.startup_create_limit = v.create_limit;
     v.startup_preset = v.preset;
     if (v.upscaler == UpscalerFsr411 || v.upscaler == UpscalerFsr412) v.fsr41_version = v.upscaler.load();
     v.startup_upscaler = v.upscaler;
@@ -449,6 +452,10 @@ int FrameRateLimit() {
 
 bool ExtraFramesWanted() {
     return FrameRateLimit() != FrameRateOriginal;
+}
+
+bool CreateLimitNeedsRestart() {
+    return Get().create_limit != Get().startup_create_limit;
 }
 
 bool TrophiesOn() {
@@ -782,6 +789,7 @@ void SaveOwn() {
     std::fprintf(file, "output_res=%dx%d\n", OutputWidths[v.output_res], OutputHeights[v.output_res]);
     std::fprintf(file, "bloom=%d\nasync_shaders=%d\n", int(v.bloom.load()), int(v.async_shaders.load()));
     std::fprintf(file, "vsync=%d\n", int(v.vsync.load()));
+    std::fprintf(file, "create_limit=%d\n", v.create_limit.load());
     // lbp3 F119: only a limit the menu changed is written here; otherwise the file's own line is kept by Save (a
     // session override, LBPPC_FRAME_RATE_LIMIT or 30 online, never replaces the player's choice).
     if (frame_rate_chosen || v.frame_rate_limit != v.startup_frame_rate_limit) {

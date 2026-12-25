@@ -36,6 +36,8 @@ void lbp3gpu_notice(const char *title, const char *text);
 int lbp3gpu_pad_background(void);
 /* lbppc: "Local co-op" (lbppc.ini local_coop, on by default; live): 0 = one player, nobody joins (runtime_pad.c). */
 int lbp3gpu_local_coop(void);
+/* lbppc.ini create_limit (Create mode's thermometer): percent of the game's own limits, as at the start. */
+int lbp3gpu_create_limit(void);
 int lbp3gpu_gyro_enabled(void);
 float lbp3gpu_gyro_sensitivity(void);
 /* Local players (F66): keyboard's player (0 none, 1-4); player p's (0-3) controller choice

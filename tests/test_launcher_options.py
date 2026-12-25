@@ -17,7 +17,8 @@ OVERLAY = (ROOT / 'gpu' / 'shim' / 'bbport_overlay.cpp').read_text(encoding='utf
 # The menu's keys outside the three tables (Save's own lines) that came with the merge.
 OTHER_MERGED = {'local_coop', 'gyro_sensitivity', 'mouse_create_speed', 'menu_tab', 'player1_pad', 'player2_pad', 'player3_pad',
                 'player4_pad', 'frame_rate_limit', 'bloom', 'async_shaders', 'dlss_model', 'mute_unfocused',
-                'osk_place_x', 'osk_place_y'}
+                'osk_place_x', 'osk_place_y',
+                'create_limit'}
 
 
 def table(name):
