@@ -9017,8 +9017,15 @@ static void page_ease_real_restore(void) {
         if (RD64(pe_carry[i].state - 0x280) == pe_carry[i].vt) *cur = pe_carry[i].target; /* was the game state before our write */
     }
 }
+/* lbppc: UISNAP (LBP3_60FPS_UISNAP=0 off). The node's reveal word (state +0x20: -1 -> 0 appearing, 0 -> 1 going away) moves a
+ * small step per pass while it animates (level details page 0.067, power-up wheel 0.2 .. 0.4). When a page is laid out the game
+ * also puts it at 1 and steps it to 0 within one pass, which means "shown at once". Blended, the real frame drew the finished page
+ * half dissolved and the extra frames brought it back, once per layout: the page flashed (tickets #48, #110). Such a jump is
+ * drawn as the game set it; same limit as the component copies of this word (comp_delta_ok). */
+static int ui_snap = 1;
 static int ui_anim_blend(int w, float prev, float now, int seen) {
     if (!ui_anim_field(w) || !anim_fok(prev) || !anim_fok(now)) return 0;
+    if (ui_snap && w * 4 == 0x20 && fabsf(now - prev) > 0.6f) return 0; /* lbppc: UISNAP */
     /* UIPAGES: first layout shown as is. PAGEZERO (F63): a node stepped last pass whose layout word leaves an exact 0 by a
      * small step is the first step of a slide/scroll (sticker pages: 0 -> -10): blended, else that step went whole into
      * the real frame and the next extra frame repeated it (R -10, E 0, R -15, E -15 ...). */
@@ -12164,6 +12171,8 @@ void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
     ui60 = cam_fix;
     if ((v = getenv("LBP3_60FPS_UI60")) && *v) ui60 = cam_fix && *v != '0';
     if ((v = getenv("LBP3_60FPS_UI60_CUT")) && *v) ui_node_cut_units = (float)atof(v);
+    if ((v = getenv("LBP3_60FPS_UISNAP")) && *v) ui_snap = *v != '0'; /* lbppc: UISNAP */
+    if (ui60) printf("LBP3 60fps: UISNAP: menu items the game shows at once are drawn at once %s (LBP3_60FPS_UISNAP=0 off)%c", ui_snap ? "on" : "OFF", 10);
     node_dbg = (v = getenv("LBP3_60FPS_NODEDBG")) && (*v == '1' || *v == '2');
     node_dbg_watch = node_dbg && *v == '2';
     if (ui60 || node_dbg) {
