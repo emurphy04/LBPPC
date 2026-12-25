@@ -802,5 +802,6 @@
  "The {l0} language pack wasn't installed on the PS4 when the copy was made. When the game is set to {l0}, characters speak English instead.",
  "Those language packs weren't installed on the PS4 when the copy was made. When the game is set to one of these languages, characters speak English instead.",
  "Share my shader list to help other players",
- "Sends which game shaders this PC used and with which settings. No personal data, file paths or account name."
+ "Sends which game shaders this PC used and with which settings. No personal data, file paths or account name.",
+ "Word suggestions"
 ]

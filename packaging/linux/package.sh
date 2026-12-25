@@ -97,6 +97,8 @@ else
 fi
 cp -r scripts "$dest/"
 cp tools/shadnet_account.py tools/refresh_account.py "$dest/tools/"
+# The on-screen keyboard's English word list with its licence notice (data/osk/NOTICE.md), beside bin/.
+mkdir -p "$dest/data" && cp -r data/osk "$dest/data/"
 # The default controls: packaging/input.ini (the working copy, input.ini, is the developer's and is not in git).
 cp packaging/input.ini "$dest/input.ini"
 cp run.py LICENSE LICENSE-GPL-2.0 README.md "$dest/"
@@ -127,7 +129,7 @@ mine=(--needle "$PWD/" --needle "$HOME/")
 binaries=("$dest/LBPPC" "$dest/bin/LBPPC-Game" "$dest/bin/gpu/libbbgpu.so" "$dest/bin/bb-gpu-capabilities")
 texts=()
 while IFS= read -r -d '' f; do texts+=("$f"); done < <(
-    find "$dest/run.py" "$dest/scripts" "$dest/tools" "$dest/docs" "$dest"/*.md "$dest"/*.ini "$dest/VERSION" \
+    find "$dest/run.py" "$dest/scripts" "$dest/tools" "$dest/docs" "$dest/data" "$dest"/*.md "$dest"/*.ini "$dest/VERSION" \
          -type f -print0 2>/dev/null)
 scan() { out/pyenv-linux/bin/python packaging/scan_local_paths.py "$@"; }
 if ! { scan "${mine[@]}" "${binaries[@]}" && scan "${mine[@]}" "${texts[@]}"; } > out/path-scan.txt; then

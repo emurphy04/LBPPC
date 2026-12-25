@@ -3,10 +3,12 @@
 #include "lbppc_upscaling.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
 #include <set>
 #include <string>
 #include <string_view>
@@ -76,6 +78,7 @@ constexpr Readout Switches[] = {
     {"bug_report", &Values::bug_report},
     {"report_picture", &Values::report_picture},
     {"save_chooser", &Values::save_chooser},
+    {"word_suggestions", &Values::word_suggestions}, // lbppc (rexyness/LBPPC#11): the on-screen keyboard
 };
 
 /// lbp3 (merge M-R8): whole-number keys with their range (out-of-range values are clamped).
@@ -126,6 +129,10 @@ bool Set(Values& v, const std::string& key, const std::string& value) {
     }
     if (key == "mouse_create_speed") {
         v.mouse_create_speed = Clamp(f, 0.25f, 4.0f);
+        return true;
+    }
+    if (key == "osk_place_x" || key == "osk_place_y") { // lbppc: the on-screen keyboard's last place
+        (key == "osk_place_x" ? v.osk_place_x : v.osk_place_y) = std::isfinite(f) && f >= 0.0f ? std::min(f, 1.0f) : -1.0f;
         return true;
     }
     for (const IntKey& entry : IntKeys) { // merge M-R8
@@ -710,6 +717,9 @@ std::vector<std::string> ReadLines(const char* path) {
 } // namespace
 
 void Save() {
+    // The present thread (the keyboard's settings) and the window thread (the menu closing) both save.
+    static std::mutex save_mutex;
+    std::scoped_lock save_lock{save_mutex};
     // lbppc (merge step G2): keys this file does not write (LittleBigPlanet 3 PC's, imported from lbp3.ini, which
     // their features read as they arrive; or ones a newer version wrote) are kept after ours, not dropped.
     const std::vector<std::string> before = ReadLines(Path());
@@ -794,6 +804,9 @@ void SaveOwn() {
         std::fprintf(file, "%s=%d\n", readout.key, int((v.*readout.member).load()));
     }
     std::fprintf(file, "mouse_create_speed=%.2f\nmenu_tab=%d\n", v.mouse_create_speed.load(), v.menu_tab.load());
+    if (v.osk_place_x >= 0.0f && v.osk_place_y >= 0.0f) { // lbppc: the on-screen keyboard was moved once
+        std::fprintf(file, "osk_place_x=%.4f\nosk_place_y=%.4f\n", v.osk_place_x.load(), v.osk_place_y.load());
+    }
     for (const IntKey& entry : IntKeys) { // merge M-R8
         std::fprintf(file, "%s=%d\n", entry.key, (v.*entry.member).load());
     }
