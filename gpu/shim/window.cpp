@@ -220,6 +220,14 @@ void PublishDisplays(SDL_Window* window) {
     Lbp3Display::Publish(std::move(state));
 }
 
+// lbppc: where the window was and its size in pixels the last time it left windowed mode, so going back puts it there
+// again (Alt+Enter or the menu). Not kept when it was on another monitor or the menu chose another size meanwhile.
+struct WindowedPlace {
+    bool valid = false, maximized = false;
+    SDL_DisplayID display = 0;
+    int x = 0, y = 0, width = 0, height = 0;
+} g_windowed_place;
+
 // lbp3 (merge M-R6; their Display tab, window.cpp ApplyDisplay): the menu's window mode and windowed size, live.
 // merge M-R8: and the monitor and exclusive fullscreen mode (their ApplyDisplay's rules: off fullscreen before a move,
 // centred on the chosen monitor; the closest exclusive mode SDL has, else the desktop's).
@@ -237,6 +245,21 @@ void ApplyDisplay(SDL_Window* window) {
                                       ? ids[std::clamp(s.monitor.load(), 0, int(ids.size()) - 1)]
                                       : SDL_GetDisplayForWindow(window);
     const bool display_changes = display && SDL_GetDisplayForWindow(window) != display;
+    if (mode != 0 && !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)) { // lbppc: leaving windowed mode
+        auto& place = g_windowed_place;
+        place.maximized = (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0;
+        place.display = SDL_GetDisplayForWindow(window);
+        place.valid = SDL_GetWindowPosition(window, &place.x, &place.y);
+        if (!place.maximized) { // a size dragged by hand counts (a maximized window gets its old size back first)
+            SDL_GetWindowSizeInPixels(window, &place.width, &place.height);
+            if (place.width > 0 && place.height > 0) {
+                s.windowed_width = place.width;
+                s.windowed_height = place.height;
+            }
+        }
+        place.width = s.windowed_width;
+        place.height = s.windowed_height;
+    }
     if ((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) && (mode == 0 || display_changes)) {
         SDL_SetWindowFullscreen(window, false);
         SDL_SyncWindow(window);
@@ -287,14 +310,29 @@ void ApplyDisplay(SDL_Window* window) {
                                   std::max(1, int(std::lround(double(lh) * h / ph))));
                 SDL_SyncWindow(window);
             }
+            // lbppc: back where it was before fullscreen, when that is still this monitor and size. A maximized window
+            // is maximized again (its place before that isn't known: centred, as before, for when it's restored).
+            auto& place = g_windowed_place;
+            const bool back = place.valid && place.display == SDL_GetDisplayForWindow(window) &&
+                              place.width == s.windowed_width && place.height == s.windowed_height;
+            const bool maximize = back && place.maximized;
+            if (back && !maximize) {
+                SDL_SetWindowPosition(window, place.x, place.y);
+                SDL_SyncWindow(window);
+            }
+            place.valid = false;
             // Centred in the work area, title bar included (SDL centres the client area).
-            if (!Lbp3WindowFit::CenterInWorkArea(NativeHandle(window))) {
+            if (!(back && !maximize) && !Lbp3WindowFit::CenterInWorkArea(NativeHandle(window))) {
                 SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED_DISPLAY(display),
                                       SDL_WINDOWPOS_CENTERED_DISPLAY(display));
             }
+            if (maximize) {
+                SDL_MaximizeWindow(window);
+                SDL_SyncWindow(window);
+            }
             // The size the window really has is the windowed size from now on (as dragging its edge).
             SDL_GetWindowSizeInPixels(window, &pw, &ph);
-            if (pw > 0 && ph > 0) {
+            if (pw > 0 && ph > 0 && !maximize) {
                 s.windowed_width = pw;
                 s.windowed_height = ph;
             }
