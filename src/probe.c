@@ -2159,11 +2159,14 @@ static void frame_skip_install(void) {
     if (!net_hook_call(s,FRAME_SKIP_SITE,FRAME_KEEP,(void *)frame_skip_hook))
         printf("Online: frames skipped during a load are not decoded (unexpected game code)\n");
 }
-/* lbppc: online play runs both players' worlds in lockstep and compares them ("The game diverged"). rcpps and rsqrtps
- * are approximations whose results differ between CPU makers, harmless on a console where every machine is alike:
- * online, each site in the game and its spu.prx (exact_math_sites.inc, CUSA00473 1.28; checked first, else nothing
- * changes) jumps to a stub computing 1/x or 1/sqrt(x) exactly. dpps goes the same way, as a fixed sequence of additions.
- * LBPPC_EXACT_MATH=0 leaves them, =1 applies them offline too. */
+/* lbppc: rcpps and rsqrtps are approximations whose results differ between CPU makers and generations, harmless on a
+ * console where every machine is alike. Each site in the game and its spu.prx (exact_math_sites.inc, CUSA00473 1.28;
+ * checked first, else nothing changes) jumps to a stub computing 1/x or 1/sqrt(x) exactly. dpps goes the same way, as a
+ * fixed sequence of additions. Online play needs them (both players' worlds step in lockstep and are compared, "The
+ * game diverged"), and offline the game's scripts need them too: with the CPU's own approximations a cutscene can wait
+ * forever for a step that never comes. On Intel the story's intro cutscene (c01_intro) stopped after Newton's line
+ * cs01_100; on an AMD Ryzen 7 7800X3D short cutscenes in Stitchem Manor stopped the same way until the player signed
+ * in online, which turned these on. So they are on everywhere; LBPPC_EXACT_MATH=0 leaves the game's own instructions. */
 static const struct { uint32_t offset; uint8_t site_length, moved, rip_at, rip_next; } exact_math_sites[]={
 #include "exact_math_sites.inc"
 };
@@ -2202,8 +2205,8 @@ static unsigned char *exact_dpps(unsigned char *o,const unsigned char *site) {
     return o;
 }
 static void exact_math_install(void) {
-    const char *setting=getenv("LBPPC_EXACT_MATH"), *online=getenv("BB_ONLINE");
-    if (setting ? setting[0]=='0' : !(online && online[0]=='1')) return;
+    const char *setting=getenv("LBPPC_EXACT_MATH");
+    if (setting && setting[0]=='0') { printf("Exact math: off (LBPPC_EXACT_MATH=0)\n"); return; }
     const size_t count=sizeof(exact_math_sites)/sizeof(*exact_math_sites);
     for (size_t i=0;i<count;++i) {
         const unsigned char *site=image+exact_math_sites[i].offset;
@@ -2291,7 +2294,7 @@ static void exact_math_install(void) {
         for (unsigned k=5;k<moved;++k) site[k]=0x90;
         VirtualProtect(site,moved,old,&old);
     }
-    printf("Online: exact math at %zu sites, %zu blocks of stubs\n",count,chunks);
+    printf("Exact math: at %zu sites, %zu blocks of stubs (LBPPC_EXACT_MATH=0 off)\n",count,chunks);
 }
 static void hooks_install(const char *spec) {
     if (!spec || !*spec) return;

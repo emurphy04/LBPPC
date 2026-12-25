@@ -402,13 +402,6 @@ def main(argv):
         except OSError as error:
             print(f'Settings: lbp3.ini not imported: {error}', flush=True)
     env = dict(os.environ)
-    # rcpps/rsqrtps/dpps computed exactly offline too (LBPPC_EXACT_MATH, probe.c), as online, on CPUs other than
-    # AMD's: their approximations differ between CPU makers, and the game was made on the PS4's AMD one. On an Intel
-    # CPU the story's intro cutscene (c01_intro) stopped for good after Newton's line cs01_100: a scripted step that
-    # never came. LBPPC_EXACT_MATH=0 turns it off, =1 on whatever the CPU.
-    cpu = f"{os.environ.get('PROCESSOR_IDENTIFIER', '')} {platform.processor()} {cpu_info().get('vendor_id', '')}"
-    if 'AuthenticAMD' not in cpu and 'AMD' not in cpu.split():
-        env.setdefault('LBPPC_EXACT_MATH', '1')
     # Where link_modules.py put spu.prx (out/link.json): the 60 fps code from LittleBigPlanet 3 PC names spu.prx addresses
     # of its own link order, made module-relative with this (runtime_lbp3_60fps.c SPUADDR, docs/merge/CLASH.md).
     try:
