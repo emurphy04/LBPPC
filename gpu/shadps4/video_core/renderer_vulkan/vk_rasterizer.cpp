@@ -2956,6 +2956,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     UpdateDynamicState(pipeline, is_indexed);
     MarkPass(pipeline, state);
     scheduler.BeginRendering(state);
+    ClearMovieBars(state);
     DREC_MARK(7);
 
     const auto& vs_info = pipeline->GetStage(Shader::SwStage::Vertex);
@@ -3278,6 +3279,7 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     UpdateDynamicState(pipeline, is_indexed);
     MarkPass(pipeline, state);
     scheduler.BeginRendering(state);
+    ClearMovieBars(state);
 
     ASSERT(stride == (is_indexed ? sizeof(VkDrawIndexedIndirectCommand)
                                  : sizeof(VkDrawIndirectCommand)));
@@ -6859,7 +6861,71 @@ void Rasterizer::UnmapMemory(VAddr addr, u64 size) {
     }
 }
 
+// lbppc: the bars beside a movie frame drawn in its 16:9 area (UpdateViewportScissorState) are cleared black: the
+// game draws the movie over the whole screen and clears nothing else there.
+void Rasterizer::ClearMovieBars(const RenderState& state) {
+    if (!movie_bars_set) {
+        return;
+    }
+    movie_bars_set = false;
+    if (state.num_color_attachments == 0) {
+        return;
+    }
+    std::array<vk::ClearRect, 2> rects{};
+    u32 count = 0;
+    for (const auto& bar : movie_bars) {
+        vk::Rect2D r = bar;
+        if (u32(r.offset.x) >= state.width || u32(r.offset.y) >= state.height) {
+            continue;
+        }
+        r.extent.width = std::min<u32>(r.extent.width, state.width - u32(r.offset.x));
+        r.extent.height = std::min<u32>(r.extent.height, state.height - u32(r.offset.y));
+        if (r.extent.width && r.extent.height) {
+            rects[count++] = vk::ClearRect{r, 0, 1};
+        }
+    }
+    if (!count) {
+        return;
+    }
+    scheduler.Record([rects, count](vk::CommandBuffer cmdbuf) {
+        const vk::ClearAttachment black{vk::ImageAspectFlagBits::eColor, 0,
+                                        vk::ClearValue{vk::ClearColorValue{std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f}}}};
+        cmdbuf.clearAttachments(black, vk::ArrayProxy<const vk::ClearRect>(count, rects.data()));
+    });
+}
+
 void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool is_indexed) const {
+    // lbppc: movies (Bink: the logos, the intro) are drawn over the whole screen, so on a screen wider than 16:9
+    // they came out stretched. A movie frame drawn with no 3D scene in the frame goes into a centred 16:9 area
+    // instead (UpdateViewportScissorState); the subtitles over it keep the full width. Cutscenes drawn in 3D and
+    // videos shown inside a level have the scene in their frame and are left alone. LBPPC_MOVIE_PILLARBOX=0 turns it off.
+    {
+        static const bool on = [] {
+            const char* env = std::getenv("LBPPC_MOVIE_PILLARBOX");
+            return !(env && env[0] == '0');
+        }();
+        static const std::vector<u64> extra = F83HexList(std::getenv("LBPPC_MOVIE_PS"));
+        static const bool log = std::getenv("LBPPC_MOVIE_PS_LOG") != nullptr;
+        const auto* ps = pipeline ? pipeline->GetStages()[u32(Shader::SwStage::Fragment)] : nullptr;
+        movie_pillarbox_draw = false;
+        if (ps && !scene_drawn) {
+            const u64 hash = ps->pgm_hash;
+            // The game's movie pixel shader (Bink frames, CUSA00473 1.28); LBPPC_MOVIE_PS=<hex,...> adds others.
+            constexpr u64 bink_ps = 0x7af25469640e1c33ull;
+            const bool movie = hash == bink_ps || std::find(extra.begin(), extra.end(), hash) != extra.end();
+            movie_pillarbox_draw = on && movie;
+            if (log) {
+                static std::vector<u64> seen;
+                if (seen.size() < 256 && std::find(seen.begin(), seen.end(), hash) == seen.end()) {
+                    seen.push_back(hash);
+                    const auto& vp = Regs().viewports[0];
+                    std::printf("Movie PS log: ps %016llx viewport %.0fx%.0f at %.0f,%.0f clip %s\n",
+                                (unsigned long long)hash, vp.xscale * 2, vp.yscale * 2, vp.xoffset,
+                                vp.yoffset, Regs().IsClipDisabled() ? "off" : "on");
+                }
+            }
+        }
+    }
     UpdateViewportScissorState();
     UpdateDepthStencilState();
     UpdatePrimitiveState(is_indexed);
@@ -6989,6 +7055,21 @@ void Rasterizer::UpdateViewportScissorState() const {
             viewport.y = (yoffset - yscale) * target_scale[1] + draw_jitter[1];
             viewport.width = xscale * 2.0f * target_scale[0];
             viewport.height = yscale * 2.0f * target_scale[1];
+            // lbppc: a movie frame on a wide screen: the centred 16:9 part of the viewport.
+            if (movie_pillarbox_draw && i == 0 &&
+                viewport.width * 9.0f > std::abs(viewport.height) * 16.0f + 9.0f) {
+                const float width = std::abs(viewport.height) * 16.0f / 9.0f;
+                const float left = viewport.x, right = viewport.x + viewport.width;
+                viewport.x += (viewport.width - width) * 0.5f;
+                viewport.width = width;
+                const s32 top = s32(std::lround(std::min(viewport.y, viewport.y + viewport.height)));
+                const u32 height = u32(std::lround(std::abs(viewport.height)));
+                const s32 x0 = s32(std::lround(left)), x1 = s32(std::lround(viewport.x));
+                const s32 x2 = s32(std::lround(viewport.x + width)), x3 = s32(std::lround(right));
+                movie_bars[0] = vk::Rect2D{{std::max(x0, 0), std::max(top, 0)}, {u32(std::max(x1 - std::max(x0, 0), 0)), height}};
+                movie_bars[1] = vk::Rect2D{{std::max(x2, 0), std::max(top, 0)}, {u32(std::max(x3 - std::max(x2, 0), 0)), height}};
+                movie_bars_set = true;
+            }
         }
 
         viewports.push_back(viewport);
