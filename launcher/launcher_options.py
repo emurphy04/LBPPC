@@ -109,6 +109,7 @@ IN_GAME_ONLY = {
     'bloom': 'a picture switch next to the upscaler (Insert > Display)',
     'async_shaders': 'a compiler switch from before 0.2.0; the Debug page has Background shader builds',
     'dlss_model': 'a DLSS detail (Insert > Display)',
+    'create_limit': 'only matters while building in Create mode (Insert > Game)',
 }
 
 

@@ -67,6 +67,7 @@ const char* const DisplayModes[] = {"Windowed", "Borderless", "Exclusive fullscr
 const char* const Corners[] = {"Top left", "Top right", "Bottom left", "Bottom right"};
 const char* const Layouts[] = {"One line", "One item per line"};
 const char* const Looks[] = {"LBPPC", "Blueprint", "Plain", "Craft"};
+const char* const CreateLimits[] = {"Normal", "150%"};
 const char* const FrameRates[] = {"30 (original)", "60", "120", "Match display (240)", "Unlimited", "Custom"};
 const char* const FrameGens[] = {"Off", "FSR 3.1 (any GPU)", "DLSS (NVIDIA RTX 40/50)"};
 const char* const Players[] = {"Automatic", "Controller 1 (DualSense)", "Controller 2 (Xbox Wireless Controller)"};
@@ -84,7 +85,7 @@ Kind KindOf(MenuRows::Id id) {
     case CustomLimit: case Multiplier: case MotionSensitivity: case MouseCreateSpeed: case CounterSize:
     case CounterOpacity:
         return Slider;
-    case DisplayMode: case CounterCorner: case CounterLayout: case MenuLook:
+    case DisplayMode: case CounterCorner: case CounterLayout: case MenuLook: case CreateLimit:
         return Stepper;
     case ButtonMapping: case ResetMapping: case TrophyList: case EffectCapture: case BugReport:
         return Button;
@@ -102,6 +103,7 @@ Choices ChoicesOf(MenuRows::Id id) {
     case CounterCorner: return {Corners, 4};
     case CounterLayout: return {Layouts, 2};
     case MenuLook: return {Looks, 4};
+    case CreateLimit: return {CreateLimits, 2};
     case FrameRate: return {FrameRates, 6};
     case FrameGen: return {FrameGens, 3};
     case PlayerController: case KeyboardPlayer: return {Players, 3};

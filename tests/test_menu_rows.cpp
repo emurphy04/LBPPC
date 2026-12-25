@@ -279,6 +279,42 @@ static void Vsync() {
     std::remove(path);
 }
 
+// lbppc: Create mode limit (lbppc.ini create_limit): normal without a line, only the two choices, kept by a Save, a change
+// waits for a restart, greyed online and with LBPPC_LEVEL_LIMITS.
+static void CreateLimit() {
+    namespace S = BbSettings;
+    const char* path = "menu-rows-create-limit.ini";
+    SetEnv("BB_CONFIG", path);
+    auto& v = S::Get();
+    std::remove(path);
+    S::Load();
+    assert(v.create_limit == 100 && v.startup_create_limit == 100 && !S::CreateLimitNeedsRestart());
+    v.create_limit = S::CreateLimitMore;
+    assert(S::CreateLimitNeedsRestart() && v.startup_create_limit == 100);
+    S::Save();
+    assert(Read(path).find("create_limit=150\n") != std::string::npos);
+    S::Load();
+    assert(v.create_limit == 150 && v.startup_create_limit == 150 && !S::CreateLimitNeedsRestart());
+    for (const auto& [text, limit] : {std::pair{"400", 150}, {"149", 100}, {"0", 100}, {"-5", 100}, {"x", 100}}) {
+        std::ofstream(path) << "create_limit=" << text << "\n";
+        S::Load();
+        assert(v.create_limit == limit);
+    }
+    std::remove(path);
+    v.create_limit = 100;
+    v.startup_create_limit = 100;
+
+    R::Values r;
+    assert(R::StatusOf(R::CreateLimit, r).state == R::State::AfterRestart && R::RestartNote(r).empty());
+    r.create_limit_restart = true;
+    assert(R::RestartNote(r).find("Create mode limit") != std::string::npos);
+    r.online = true;
+    assert(R::StatusOf(R::CreateLimit, r).state == R::State::Greyed && R::RestartNote(r).empty());
+    r.online = false;
+    r.create_limit_fixed = true;
+    assert(R::StatusOf(R::CreateLimit, r).text.find("LBPPC_LEVEL_LIMITS") != std::string::npos);
+}
+
 int main() {
     Table();
     States();
@@ -286,6 +322,7 @@ int main() {
     Controller();
     MenuLookMove();
     Vsync();
+    CreateLimit();
     std::printf("menu-rows-test: all passed\n");
     return 0;
 }

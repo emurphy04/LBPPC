@@ -189,6 +189,10 @@ struct Values {
     /// lbppc: V-Sync (lbppc.ini vsync, the menu's Display page; live: the swapchain is recreated with the new present
     /// mode). On: Mailbox (no tearing, as before this setting), Off: Immediate. PresentMode() has the rules that win.
     std::atomic<bool> vsync{true};
+    /// lbppc: Create mode's limits (the thermometer) in percent of the game's own: CreateLimitNormal or CreateLimitMore.
+    /// lbppc.ini create_limit; src/probe.c reads it once at the start (level_limits_install), so a change waits for a
+    /// restart. Offline only.
+    std::atomic<int> create_limit{100};
     /// lbp3: pipelines compiled on their async compiler (vk_async_compiler.h). lbppc.ini async_shaders.
     std::atomic<bool> async_shaders{true};
 
@@ -297,6 +301,7 @@ struct Values {
     std::atomic<int> display_applied{0};
 
     /// Startup settings for the explicit BB_RENDER_RES compatibility patch only.
+    int startup_create_limit = 100; ///< lbppc: the session's create_limit
     int startup_preset = NativeAA;
     int startup_upscaler = UpscalerFsr3;
     bool startup_object_motion = true;
@@ -342,6 +347,11 @@ bool FrameRateOnline();
 std::string PresentMode();
 /// Why the V-Sync switch cannot change in this session (VRR, BB_PRESENT_MODE), or nullptr when it can.
 const char* VsyncFixed();
+/// lbppc: the two create_limit choices. 150% is what the game's collision step has room for (src/probe.c,
+/// METER_MAX_SHAPES); other values in the file: 150 and up is 150, the rest normal.
+constexpr int CreateLimitNormal = 100, CreateLimitMore = 150;
+/// create_limit was changed since the start: it applies after a restart.
+bool CreateLimitNeedsRestart();
 /// Whether the picture waits for the display (every present mode but Immediate).
 bool VsyncOn();
 /// lbp3 (merge M-R6): lbppc.ini trophies, unless LBPPC_TROPHIES=0 turned them off for this session.
