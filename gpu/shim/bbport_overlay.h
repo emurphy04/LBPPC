@@ -24,7 +24,7 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count);
 
 /// Window thread, for every SDL event: true when the menu consumed it.
 bool HandleEvent(const SDL_Event& event);
-/// Turns SDL text input on while the menu edits a value (window thread, once per poll).
+/// Turns SDL text input on while the menu edits a value or the on-screen keyboard is up (window thread, once per poll).
 void UpdateTextInput(SDL_Window* window);
 
 /// Whether anything is drawn this frame (menu open or FPS counter on).
@@ -38,8 +38,15 @@ void NotePresent();
 /// lbppc: every frame the game itself finishes (its flip, GPU thread), for the graph of game frames.
 void NoteGameFrame();
 
-/// The menu is open or a text entry is shown: the game's input is held neutral.
+/// The menu is open or the on-screen keyboard is up: the game's input is held neutral. No lock (the pad thread asks it
+/// under its own).
 bool CapturesInput();
+/// rexyness/LBPPC#11: the on-screen keyboard (osk_overlay.h) is up; and with no menu over it. Any thread, no lock.
+bool KeyboardUp();
+bool KeyboardOnTop();
+/// Window thread: a mouse event the Create-mode mouse must not see: the keyboard is up, or it is the release of the
+/// click that closed it.
+bool KeyboardHasMouse(const SDL_Event& event);
 
 /// lbp3 (merge M-R6; the menu file, window.cpp): 1 opens the menu, 0 closes it, -1 toggles.
 void SetMenuOpen(int open);
@@ -67,10 +74,6 @@ bool ChoiceActive();
 
 /// lbp3 (merge M-R8; their bug report toast): window thread, F12 / the About page's button: a report was asked for.
 void RequestBugReport(const char* trigger);
-
-/// Window thread: the game's text dialog (sceImeDialog). Shown as a box on screen until
-/// `active` is false; typing goes to the window (sdl_window), the box only displays it.
-void SetTextEntry(bool active, const std::string& prompt, const std::string& text);
 
 /// Any thread: an amber banner at the top of the screen for ten seconds: `headline` in the
 /// highlight colour, a bar filled to `used_fraction` (0..1; negative draws no bar) and `detail`
