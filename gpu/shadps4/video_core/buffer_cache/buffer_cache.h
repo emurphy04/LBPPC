@@ -97,9 +97,11 @@ public:
     /// Flushes any GPU modified buffer in the logical page range back to CPU memory.
     void ReadMemory(VAddr device_addr, u64 size, bool is_write = false, bool assume_locks = false);
 
-    /// Copies the pages of the range that are current in the GPU (GPU-modified and not CPU-modified
-    /// since) back to CPU memory, and marks them clean. Returns the bytes copied. Used by
-    /// lbppc_fluid_cpu.cpp to make a buffer the CPU will read match what the GPU would have read.
+    /// lbppc: copies back exactly the pages of [addr, addr + size) that the GPU wrote and the CPU
+    /// hasn't written since, waiting for the GPU. Unlike ReadMemory there is no 512 KB window and no
+    /// page the CPU rewrote after the GPU's binding (its guest copy is the newer one), so it never puts
+    /// older data over guest writes. For the fluid steps run on the CPU (lbppc_fluid_cpu.cpp); GPU
+    /// side only (the command or recording thread). Returns the bytes copied.
     u64 DownloadGpuOnly(VAddr device_addr, u64 size);
 
     /// Finds a buffer for the specified region.

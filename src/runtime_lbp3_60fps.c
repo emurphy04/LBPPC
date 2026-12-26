@@ -487,6 +487,34 @@ static uint32_t sim_frame(uint64_t game) { /* PWorld+0x414 Game.SimFrame */
     const uint64_t w = world_of(game);
     return w ? RD32(w + 0x414) : 0;
 }
+/* ---- lbppc: FREERING (LBP3_FREERING=0 off, default on in every mode): the last FR_N frees of the game's heap ----
+ * The game's free 0x16ad0(heap, bucket, ptr) (6516 callers + the thunk 0x14f20 = free(ptr)) and its twin 0x16e00 (1577 callers)
+ * enter through a jump at their first 5 bytes (test rdx, rdx; je ret) to lbp3_free_hook_a/b: ptr and the caller go into a ring
+ * (one atomic add and three stores per free, any thread), then the game's code from +5 runs as before. Used by the fault report
+ * (probe.c: a register pointing into a block freed lately is named with its caller, runtime_lbp3_free_lookup) and by TEARDOWN
+ * (frees per pass). Tickets #122/#124/#130/#137. */
+enum { FR_N = 1 << 16 };
+typedef struct { uint64_t ptr, ret, seq; } FrEntry;
+static FrEntry fr_ring[FR_N];
+static volatile uint64_t fr_seq; /* frees so far */
+static int fr_on;
+static uint64_t fr_pass_max, fr_win_start, fr_pass_start; /* statistics: most frees in one pass, frees at the 5 s window's start / this pass's start */
+/* ---- lbppc: TEARDOWN (LBP3_60FPS_TEARDOWN_FLUSH=0 off = the old behaviour; default on). Records of guest objects that outlive the
+ * logic between them and their write (UI60 window -> 0xbc16, real frame -> the next pass's extra frames: poses, delay journal, carries,
+ * frontend things, ...) are dropped, with every pending "put the game's value back" discarded, at the first sign that the level or
+ * its UI went away: the world / level pointer or the level's loaded state changed, a loading screen flipped, the main loop paused
+ * (> 250 ms between passes: the pass counters the records rely on do not advance while a level loads), or the game freed more than
+ * LBP3_60FPS_TEARDOWN_FREES blocks (FREERING) since the records were made. Checked at the pass start (before any extra frame
+ * writes), at the UI60 window close and at 0xbc16 (before the restores). One "TEARDOWN:" log line per flush. */
+static int tf_on = 1; static uint64_t tf_mass = 20000;
+static void teardown_check_prep(uint64_t game);
+static int teardown_check_end(uint64_t game);
+static int teardown_check_window(void);
+static volatile uint32_t tf_load_flips; /* loading-screen flips (lbp3_paced_flip), any mode */
+static unsigned tf_flushes, tf_in_pass; /* flushes so far; of them inside a pass (UI60 window close or 0xbc16) */
+static int comp_bounds; /* lbppc: COMPBOUNDS (defined with comp_field_ok) */
+static unsigned fe_sets_dead; /* lbppc: (defined with fe_sets_restore) */
+static unsigned comp_oob_words, comp_oob_array; /* lbppc: COMPBOUNDS: words the old whitelist would have blended beyond the object; of them at the next block's +0x50..+0x5f */
 
 /* ---- camera interpolation ---- */
 typedef struct { float x, y, z, w; } Quat;
@@ -1802,7 +1830,6 @@ static int in_extra_frame;
  * frame (RenderPrep to its flip), 0 elsewhere (simulation, logic).
  * LBP3_60FPS_CALLS=<site>,...: diagnostics, guest calls (rel32 call sites) per pass and phase. */
 static volatile uint8_t *call_phase;
-
 /* lbppc: FLUID60, the fire, gas and smoke with extra frames (LBPPC_60FPS_FLUID=0 off).
  * The fluid system 0x451f60 runs inside the scene draw (0x42dd60 calls it at 0x42de1d), so every extra frame stepped the
  * simulation again: the smoke and flames moved 2x too fast at 60 fps and 3-5x at 120-240. The extra frame skips the call
@@ -1810,7 +1837,7 @@ static volatile uint8_t *call_phase;
  * 0 drew a haze). The simulation steps once per pass at every frame rate.
  * The extra frames then draw the last real frame's fluid data. The fluid system allocates it every present from the
  * frame's transient allocator (0x414b00 at 0x452075: the gas particle buffer, count x 32 bytes used; at 0x4520be: five
- * 0xa0000 buffers of 16-bit index lists, (count x 5 + 63) & ~63 entries each) and hands it to the draw passes (0x4537f0,
+ * 0xa0000 buffers of 16-bit index lists, (count x 5 + 63) & ~63 entries written each, count x 5 drawn) and hands it to the draw passes (0x4537f0,
  * 0x453a90, 0x4547c0 -> 0x4536c0) only through globals: the count 0x133d1bc, the buffer's 32-bit offset 0x133d1c0
  * (pointer - allocator base + [allocator+8], mapped back by 0x57b80), the table 0x133b470 (5 x {0, offset, pointer}),
  * and the previous call's copies 0x133d1c4/c8 and 0x133b4c0 (the depth pass). The allocator hands that memory to a later
@@ -1833,6 +1860,8 @@ static uint32_t fl_count, fl_gsize, fl_tsize;
 static unsigned char *fl_copy;
 static size_t fl_copy_cap;
 static unsigned fl_homes, fl_fails, fl_late;
+static unsigned fl_real_n, fl_copy_n;   /* real frames noted; the one fl_copy was taken in */
+static uint32_t fl_copy_count;          /* the particle count of fl_copy */
 typedef ABI uint64_t (*FlAllocFn)(uint64_t allocator, uint64_t size, uint64_t align, uint64_t reserve);
 #ifdef _WIN32
 uint32_t runtime_thread_tcb_offset(void); /* runtime_thread.c: the TEB TLS slot holding the guest thread pointer */
@@ -1860,6 +1889,7 @@ static uint64_t fl_allocator(void) {
 /* After a real frame's fluid system: where its draw data is (its jobs may still be running). */
 static void fl_note(void) {
     fl_noted = fl_copied = 0;
+    ++fl_real_n;
     const uint32_t count = RD32(GADDR(FL_COUNT)), off = RD32(GADDR(FL_OFF));
     const uint64_t t0 = RD64(GADDR(FL_TABLE + 8)), a = fl_allocator();
     if (!count || count > FL_MAX_COUNT || t0 < FL_GAS_ALLOC + 0x10000 || RD32(GADDR(FL_TABLE + 4)) - off != FL_GAS_ALLOC) return;
@@ -1877,19 +1907,34 @@ static void fl_note(void) {
 static void fl_take_copy(void) {
     if (!fl_noted || fl_copied) return;
     fl_noted = 0;
-    if (fl_label >= 0x10000 && RD32(fl_label) != 1) { /* its fluid jobs: done long before here in tests; wait <= 30 ms */
+    /* Its fluid jobs: done long before here in tests. This runs on the game's main thread, so the wait is short; when
+     * they are late the extra frames draw the previous real frame's copy (if it is that recent: its data is complete,
+     * its count and tables match), else they draw what the globals point at, as without FLUID60's copy. */
+    if (fl_label >= 0x10000 && RD32(fl_label) != 1) {
         const double t0 = now_ms();
-        while (RD32(fl_label) != 1 && now_ms() - t0 < 30.0) FL_YIELD();
-        if (RD32(fl_label) != 1) { if (++fl_late <= 3) printf("LBPPC FLUID60: the fluid jobs did not finish in 30 ms: not copied%c", 10); return; }
+        while (RD32(fl_label) != 1 && now_ms() - t0 < 4.0) FL_YIELD();
+        if (RD32(fl_label) != 1) {
+            const int reuse = fl_copy && fl_copy_n + 1 == fl_real_n;
+            if (reuse) { fl_count = fl_copy_count; fl_copied = 1; }
+            if (++fl_late <= 3)
+                printf("LBPPC FLUID60: the fluid jobs did not finish in 4 ms: %s%c",
+                       reuse ? "the extra frames draw the previous frame's copy" : "not copied", 10);
+            return;
+        }
     }
     const uint32_t gsize = (fl_count * 32 + 0x7f) & ~0x7fu;          /* count x 32-byte particles */
-    const uint32_t tsize = (fl_count * 64 + 0xff) & ~0xffu;          /* > (count x 5 + 63) 16-bit indices */
+    /* Each index table: the jobs 0x451b66.. write (count x 5 + 63) & ~63 16-bit entries; the draw (0x4536c0, 16-bit
+     * index size) reads count x 5. Rounded to 0x100 so the tables keep their alignment in the copy, and never more than
+     * one table's 0xa0000 (the last table ends the game's 0x320000 allocation). */
+    uint32_t tsize = ((((fl_count * 5 + 63) & ~63u) * 2) + 0xff) & ~0xffu;
+    if (tsize > FL_TABLE_STRIDE) tsize = FL_TABLE_STRIDE;
     const size_t need = gsize + (size_t)FL_TABLE_N * tsize;
     if (fl_copy_cap < need) { free(fl_copy); fl_copy = malloc(need); fl_copy_cap = fl_copy ? need : 0; }
     if (!fl_copy) return;
     memcpy(fl_copy, (const void *)(uintptr_t)fl_src_gas, gsize);
     for (int k = 0; k < FL_TABLE_N; ++k) memcpy(fl_copy + gsize + (size_t)k * tsize, (const void *)(uintptr_t)fl_src_tab[k], tsize);
     fl_gsize = gsize; fl_tsize = tsize; fl_copied = 1;
+    fl_copy_count = fl_count; fl_copy_n = fl_real_n;
 }
 /* The copy into this present's transient memory, the globals (current and previous) pointed at it. */
 static void fl_rehome(void) {
@@ -2359,6 +2404,15 @@ static void stats_tick(uint64_t game) {
                    vr_up_lock, vr_lock_q * 30.0, vr_free_downs, vr_releases, 10);
             vr_free_downs = vr_releases = 0;
             memset(vr_cnt, 0, sizeof(vr_cnt)); vr_aborts = vr_downs = vr_ups = vr_late_frames = vr_frames = vr_singles = 0; vr_late_sum = vr_late_max = vr_f_max = vr_f_win = vr_f_n = 0.0; dj_applied = dj_skipped = 0;
+        }
+        if (fr_on) { /* lbppc: FREERING / TEARDOWN */
+            static unsigned tf_seen;
+            const unsigned tf_now = tf_flushes;
+            printf("LBP3 60fps: FREERING: %llu game frees in this window, at most %llu in one pass; TEARDOWN flushes %u (%u in all, %u inside a pass); "
+                   "frontend script sets not restored (thing gone) %u; COMPBOUNDS: component words not blended beyond the object %u (%u at the next block's +0x50..+0x5f)%c",
+                   (unsigned long long)(fr_seq - fr_win_start), (unsigned long long)fr_pass_max, tf_now - tf_seen, tf_now, tf_in_pass, fe_sets_dead,
+                   comp_oob_words, comp_oob_array, 10);
+            tf_seen = tf_now; fr_win_start = fr_seq; fr_pass_max = 0;
         }
         if (memq_fast || memq_slow) {
             printf("LBP3 60fps: MEMQ: readable checks %u from the guest map, %u by VirtualQuery (%.2f ms)%c", memq_fast, memq_slow, memq_slow_ms, 10);
@@ -6183,8 +6237,19 @@ static void fe_sets_mid(int interpolate) {
     fe_sets_mod = out > 0;
 }
 static FeSet fe_sets_x[64]; static int fe_nsets_x, fe_sets_x_mod; /* lbp3: F94: for the extra frames of the next pass */
+static unsigned fe_sets_dead; /* lbppc: script-set frontend things gone by 0xbc16 (not restored) */
 static void fe_sets_restore(void) {
-    for (int k = 0; k < fe_nsets; ++k) ((PposSetFn)GADDR(G_PPOS_SET_WORLD))(fe_sets[k].ppos, &fe_sets[k].now, 0, 0);
+    for (int k = 0; k < fe_nsets; ++k) {
+        /* lbppc: TEARDOWN (with LBP3_60FPS_TEARDOWN_FLUSH): the setter writes the matrix and walks the thing's attachments; between the
+         * window and here run #4 (deferred deletes), #6, #9 and the scene draw, and a level load frees the frontend world inside a pass
+         * (F59). Only a PPos whose thing still points back at it and whose current-buffer word is its own (F96's rule for the extras). */
+        const uint64_t pp = fe_sets[k].ppos;
+        if (tf_on) {
+            const uint64_t th = mem_readable(pp, 0xe0) ? RD64(pp + 8) : 0, cur = th ? RD64(pp + 0x10) : 0;
+            if (!th || (th & 7) || !mem_readable(th + 0x40, 8) || RD64(th + 0x40) != pp || (cur != pp + 0x20 && cur != pp + 0xa0)) { ++fe_sets_dead; continue; }
+        }
+        ((PposSetFn)GADDR(G_PPOS_SET_WORLD))(pp, &fe_sets[k].now, 0, 0);
+    }
     if (dj_on) { fe_nsets_x = fe_nsets; memcpy(fe_sets_x, fe_sets, sizeof(FeSet) * (size_t)fe_nsets); }
     fe_nsets = 0;
     fe_sets_mod = 0;
@@ -7474,6 +7539,7 @@ static ABI void lbp3_after_frontend_hook(uint64_t player_colours) {
     if (ui_probe == 3) lbp3_probe_after_mid();
     peek("F");
     findf_run();
+    if (teardown_check_window()) fe_before_valid = 0; /* lbppc: TEARDOWN in the frontend update: nothing of the window is blended */
     if (fe_obj) fe_objects_mid(fe_before_valid && !fe_saved_n);
     if (fe_obj) fe_sets_mid(fe_before_valid && !fe_sets_mod);
     if (fe_anim) fe_poses_mid(fe_before_valid && !fe_poses_mod); /* FEANIM (F39) */
@@ -7524,6 +7590,7 @@ static ABI void lbp3_after_frontend_hook(uint64_t player_colours) {
     if (f115_on) f115_after_step(f115_b);
 }
 static ABI void lbp3_end_stage_hook(uint64_t game) {
+    teardown_check_end(game); /* lbppc: TEARDOWN: a teardown inside this pass discards the restores below */
     dj_n = 0; fe_nsets_x = 0; fe_nposes_x = 0; /* lbp3: F94: the restores below note this pass's segment for the next pass's extra frames */
     lbp3_mouse_real(0);
     { /* F59 diagnostics (LBP3_60FPS_F59DBG=1): world / frontend world / loading flips per pass, on change */
@@ -7760,6 +7827,7 @@ static int fr_pass(void) { /* once per pass: 1 = this pass presents once (a cap 
 static ABI int lbp3_render_prep_hook(uint64_t game, float alpha) {
     const PrepFn prep = (PrepFn)GADDR(G_RENDER_PREP);
     cam_watch_arm();
+    teardown_check_prep(game); /* lbppc: TEARDOWN, before anything of this pass writes */
     ++pose_pass;
     pb_poll(); /* F49b PFBIS */
     load_ui_restore(); /* LOADUI (F63): the loader's last in-between draw */
@@ -8267,6 +8335,7 @@ static ABI uint64_t lbp3_paced_flip(int arg) {
     /* LOADGAME (F70): the in-game loading screen (Pod -> planet / level loads: white screen, "Loading..." badge drawn by
      * 0x517150) is a loop over 0x7200 that flips at 0x739c (ret 0x73a1) at rate 1 (30 Hz), between the loader ticks'
      * own flips (0x2360f4). Same treatment as the boot loader: 60 Hz flips, 30 Hz mirror, RING60, LOADUI. */
+    if (flip_ret == LOAD_FLIP_RET || flip_ret == LOAD_FLIP_RET2) ++tf_load_flips; /* lbppc: TEARDOWN: a loading screen flipped */
     const int game_load_site = load60 && load_game && flip_ret == LOAD_FLIP_RET2;
     const int load_site = load60 && (flip_ret == LOAD_FLIP_RET || game_load_site);
     if (RD32(GADDR(D_FLIP_MODE)) == 2) flip_rate(load_site ? 0 : 1); /* the boot flow flips at 60 Hz by itself; LOAD60: loading screen at 60 */
@@ -8801,6 +8870,7 @@ static void ui_nodes_mid(int interpolate) { /* after the frontend update: the re
     if ((unsigned)ui_ncomps > ui_rec_max_comps) ui_rec_max_comps = (unsigned)ui_ncomps;
     if ((unsigned)ui_nnodes > ui_rec_max_nodes) ui_rec_max_nodes = (unsigned)ui_nnodes;
     if ((unsigned)ui_nsps > ui_rec_max_sps) ui_rec_max_sps = (unsigned)ui_nsps;
+    if (interpolate && teardown_check_window()) interpolate = 0; /* lbppc: TEARDOWN over the UI manager update / #9 */
     ui_nodes_mid_body(interpolate);
     ui_cost_ms += now_ms() - t0; ui_cost_mid += now_ms() - t0;
 }
@@ -9098,7 +9168,10 @@ static void ui_anims_restore(void) {
             if (ui_anim_blend(w, e->prev[w], e->now[w], e->seen)) mid = e->prev[w] + (e->now[w] - e->prev[w]) * fe_real_t;
             same = !memcmp(&cur[w], &mid, 4);
         }
-        if (same) memcpy(cur, e->now, NODE_ANIM_BYTES);
+        /* lbppc: COMPBOUNDS: only the words we blended go back (the whole 0xc0 bytes put the window-close snapshot over every other
+         * word of the state, also ones the game rewrote after the window, e.g. in #6 / #9 / the scene draw) */
+        if (same && comp_bounds) { for (int w = 0; w < NODE_ANIM_BYTES / 4; ++w) if (ui_anim_blend(w, e->prev[w], e->now[w], e->seen)) cur[w] = e->now[w]; }
+        else if (same) memcpy(cur, e->now, NODE_ANIM_BYTES);
         if (same && dj_on)
             for (int w = 0; w < NODE_ANIM_BYTES / 4; ++w)
                 if (!((e->ease >> w) & 1) && ui_anim_blend(w, e->prev[w], e->now[w], e->seen)) dj_word(&cur[w], e->prev[w], e->now[w], e->state - 0x280, e->vt);
@@ -9111,7 +9184,7 @@ static void ui_anims_restore(void) {
  * frontend update like the node matrix, so the bubble's left side (tail) still moved only on real frames. Same scheme
  * for the 5 floats. */
 enum { G_TAIL_SET = 0x6418b0 };
-typedef struct { uint64_t node; float prev[5], now[5]; int mod; } UiTail;
+typedef struct { uint64_t node, vt; float prev[5], now[5]; int mod; } UiTail; /* lbppc: vt = the node's vtable at the set (freed / reused check, as UiNode) */
 static UiTail ui_tails[64];
 static int ui_ntails, ui_tails_mod;
 static unsigned ui_tail_mid;
@@ -9129,6 +9202,7 @@ static ABI void lbp3_tail_set_hook(uint64_t node, int flag, __m128 target, float
         while (k < ui_ntails && ui_tails[k].node != node) ++k;
         if (k == ui_ntails && k < (int)(sizeof(ui_tails) / sizeof(ui_tails[0]))) {
             ui_tails[k].node = node;
+            ui_tails[k].vt = RD64(node);
             ui_tails[k].mod = 0;
             tail_read(node, ui_tails[k].prev);
             ++ui_ntails;
@@ -9143,6 +9217,8 @@ static void ui_tails_mid(int interpolate) {
     if (!interpolate) { ui_ntails = 0; return; }
     for (int k = 0; k < ui_ntails; ++k) {
         UiTail *e = &ui_tails[k];
+        e->mod = 0;
+        if (RD64(e->node) != e->vt) continue; /* lbppc: freed / reused inside the window */
         tail_read(e->node, e->now);
         if (!memcmp(e->prev, e->now, sizeof(e->now))) continue;
         float mid[5];
@@ -9159,15 +9235,15 @@ static void ui_tails_mid(int interpolate) {
 static void ui_tails_restore(void) {
     for (int k = 0; k < ui_ntails; ++k) {
         UiTail *e = &ui_tails[k];
-        if (!e->mod) continue;
+        if (!e->mod || RD64(e->node) != e->vt) continue; /* lbppc: freed meanwhile: leave the memory alone */
         float cur[5], mid[5];
         tail_read(e->node, cur);
         for (int i = 0; i < 5; ++i) mid[i] = e->prev[i] + (e->now[i] - e->prev[i]) * fe_real_t;
         if (!memcmp(cur, mid, sizeof(mid))) {
             tail_write(e->node, e->now);
             if (dj_on) {
-                dj_word((float *)(uintptr_t)(e->node + 0x4f4), e->prev[0], e->now[0], 0, 0);
-                for (int i = 1; i < 5; ++i) dj_word((float *)(uintptr_t)(e->node + 0x500) + (i - 1), e->prev[i], e->now[i], 0, 0);
+                dj_word((float *)(uintptr_t)(e->node + 0x4f4), e->prev[0], e->now[0], e->node, e->vt);
+                for (int i = 1; i < 5; ++i) dj_word((float *)(uintptr_t)(e->node + 0x500) + (i - 1), e->prev[i], e->now[i], e->node, e->vt);
             }
         }
     }
@@ -9257,8 +9333,19 @@ static int comp_float_ok(uint32_t w) { /* zero, or a normal float of magnitude 1
 }
 /* Animation floats per component class (guest vtable offsets), from COMPDBG=1 (COMPW lines): 0x10870a0 = button
  * spring (writer 0x6960cf, Verlet x/x_prev), 0x1086ed0 = button transform/highlight state. Anything else is left alone. */
+/* lbppc: COMPBOUNDS (LBP3_60FPS_COMPBOUNDS=0 off = the old whitelist). Each class's allocation (operator new size before its
+ * constructor): 0x1086ed0 0x140 (0xc15b47, ctor 0x693a60), 0x10870a0 0x280 (0xc165ad), 0x1087b90 0x1e0 (0xc15f7d), 0x1088850 0x140
+ * (0xc1807d), 0x10898a0 0x110 (0xc169cd). The 0x1086ed0 list had +0x168..+0x1f8 (COMPDBG saw floats change there): 0x28..0xb8 bytes
+ * PAST its 0x140-byte object, i.e. the next heap block, usually the next button component, whose base-class fields there include
+ * the draw-item array pointer +0x50 and count +0x58 that 0x632f80 walks (ticket #122: 0x9501c0 read [comp+0x50] + i*0x60 + 0x40 as
+ * float data, under the scene draw, right after our blend and before the 0xbc16 restore). A word is only blended inside the object. */
+static int comp_bounds = 1;
+static uint32_t comp_class_size(uint64_t v) {
+    return v == 0x1086ed0 ? 0x140 : v == 0x10870a0 ? 0x280 : v == 0x1087b90 ? 0x1e0 : v == 0x1088850 ? 0x140 : v == 0x10898a0 ? 0x110 : 0;
+}
 static int comp_field_ok(uint64_t vt, int off) {
     const uint64_t v = vt - (uintptr_t)g;
+    if (comp_bounds && (uint32_t)off + 4 > comp_class_size(v)) return 0;
     if (v == 0x10870a0) return (off >= 0x1c0 && off <= 0x1c8) || off == 0xa0 || off == 0xa4;
     if (v == 0x1086ed0) return (off >= 0x90 && off <= 0x98) || (off >= 0x168 && off <= 0x1f8);
     /* F31: Popit menu item behaviour (writer 0x6d7508): +0x98 is a float frame counter (221, 222, ...) stepped once per
@@ -9306,6 +9393,14 @@ static void ui_comps_mid(int interpolate) {
             const uint32_t a = e->prev[w], b = e->now[w];
             if (a == b || !comp_float_ok(a) || !comp_float_ok(b)) continue;
             if (!comp_field_ok(e->vt, w * 4)) { /* COMPDBG=3: candidates outside the whitelist (logged, not blended) */
+                if (comp_bounds) { /* lbppc: COMPBOUNDS statistics: what the old whitelist would have written beyond the object */
+                    comp_bounds = 0; const int old_ok = comp_field_ok(e->vt, w * 4); comp_bounds = 1;
+                    if (old_ok) {
+                        ++comp_oob_words;
+                        const uint32_t rel = (uint32_t)(w * 4) - comp_class_size(e->vt - (uintptr_t)g); /* offset in the next block if packed */
+                        if (rel >= 0x50 && rel < 0x60) ++comp_oob_array;
+                    }
+                }
                 if (comp_dbg == 3 && node_dbg_lines < 300000 && (!f102_dbg || page_dbg_left > 0)) { /* lbp3: F102: only in the PAGEDBG window with F102DBG */
                     float x, y; memcpy(&x, &a, 4); memcpy(&y, &b, 4); ++node_dbg_lines;
                     printf("COMPX p%u c %llx vt %llx +%x %g -> %g\n", pose_pass, (unsigned long long)e->comp, (unsigned long long)(e->vt - (uintptr_t)g), w * 4, x, y);
@@ -10732,6 +10827,115 @@ static ABI void lbp3_prompt_draw_hook(uint64_t entry, uint64_t owner, uint64_t r
             if (lerped[w]) { if (cur[w] == mid[w]) cur[w] = now[w]; else ++prompt_kept; } /* exact restore; a write by the draw wins */
 }
 
+/* ---- lbppc: TEARDOWN (see tf_on): drop every record whose write target came from an earlier part of the pass or an earlier pass ----
+ * Systems whose targets come from a live list or the game's own call at the time of the write (objects / PLAYERFIX on the world's PPos
+ * list, BONETHINGS candidates, mesh times, collect bubbles, strips, prompts, the wheel / zoom arguments) keep only values; their
+ * tables are emptied too so nothing from the old level is taken as "the previous pass". Pending restores are discarded, never applied
+ * (the blended values are in objects the teardown frees, or in live ones where they are one present's half step). The pass counters
+ * move on by 2, so no "consecutive pass" test can join a pass before the flush to one after it. Static image blocks (springs, the
+ * loading UI, the badge, the render camera) keep their own restores. */
+static uint64_t tf_world, tf_level; static int tf_lstate = -2; static uint32_t tf_loads_seen; static double tf_prep_ms;
+static uint64_t tf_prep_seq, tf_end_seq; static uint32_t tf_drop_pass; static unsigned tf_lines;
+static void teardown_drop(const char *why) {
+    unsigned n_ui = (unsigned)(ui_nnodes + ui_nanims + ui_ntails + ui_ncomps + ui_nsps + ui_ncur), n_carry = (unsigned)(ui_ncarry + pe_ncarry), n_dlg = 0, n_poses = 0;
+    const unsigned n_fe = (unsigned)(fe_saved_n + (size_t)fe_nsets + (size_t)fe_nsets_x + (size_t)fe_nposes_x + (size_t)fe_nposes), n_mesh = mt_rmod_n + mt_mod_n;
+    const size_t n_dj = dj_n, n_obj = prev_used;
+    /* UI60 window, restores and carries (ui_nodes_restore, page ease, cursor carry, delay journal) */
+    ui_menu_pending = 0; ui_node_window = 0;
+    ui_nnodes = ui_nanims = ui_ntails = ui_ncomps = ui_nsps = ui_ncur = 0;
+    ui_nodes_mod = ui_anims_mod = ui_tails_mod = ui_comps_mod = ui_sps_mod = ui_cur_mod = 0;
+    ui_ncarry = 0; pe_ncarry = 0; memset(pe_steps, 0, sizeof(pe_steps));
+    ++hs_gen; pz_gen[0] = ++pz_gen_n; pz_gen[1] = ++pz_gen_n;
+    dj_n = 0;
+    for (int i = 0; i < DLG_MAX; ++i) n_dlg += dlg[i].node != 0;
+    memset(dlg, 0, sizeof(dlg)); dlg_pass += 2;
+    for (int i = 0; i < F112_SUB_MAX; ++i) n_dlg += f112_subs[i].mod != 0;
+    memset(f112_subs, 0, sizeof(f112_subs));
+    /* frontend things (FEOBJ, script sets, FEANIM poses and their F94 copies) */
+    fe_saved_n = 0; fe_nsets = 0; fe_sets_mod = 0; fe_nsets_x = 0; fe_sets_x_mod = 0; memset(fe_sets_x_on, 0, sizeof(fe_sets_x_on));
+    fe_nposes = 0; fe_poses_mod = 0; fe_nposes_x = 0; memset(fe_pose_x, 0, sizeof(fe_pose_x)); memset(fe_pose_xm, 0, sizeof(fe_pose_xm));
+    fe_pose_window = 0; fe_window = 0; fe_nderived = 0; fe_prev_n = 0; fe_prev_world = 0; fe_world = 0;
+    /* PLAYERFIX restore, mesh times (REVEALDELAY), object history (the next real frame starts it over as at a level change) */
+    pfx_n = 0; alt_test_p = 0;
+    mt_rmod_n = 0; mt_mod_n = 0; memset(mt_tab, 0, sizeof(mt_tab)); mt_real_pass += 2; mt_extra_pass += 2;
+    if (prev_pos) memset(prev_pos, 0, prev_cap * sizeof(PrevPos));
+    prev_used = 0; obj_world = 0; obj_pass += 2;
+    if (bone_recs) memset(bone_recs, 0, BONE_CAP * sizeof(BoneRec));
+    bone_n = 0; bone_world = 0; bone_ncand = 0; bone_seq += 2;
+    /* creature poses (X / POSEDELAY / POSEMID): arrays of creatures the teardown frees */
+    pose_lock_take();
+    for (unsigned k = 0; k < nposes; ++k) if (poses[k].creature) { ++n_poses; pose_free(&poses[k]); }
+    nposes = 0;
+    pose_lock_give();
+    /* value-only tables keyed by object address */
+    memset(cb_trk, 0, sizeof(cb_trk)); memset(strip_prev, 0, sizeof(strip_prev)); memset(f92_g, 0, sizeof(f92_g)); memset(f92_it, 0, sizeof(f92_it));
+    memset(prevs, 0, sizeof(prevs)); memset(prompt_recs, 0, sizeof(prompt_recs));
+    pose_pass += 2; moon_pass_no += 2; pe_pass += 2;
+    tf_drop_pass = pose_pass;
+    if (why) ++tf_flushes; /* (NULL: a second drop in the same pass, at 0xbc16) */
+    if (why && (tf_lines < 200 || tf_flushes % 100 == 0)) {
+        ++tf_lines;
+        printf("LBP3 60fps: TEARDOWN: %s: records dropped (flush %u): ui %u, carries %u, delay journal %zu, poses %u, objects %zu, dialog/submenu %u, "
+               "frontend %u, mesh times %u; pending restores discarded%c", why, tf_flushes, n_ui, n_carry, n_dj, n_poses, n_obj, n_dlg, n_fe, n_mesh, 10);
+    }
+}
+static void tf_read(uint64_t game, uint64_t *world, uint64_t *level, int *lstate) {
+    *level = game && mem_readable(game + 0x70, 8) ? RD64(game + 0x70) : 0;
+    *lstate = *level && mem_readable(*level + 0x40, 8) ? (RD8(*level + 0x45) & 0xfe) : -1;
+    *world = game ? world_of(game) : 0;
+}
+/* the pass start (lbp3_render_prep_hook, before the extra frames): what happened since the last pass's 0xbc16 */
+static void teardown_check_prep(uint64_t game) {
+    const double t = now_ms();
+    const uint64_t seq = fr_seq;
+    if (fr_on && seq - fr_pass_start > fr_pass_max) fr_pass_max = seq - fr_pass_start;
+    fr_pass_start = seq;
+    if (!tf_on || !mode) return;
+    uint64_t world, level; int lstate;
+    tf_read(game, &world, &level, &lstate);
+    char why[160]; why[0] = 0;
+    if (tf_lstate != -2) {
+        const uint32_t loads = tf_load_flips;
+        if (world != tf_world) snprintf(why, sizeof(why), "world changed (%llx -> %llx) before pass %u", (unsigned long long)tf_world, (unsigned long long)world, pose_pass + 1);
+        else if (level != tf_level || lstate != tf_lstate) snprintf(why, sizeof(why), "level changed (%llx state %d -> %llx state %d) before pass %u", (unsigned long long)tf_level, tf_lstate, (unsigned long long)level, lstate, pose_pass + 1);
+        else if (loads != tf_loads_seen) snprintf(why, sizeof(why), "loading screen (%u flips) before pass %u", loads - tf_loads_seen, pose_pass + 1);
+        else if (tf_prep_ms > 0.0 && t - tf_prep_ms > 250.0) snprintf(why, sizeof(why), "main loop paused %.0f ms before pass %u", t - tf_prep_ms, pose_pass + 1);
+        else if (fr_on && seq - tf_end_seq > tf_mass) snprintf(why, sizeof(why), "%llu game frees since the last pass, before pass %u", (unsigned long long)(seq - tf_end_seq), pose_pass + 1);
+    }
+    if (why[0]) teardown_drop(why);
+    tf_world = world; tf_level = level; tf_lstate = lstate; tf_loads_seen = tf_load_flips; tf_prep_ms = t; tf_prep_seq = seq;
+}
+static int tf_changed_in_pass(uint64_t game, char *why, size_t size) {
+    uint64_t world, level; int lstate;
+    tf_read(game, &world, &level, &lstate);
+    if (world != tf_world) { snprintf(why, size, "world changed during pass %u (%llx -> %llx)", pose_pass, (unsigned long long)tf_world, (unsigned long long)world); return 1; }
+    if (level != tf_level || lstate != tf_lstate) { snprintf(why, size, "level changed during pass %u (state %d -> %d)", pose_pass, tf_lstate, lstate); return 1; }
+    if (tf_loads_seen != tf_load_flips) { snprintf(why, size, "loading screen during pass %u", pose_pass); return 1; }
+    if (fr_on && fr_seq - tf_prep_seq > tf_mass) { snprintf(why, size, "%llu game frees during pass %u", (unsigned long long)(fr_seq - tf_prep_seq), pose_pass); return 1; }
+    return 0;
+}
+/* the UI60 window's close (ui_nodes_mid, after the frontend update / UI manager update / #9): 1 = no blends this pass */
+static int teardown_check_window(void) {
+    if (!tf_on || !mode || tf_lstate == -2) return 0;
+    if (tf_drop_pass == pose_pass) return 1;
+    char why[160];
+    if (!tf_changed_in_pass(RD64(GADDR(D_GAME)), why, sizeof(why))) return 0;
+    ++tf_in_pass;
+    teardown_drop(why);
+    return 1;
+}
+/* 0xbc16, before the restores: a teardown inside this pass discards them */
+static int teardown_check_end(uint64_t game) {
+    int r = 0;
+    if (tf_on && mode && tf_lstate != -2) {
+        char why[160];
+        if (tf_drop_pass == pose_pass) { teardown_drop(NULL); r = 1; } /* records made after this pass's flush are of the dying level too */
+        else if (tf_changed_in_pass(game, why, sizeof(why))) { ++tf_in_pass; teardown_drop(why); r = 1; }
+        if (r) { tf_read(game, &tf_world, &tf_level, &tf_lstate); tf_loads_seen = tf_load_flips; }
+    }
+    tf_end_seq = fr_seq;
+    return r;
+}
 /* F42 round 5: shader parameter setter 0x272a20(params + 0x60, params + 0x460, name, hash, data, count) (the gooey/UI
  * renderer's named constants, e.g. "modelViewProj" hash 0x356ef243 from the matrix-stack functions 0x670d70 .. 0x671450).
  * Entered through a jump at its entry; the first 14 bytes run from a trampoline. */
@@ -11202,7 +11406,86 @@ static void f89_live_poll(void) {
     }
     fclose(f);
 }
+/* ---- lbppc: FREERING hooks (see fr_on) ---- */
+enum { G_FREE_A = 0x16ad0, G_FREE_B = 0x16e00 };
+static unsigned char *fr_image, *fr_cont[2];
+typedef uint64_t (ABI *FreeFn)(uint64_t heap, uint64_t bucket, uint64_t ptr);
+static inline void fr_note(uint64_t ptr, uint64_t ret) {
+    const uint64_t i = __atomic_fetch_add(&fr_seq, 1, __ATOMIC_RELAXED);
+    FrEntry *e = &fr_ring[i & (FR_N - 1)];
+    __atomic_store_n(&e->seq, 0, __ATOMIC_RELAXED); /* being written */
+    e->ptr = ptr; e->ret = ret;
+    __atomic_store_n(&e->seq, i + 1, __ATOMIC_RELEASE);
+}
+static ABI uint64_t lbp3_free_hook_a(uint64_t heap, uint64_t bucket, uint64_t ptr) {
+    if (!ptr) return 0; /* the game's test rdx, rdx; je ret */
+    fr_note(ptr, (uint64_t)(uintptr_t)__builtin_return_address(0));
+    return ((FreeFn)(uintptr_t)fr_cont[0])(heap, bucket, ptr);
+}
+static ABI uint64_t lbp3_free_hook_b(uint64_t heap, uint64_t bucket, uint64_t ptr) {
+    if (!ptr) return 0;
+    fr_note(ptr, (uint64_t)(uintptr_t)__builtin_return_address(0));
+    return ((FreeFn)(uintptr_t)fr_cont[1])(heap, bucket, ptr);
+}
+static void fr_install(unsigned char *image, uint64_t size) {
+    const char *v = getenv("LBP3_FREERING");
+    if (v && *v == '0') { printf("LBP3: FREERING off (LBP3_FREERING=0)%c", 10); return; }
+    static const unsigned char head[5] = {0x48, 0x85, 0xd2, 0x74, 0x44}; /* test rdx, rdx; je +0x44 (ret) */
+    if (size <= G_FREE_B + 0x50 || memcmp(image + G_FREE_A, head, 5) || memcmp(image + G_FREE_B, head, 5) || image[G_FREE_A + 0x49] != 0xc3 ||
+        image[G_FREE_B + 0x49] != 0xc3) { printf("LBP3: FREERING unavailable (code bytes differ)%c", 10); return; }
+    unsigned char *saved_g = g;
+    g = image; /* alloc_near searches near the image */
+    unsigned char *stub = alloc_near(0x1000);
+    g = saved_g;
+    if (!stub) { printf("LBP3: FREERING unavailable (no memory within reach of the image)%c", 10); return; }
+    emit_jump(stub, (const void *)lbp3_free_hook_a);
+    emit_jump(stub + 16, (const void *)lbp3_free_hook_b);
+    const int64_t da = (int64_t)(uintptr_t)stub - (int64_t)(uintptr_t)(image + G_FREE_A + 5), db = (int64_t)(uintptr_t)(stub + 16) - (int64_t)(uintptr_t)(image + G_FREE_B + 5);
+    if (da < INT32_MIN || da > INT32_MAX || db < INT32_MIN || db > INT32_MAX) { printf("LBP3: FREERING hook out of range%c", 10); return; }
+    /* lbppc-linux: on both systems (compat_posix.h: mprotect). alloc_near's search maps the stub read/write only on Linux;
+       left so, the game's first free jumped into a page it may not run and the game closed at start (0.2.1 merge). */
+    DWORD old;
+    if (!VirtualProtect(stub, 0x1000, PAGE_EXECUTE_READ, &old)) { printf("LBP3: FREERING unavailable (its code could not be made runnable)%c", 10); return; }
+    FlushInstructionCache(GetCurrentProcess(), stub, 0x1000);
+    fr_image = image;
+    fr_cont[0] = image + G_FREE_A + 5; fr_cont[1] = image + G_FREE_B + 5;
+    unsigned char ja[5] = {0xe9}, jb[5] = {0xe9};
+    const int32_t ra = (int32_t)da, rb = (int32_t)db;
+    memcpy(ja + 1, &ra, 4); memcpy(jb + 1, &rb, 4);
+    memcpy(image + G_FREE_A, ja, 5);
+    memcpy(image + G_FREE_B, jb, 5);
+#ifdef _WIN32
+    FlushInstructionCache(GetCurrentProcess(), image + G_FREE_A, 5);
+    FlushInstructionCache(GetCurrentProcess(), image + G_FREE_B, 5);
+#endif
+    fr_on = 1;
+    printf("LBP3: FREERING: the last %d game frees (0x%x, 0x%x) kept for the fault report (LBP3_FREERING=0 off)%c", FR_N, G_FREE_A, G_FREE_B, 10);
+}
+/* Fault report (probe.c, crash handler: plain reads of our own statics): blocks freed lately that contain addr (a block's size is not
+ * kept: a free at most 0x2000 bytes below addr counts). The newest few, with the guest caller and how many frees ago. */
+int runtime_lbp3_free_lookup(uint64_t addr, char *out, size_t size) {
+    if (!out || !size) return 0;
+    out[0] = 0;
+    if (!fr_on) return -1;
+    if (!addr) return 0;
+    const uint64_t now = fr_seq;
+    int n = 0, found = 0;
+    for (uint64_t k = 0; k < FR_N && k < now && found < 3; ++k) {
+        const uint64_t i = now - 1 - k;
+        const FrEntry *e = &fr_ring[i & (FR_N - 1)];
+        if (e->seq != i + 1) continue;
+        if (addr < e->ptr || addr - e->ptr >= 0x2000) continue;
+        const uint64_t ret = e->ret, gi = (uint64_t)(uintptr_t)fr_image;
+        const int w = snprintf(out + n, size - (size_t)n, "%sfreed block %llx (+0x%llx) %llu frees ago by guest 0x%llx", found ? "; " : "",
+                               (unsigned long long)e->ptr, (unsigned long long)(addr - e->ptr), (unsigned long long)k,
+                               (unsigned long long)(ret >= gi && ret - gi < 0x20000000ull ? ret - gi : ret));
+        if (w < 0 || (size_t)(n + w) >= size) break;
+        n += w; ++found;
+    }
+    return n;
+}
 void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
+    fr_install(image, size); /* lbppc: FREERING, every mode */
     /* lbppc (merge step X2): the Discord status reads where the player is (runtime_lbp3_place) in every session,
      * 60 fps or not, online too: reads only, no hook. Only on the image these addresses are for (code bytes checked). */
     {
@@ -11839,8 +12122,6 @@ void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
         }
     }
     /* lbppc: FLUID60 (see fl_system_call): the fluid system's call, jmp [rip+0] to fl_system_call (blk+0xec00) */
-    /* On by default as in PR #35. PR notes the burning object can flicker on some extra frames (missing draw)
-     * even without FLUID60 (more often without it: 7/60 vs 2/60 in PR tests; 0/120 at 30fps). */
     fl_on = !((v = getenv("LBPPC_60FPS_FLUID")) && *v == '0');
     if (fl_on) {
         unsigned char *c = blk + 0xec00;
@@ -11927,6 +12208,12 @@ void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
     ui_menu = ui60;
     comp_dbg = (v = getenv("LBP3_60FPS_COMPDBG")) && *v ? atoi(v) : 0;
     if ((v = getenv("LBP3_60FPS_UIMENU")) && *v) ui_menu = ui60 && *v != '0';
+    if ((v = getenv("LBP3_60FPS_COMPBOUNDS")) && *v) comp_bounds = *v != '0'; /* lbppc: COMPBOUNDS */
+    if ((v = getenv("LBP3_60FPS_TEARDOWN_FLUSH")) && *v) tf_on = *v != '0'; /* lbppc: TEARDOWN */
+    if ((v = getenv("LBP3_60FPS_TEARDOWN_FREES")) && *v && strtoull(v, NULL, 0) > 0) tf_mass = strtoull(v, NULL, 0);
+    printf("LBP3 60fps: TEARDOWN %s: records of guest objects dropped at a level / world change, loading screen, main-loop pause or %llu game frees in a pass%s "
+           "(LBP3_60FPS_TEARDOWN_FLUSH=0 off); COMPBOUNDS: component blends inside the object only %s (LBP3_60FPS_COMPBOUNDS=0 off)%c",
+           tf_on ? "on" : "OFF", (unsigned long long)tf_mass, fr_on ? "" : " (frees not counted: FREERING off)", comp_bounds ? "on" : "OFF", 10);
     if (ui_menu) {
         static const unsigned char comp_call[] = {0x48, 0x8b, 0x07, 0x4c, 0x89, 0xf6, 0xff, 0x50, 0x58}; /* mov rax,[rdi]; mov rsi,r14; call [rax+0x58] */
         uint64_t ta = 0, tb = 0;
@@ -12782,4 +13069,17 @@ int runtime_lbp3_report_context(char *out, size_t size) {
         n += snprintf(out + n, size - (size_t)n, ", \"freecam\": {\"on\": %d, \"x\": %.2f, \"y\": %.2f, \"z\": %.2f, \"yaw\": %.4f, \"pitch\": %.4f}",
                       fc.on, fc.pos[0], fc.pos[1], fc.pos[2], fc.yaw, fc.pitch);
     return n;
+}
+/* One line for the fault report (probe.c fatal_exception): which part of the 60 fps pass was running. Tickets #122/#137
+ * faulted under the scene draw at a level exit; this tells an extra frame (our replay) from the game's own frame.
+ * Reads plain statics only (no guest memory): safe in the crash handler. */
+int runtime_lbp3_fault_context(char *out, size_t size) {
+    if (!out || !size) return 0;
+    out[0] = 0;
+    if (!call_phase) return 0; /* the 60 fps mode is not installed */
+    const unsigned phase = *call_phase;
+    return snprintf(out, size, "60fps: phase %u (%s), in extra frame %d, pass %u, %u passes since the world changed; %llu game frees this pass, "
+                    "TEARDOWN flushes %u (last at pass %u)", phase,
+                    phase == 1 ? "extra frame" : phase == 2 ? "real frame" : "logic / outside the render", in_extra_frame,
+                    pose_pass, obj_pass - reveal_world_pass0, (unsigned long long)(fr_seq - fr_pass_start), tf_flushes, tf_drop_pass);
 }

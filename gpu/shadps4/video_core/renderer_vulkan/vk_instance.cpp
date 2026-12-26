@@ -10,11 +10,15 @@
 #include "common/types.h"
 #include "imgui/renderer/imgui_core.h"
 #include "sdl_window.h"
+#include "shader_recompiler/backend/spirv/emit_spirv_quad_rect.h"
+#include "shader_recompiler/runtime_info.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_dlss.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_fsr4vk.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
+// After vk_common.h (through the headers above): its VK_ENABLE_BETA_EXTENSIONS must come before vulkan_core.h.
+#include "bbport_intel_pipelines.h"
 
 #include <vk_mem_alloc.h>
 
@@ -862,6 +866,21 @@ bool Instance::CreateDevice() {
     device = std::move(dev);
 
     VULKAN_HPP_DEFAULT_DISPATCHER.init(*device);
+    // lbppc (#114): Intel's Windows driver only; the other drivers keep their own entry points.
+    if (BbIntelPipelines::Install(
+            driver_id == vk::DriverId::eIntelProprietaryWindows,
+            [](BbIntelPipelines::Aux kind) {
+                using Shader::Backend::SPIRV::AuxShaderType;
+                return Shader::Backend::SPIRV::EmitAuxilaryTessShader(
+                    kind == BbIntelPipelines::Aux::RectTcs   ? AuxShaderType::RectListTCS
+                    : kind == BbIntelPipelines::Aux::QuadTcs ? AuxShaderType::QuadListTCS
+                                                             : AuxShaderType::PassthroughTES,
+                    Shader::HwFragmentRuntimeInfo{});
+            },
+            VULKAN_HPP_DEFAULT_DISPATCHER.vkCreateShaderModule,
+            VULKAN_HPP_DEFAULT_DISPATCHER.vkCreateGraphicsPipelines)) {
+        std::printf("GPU: pipeline builds checked for Intel's driver (LBPPC_INTEL_PIPELINES=0: off)\n");
+    }
     LowLatency::Init(*this);
     if (Dlss* dlss = Dlss::Get()) {
         dlss->Initialize(*instance, physical_device, *device);

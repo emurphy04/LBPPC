@@ -28,7 +28,7 @@ from tkinter import filedialog, font as tkfont, messagebox, ttk
 
 from PIL import Image, ImageTk
 
-VERSION = '0.2.0'
+VERSION = '0.2.1'
 DISCORD = 'https://discord.gg/YqfBQCU4vc'  # the permanent invite: help, bug reports, finding co-op partners
 # Discord Rich Presence (scripts/discord_presence.py): LBPPC's application on the Discord Developer Portal, whose name
 # Discord shows ("Playing LBPPC") and whose art asset "lbppc" is the picture. Empty: no presence.
@@ -53,13 +53,16 @@ import trophies  # noqa: E402
 import discord_presence  # noqa: E402
 import upscaling_choice as UC  # noqa: E402  (0.2.0: the Upscaler cell; scripts/upscaling_env.py)
 import updater  # noqa: E402
+import crash_reasons  # noqa: E402
 import ui_scale  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lbppc_theme as theme  # noqa: E402
+import shader_sharing  # noqa: E402  (0.2.1: shader lists from and for other players)
 from i18n import N_, t  # noqa: E402
 import i18n  # noqa: E402
 import input_settings  # noqa: E402
 import launcher_options as LO  # noqa: E402
+import whats_new  # noqa: E402  (the "What's new" card after an update)
 # The player's files (user/, out/, lbppc.ini, input.ini): next to the program, or in LBPPC_DATA_DIR, which the Linux
 # AppImage's AppRun sets to ~/.local/share/LBPPC (its program files are read-only). run.py reads the same variable.
 DATA = Path(os.environ['LBPPC_DATA_DIR']).expanduser() if os.environ.get('LBPPC_DATA_DIR') else ROOT
@@ -184,13 +187,17 @@ DIAGNOSTICS = [('frame_stats', 'BB_FRAME_STATS', N_('Frame log'), N_('Frame rate
                ('friends_log', 'LBPPC_FRIENDS_LOG', N_('Friends menu log'),
                 N_('What the game\'s Friends menu holds, every 5 seconds while online.'), False),
                ('async_shaders', 'BB_ASYNC_PIPELINES', N_('Background shader builds'),
-                N_('Builds new shaders without pausing. Off: no pop-in, but short freezes.'), True)]
+                N_('Builds new shaders without pausing. Off: no pop-in, but short freezes.'), True),
+               # 0.2.1 (launcher/shader_sharing.py): after a session, the shaders this PC used go to the list server.
+               ('share_shaders', 'LBPPC_SHARE_SHADERS', N_('Share my shader list to help other players'),
+                N_('Sends which game shaders this PC used and with which settings. No personal data, file paths or '
+                   'account name.'), False)]
 # 0.2.0 (Ethan): the two 60 fps test rules (LBPPC_60FPS_SLOW_START, LBPPC_60FPS_SLOW_PC) are no longer on the Debug
 # page; they stay hidden developer switches, off unless set in the environment.
 # merge M-R11 (design review): the Debug page's panels, in this order; the lbppc.ini switches (LO.DEBUG) go with the
 # logs.
 DEBUG_PANELS = [(N_('Logs'), ('frame_stats', 'profile', 'positions', 'friends_log')),
-                (N_('Fixes'), ('async_shaders', 'no_readback', 'toggles'))]
+                (N_('Fixes'), ('async_shaders', 'no_readback', 'toggles', 'share_shaders'))]
 # The counter, recording, reports, the Create mouse and the other lbppc.ini switches the in-game menu also changes:
 # launcher_options.py (Extras, Controls and Debug pages; merge M-R11).
 # frame_gen when nothing chose it: Off since 0.2.0-beta2 (Ethan: the game's own extra frames already give 60, and
@@ -210,6 +217,8 @@ DEFAULTS = {'game': '', 'update': '', 'language': 'auto', 'logs_scrubbed': False
             'mouse_create_default': '',
             # The setup's Trophies step was shown (TrophyStep): once per launcher.json, after a setup.
             'trophy_step_seen': False,
+            # The last version whose "What's new" card was shown or skipped (whats_new.py); '' before 0.2.1.
+            'whats_new_seen': '',
             'online': False, 'online_name': '', 'password': '', 'lbppc_signin': None, 'discord_presence': True, 'save_file': save_files.MAIN, 'discord_app_id': '',
             'diagnostics': {key: on for key, _env, _title, _hint, on in DIAGNOSTICS},
             # Not shown: the LBPPC server unless launcher.json names another (a test server on this PC).
@@ -246,22 +255,32 @@ def read_sfo(path):
 
 
 _FILES_CHECKED = {}  # game folder: the quick file check's result (checked once a session, or after Set up)
+# The game's language number as the launcher starts the game (Launcher.game_language; '' until it is known): the file
+# check then says when a language whose voices are missing is the one the game is set to (game_files FC-18).
+_GAME_LANGUAGE = {'number': ''}
+
+
+def with_language(result):
+    """A file check result (or None) with the game's language for its words; the check itself doesn't change."""
+    if result is not None:
+        result.language = game_files.game_language_name(_GAME_LANGUAGE['number'])
+    return result
 
 
 def quick_files(root, update=None):
     key = f'{root}|{update or ""}'
     if key not in _FILES_CHECKED:
-        try:
-            _FILES_CHECKED[key] = game_files.check(root, update=update)
-        except (OSError, ValueError):
-            _FILES_CHECKED[key] = None  # no file list (a development checkout without it): not checked
-    return _FILES_CHECKED[key]
+        # None: not checked (no file list in a development checkout, or a fault in the checker: never a reason to
+        # stop the player).
+        _FILES_CHECKED[key] = game_files.check_safely(root, update=update)[0]
+    return with_language(_FILES_CHECKED[key])
 
 
 def check_game(folder, update=None):
-    """(state, description) of a game folder: 'ready', 'warn' (playable, but files are missing or the wrong size),
-    'setup' (Set up... fixes it) or 'missing' (scripts/game_setup.py, scripts/game_files.py). `update`: the update's
-    own folder (shadPS4's layout), read over the game; else the one beside the game is looked for."""
+    """(state, description) of a game folder: 'ready', 'warn' (playable, but the file check found a problem: its
+    headline and FC- code, the rest in Set up), 'setup' (Set up... fixes it) or 'missing' (scripts/game_setup.py,
+    scripts/game_files.py). `update`: the update's own folder (shadPS4's layout), read over the game; else the one
+    beside the game is looked for."""
     if not folder:
         return 'missing', t("Choose your game's folder, or click Set up... to be walked through it.")
     state, text = game_setup.status(folder, update or None)
@@ -269,8 +288,8 @@ def check_game(folder, update=None):
         game = game_setup.Folder(folder)
         extra = game_setup.separate_update(game, update or None) if game.version != game_setup.VERSION else None
         files = quick_files(game.root or folder, extra)
-        if files and not files.ok:
-            return 'warn', files.summary(False)
+        if files and files.severity in ('block', 'warn'):
+            return 'warn', files.short()
     dlc = len(game_setup.installed_dlc(USER)) if state == 'ready' else 0
     return state, text + (t(', with {count} DLC', count=dlc) if dlc else '')
 
@@ -607,7 +626,8 @@ def scrub_old_logs(settings, friends=None):
 
 def make_report(friends=None):
     """A zip for a bug report: the last game logs, the settings and input files, without the player's details
-    (scripts/log_privacy.py: names, IP addresses, the Windows user; the password left out); no game files. Returns
+    (scripts/log_privacy.py: names, IP addresses, the Windows user; the password left out), and the game files'
+    check (file_check.json: names, sizes and FC- codes, never their contents). Returns
     its path."""
     import time
     import zipfile
@@ -630,7 +650,30 @@ def make_report(friends=None):
             if source.is_file():
                 archive.writestr(name, scrub.text(source.read_text(encoding='utf-8', errors='replace')))
         archive.writestr('launcher.json', scrub.text(json.dumps(settings, indent=2)))
+        archive.writestr('file_check.json', scrub.text(json.dumps(file_check_report(settings), indent=1, default=str)))
     return path
+
+
+def file_check_report(settings):
+    """The game files' check for a report (scripts/game_files.py Result.to_dict: every outcome code and problem
+    file, machine-readable): the last full check of the chosen game when there was one, else a quick check now."""
+    folder = (settings.get('game') or '').strip()
+    if not folder:
+        return {'checked': False, 'why': 'no game folder chosen'}
+    try:
+        game = game_setup.Folder(folder)
+        if not game.root:
+            return {'checked': False, 'why': 'no game found in the chosen folder'}
+        update = settings.get('update') or None
+        extra = game_setup.separate_update(game, update) if game.version != game_setup.VERSION else None
+        result = _FILES_CHECKED.get(f'{game.root}|{extra or ""}')
+        if result is None:
+            result, error = game_files.check_safely(game.root, update=extra)
+            if result is None:
+                return {'checked': False, 'why': error}
+        return with_language(result).to_dict()
+    except Exception as error:  # noqa: BLE001 - a report is made whatever the check does
+        return {'checked': False, 'why': f'{type(error).__name__}: {error}'}
 
 
 def activate(window):
@@ -1032,10 +1075,14 @@ class SetupWizard(BetaNotice):
         self.go = Tab(scene, t('Set up'), self.start, self.W - 30, self.buttons_y, 'e', size=16)
         self.files_button = Tab(scene, t('Check files'), self.check_files, 30, self.buttons_y, 'w', size=14, tilt=-2,
                                 fill=BLURPLE)
+        # The file check's whole result in English (every outcome code and file), for a help post.
+        self.copy_button = Tab(scene, t('Copy details'), self.copy_details, self.files_button.right + 10,
+                               self.buttons_y, 'w', size=12, tilt=1, fill=theme.GREY)
         self.cancel = Tab(scene, t('Cancel'), self.close, self.go.cx - self.go.width / 2 - 16, self.buttons_y, 'e',
                           size=15, fill=theme.GREY)
-        self.tabs += [self.go, self.cancel, self.files_button]
+        self.tabs += [self.go, self.cancel, self.files_button, self.copy_button]
         self.check_after = None
+        self.last_files = None  # the last full file check (Copy details)
         self.check()
         self.present()
 
@@ -1113,8 +1160,9 @@ class SetupWizard(BetaNotice):
                     t(' (in {folder})', folder=inner) if inner else ''), GOOD
                 if key == 'game' and folder.version == game_setup.VERSION:  # set up already: its files checked
                     files = quick_files(folder.root)
-                    if files and not files.ok:
-                        note, colour = files.summary(False), WARN
+                    if files and files.severity in ('block', 'warn'):
+                        # The headline and code here; what to do is in the summary below (the plan's SetupError).
+                        note, colour = files.outcome().line(), WARN
                 self.note(key, note, colour)
         # DLC: each one found by its label (LBPDLCSONYCO0001), or why the folder isn't DLC.
         if not dlc_text:
@@ -1140,8 +1188,10 @@ class SetupWizard(BetaNotice):
             if plan:
                 plan.check_space()
                 self.plan = plan
-                self.scene.itemconfigure(self.summary, text=plan.summary() + ('.' if plan.steps else ''),
-                                         fill=TEXT if plan.steps else GOOD)
+                warning = with_language(plan.files) if plan.files and plan.files.severity == 'warn' else None
+                self.scene.itemconfigure(self.summary, text=(warning.text() + '\n' if warning else '') +
+                                         plan.summary() + ('.' if plan.steps else ''),
+                                         fill=WARN if warning else TEXT if plan.steps else GOOD)
             else:
                 self.scene.itemconfigure(self.summary, text=t('Choose your game folder to begin.'), fill=MUTED)
         except game_setup.SetupError as error:
@@ -1178,13 +1228,11 @@ class SetupWizard(BetaNotice):
         events = queue.Queue()
 
         def work():
-            try:
-                result = game_files.check(game.root, full=True, update=update,
-                                          progress=lambda d, total: events.put((d, total)),
-                                          cancelled=lambda: self.stop_requested)
-                events.put(('done', result))
-            except (OSError, ValueError) as error:
-                events.put(('done', error))
+            # Never left hanging: anything the check raises ends it with its FC-99 words.
+            result, error = game_files.check_safely(game.root, full=True, update=update,
+                                                    progress=lambda d, total: events.put((d, total)),
+                                                    cancelled=lambda: self.stop_requested)
+            events.put(('done', RuntimeError(error) if error else result))
         threading.Thread(target=work, daemon=True).start()
 
         def pump():
@@ -1205,10 +1253,12 @@ class SetupWizard(BetaNotice):
                     if result is None:
                         text, colour = t('File check stopped.'), WARN
                     elif isinstance(result, Exception):
-                        text, colour = t('The files could not be checked: {error}', error=result), ERROR
+                        text, colour = game_files.failed_text(str(result)), ERROR
                     else:
-                        _FILES_CHECKED[f'{game.root}|{update or ""}'] = result
-                        text, colour = result.summary(True), GOOD if result.ok else ERROR
+                        _FILES_CHECKED[f'{game.root}|{update or ""}'] = with_language(result)
+                        self.last_files = result
+                        text, colour = result.text(), {'block': ERROR, 'warn': WARN,
+                                                       'unchecked': WARN}.get(result.severity, GOOD)
                     self.scene.itemconfigure(self.summary, text=text, fill=colour)
                     return
                 last = event
@@ -1220,6 +1270,39 @@ class SetupWizard(BetaNotice):
                                                                          percent=done * 100 // max(total, 1)))
             self.window.after(100, pump)
         self.window.after(100, pump)
+
+    def copy_details(self):
+        """The file check's result for support (game_files.Result.copy_text: every outcome code, file and diagnosis,
+        in English) onto the clipboard: the last full check of this folder, else a quick check now."""
+        if self.running:
+            return
+        game = game_setup.Folder(self.folders['game'].get().strip())
+        if not game.root:
+            self.scene.itemconfigure(self.summary, text=t('Choose your game folder to begin.'), fill=WARN)
+            return
+        update_text = self.folders['update'].get().strip()
+        update = (game_setup.separate_update(game, update_text or None)
+                  if game.version != game_setup.VERSION else None)
+        result = getattr(self, 'last_files', None)
+        if not result or result.game != str(game.root) or result.update != str(update or ''):
+            result, error = game_files.check_safely(game.root, update=update)
+            result = with_language(result)
+            if not result:
+                text = game_files.failed_text(error, game_files.english)
+            else:
+                text = result.copy_text()
+        else:
+            text = result.copy_text()
+        try:  # without the player's details (a Windows user name in a path in an error), as in a report
+            text = report_scrubber(self.launcher.settings).text(text)
+        except Exception:  # noqa: BLE001 - copying must still work
+            pass
+        try:
+            self.window.clipboard_clear()
+            self.window.clipboard_append(text)
+        except tk.TclError:
+            return
+        self.scene.itemconfigure(self.summary, text=t('Details copied: paste them into your help post.'), fill=GOOD)
 
     def go_text(self, text):
         """The main button's label: Set up, Use this folder (nothing to do), or Done."""
@@ -1476,6 +1559,184 @@ class UpdateNotice(BetaNotice):
         self.closing = True
         for tab in self.tabs:
             tab.forget()
+        self.window.grab_release()
+        self.animate(0, opening=False)
+
+
+class CrashNotice(BetaNotice):
+    """The game closed unexpectedly (scripts/crash_reasons.py read its log): the likely reason and one step, its GC-
+    code, and Create report, Copy details, Close. When the extra frames or frame generation are on, also "Start once
+    with safe settings": the game starts once without them (run.py LBPPC_SAFE_START), the saved settings unchanged.
+    An offer only: nothing is changed unless the player clicks it."""
+
+    W = 640
+    # What "Start once with safe settings" turns off, by what is on now (extra frames, frame generation).
+    SAFE_TEXTS = {
+        (True, True): N_('Start once with safe settings starts the game one time with the extra frames (60 FPS) and '
+                         'frame generation turned off. Your saved settings stay as they are.'),
+        (True, False): N_('Start once with safe settings starts the game one time with the extra frames (60 FPS) '
+                          'turned off. Your saved settings stay as they are.'),
+        (False, True): N_('Start once with safe settings starts the game one time with frame generation turned off. '
+                          'Your saved settings stay as they are.'),
+    }
+
+    def __init__(self, launcher, diagnosis):
+        self.launcher, self.closing, self.on_closed, self.diagnosis = launcher, False, None, diagnosis
+        settings = launcher.settings
+        self.safe_key = (settings.get('frame_rate', FRAME_RATE_DEFAULT) != '30', settings.get('frame_gen', 'off') != 'off')
+        card, self.status_y, self.buttons_y, safe_y = self.draw()
+        scene = self.open_window(card)
+        self.status = scene.create_text(30, self.status_y, text='', font=HINT_FONT, fill=MUTED, anchor='nw',
+                                        width=self.W - 60)
+        self.close_tab = Tab(scene, t('Close'), self.close, self.W - 30, self.buttons_y, 'e', size=15,
+                             fill=theme.GREY)
+        self.report_tab = Tab(scene, t('Create report'), self.report, 30, self.buttons_y, 'w', size=14, tilt=-2,
+                              fill=BLURPLE)
+        self.copy_tab = Tab(scene, t('Copy details'), self.copy_details, self.report_tab.right + 10,
+                            self.buttons_y, 'w', size=12, tilt=1, fill=theme.GREY)
+        self.tabs = [self.close_tab, self.report_tab, self.copy_tab]
+        if safe_y is not None:
+            self.safe_tab = Tab(scene, t('Start once with safe settings'), self.safe_start, self.W - 30, safe_y, 'e',
+                                size=14, tilt=1)
+            self.tabs.append(self.safe_tab)
+        self.window.bind('<Return>', lambda _e: self.close())
+        self.present()
+
+    def draw(self):
+        w, pad = self.W, 30
+        width = w - 2 * pad
+        title = theme.text_image(t('The game closed unexpectedly'), 24, theme.hex_colour(theme.ORANGE), 'Bold',
+                                 outline=theme.CREAM)
+        title = theme.shadowed(title.rotate(1.5, resample=Image.BICUBIC, expand=True), 4, (0, 2))[0]
+        reason = theme.paragraph(self.diagnosis.reason_text(), 15, width, TEXT, 'Medium')
+        step = theme.paragraph(self.diagnosis.step_text(), 14, width, TEXT, 'Regular')
+        code = theme.text_image(t('Code {code} (game exit {exit})', code=self.diagnosis.code,
+                                  exit=self.diagnosis.exit_text or '?'), 12, MUTED, 'Regular')
+        y = 44
+        parts = [(title, pad - 10, y - 14)]
+        y += title.height - 14
+        for image, gap in ((reason, 10), (step, 10), (code, 16)):
+            parts.append((image, pad, y))
+            y += image.height + gap
+        safe_y = None
+        if any(self.safe_key):
+            safe = theme.paragraph(t(self.SAFE_TEXTS[self.safe_key]), 13, width, MUTED, 'Regular')
+            parts.append((safe, pad, y))
+            y += safe.height + 30
+            safe_y = y
+            y += 26
+        status_y = y
+        buttons_y = status_y + 46
+        card = theme.notice_card(w, buttons_y + 40, t('Game closed'))
+        for image, x, top in parts:
+            card.alpha_composite(image, (int(x), int(top)))
+        return card, status_y, buttons_y, safe_y
+
+    def say(self, text, colour=MUTED):
+        self.scene.itemconfigure(self.status, text=text, fill=colour)
+
+    def report(self):
+        """The same zip as Make a report (make_report), its folder opened."""
+        try:
+            path = make_report(self.launcher.friends.friends)
+        except OSError as error:
+            self.say(t('The report could not be made: {error}', error=error), ERROR)
+            return
+        self.say(t('Report saved: {file}', file=path.name), GOOD)
+        open_path(path.parent)
+
+    def details(self):
+        """Copy details' text: the diagnosis in English with the LBPPC and game versions, without the player's
+        details (no folders: the game's edition and version only)."""
+        settings = self.launcher.settings
+        game = ''
+        try:
+            folder = game_setup.Folder(settings.get('game') or None)
+            update = game_setup.Folder(settings.get('update')) if settings.get('update') else None
+            if folder.title_id:
+                version = update.version if update and update.version else folder.version
+                game = f'; LittleBigPlanet 3 {folder.title_id} {version or "?"}'
+        except (OSError, ValueError, TypeError):
+            pass
+        text = self.diagnosis.copy_text(f'LBPPC {VERSION}{game}')
+        try:  # as reports are (a Windows user name in a quoted log line)
+            text = report_scrubber(settings).text(text)
+        except Exception:  # noqa: BLE001 - copying must still work
+            pass
+        return text
+
+    def copy_details(self):
+        try:
+            self.window.clipboard_clear()
+            self.window.clipboard_append(self.details())
+        except tk.TclError:
+            return
+        self.say(t('Details copied: paste them into your help post.'), GOOD)
+
+    def safe_start(self):
+        """The game started once without the extra frames and frame generation (Launcher.play(safe=True))."""
+        if self.launcher.process:
+            return
+        self.on_closed = lambda: self.launcher.play(safe=True)
+        self.close()
+
+    def close(self):
+        if self.closing:
+            return
+        self.closing = True
+        for tab in self.tabs:
+            tab.forget()
+        self.window.grab_release()
+        self.animate(0, opening=False)
+
+
+class WhatsNewNotice(BetaNotice):
+    """Once after an update (whats_new.py decides when): this version, a few short lines of what changed
+    (launcher/assets/whats_new.json, in English), and where an update kept files the player had put in LBPPC's
+    program folders (scripts/updater.py, ticket #128)."""
+
+    W = 560
+
+    def __init__(self, launcher, lines, kept=''):
+        self.launcher, self.closing, self.on_closed = launcher, False, None
+        self.lines, self.kept = lines, kept
+        card, self.buttons_y = self.draw()
+        scene = self.open_window(card)
+        self.ok = Tab(scene, t('Got it'), self.close, self.W - 30, self.buttons_y, 'e', size=15)
+        self.window.bind('<Return>', lambda _e: self.close())
+        self.present()
+
+    def draw(self):
+        w, pad = self.W, 30
+        width = w - 2 * pad
+        title = theme.text_image(t("What's new in LBPPC {version}", version=VERSION), 24,
+                                 theme.hex_colour(theme.ORANGE), 'Bold', outline=theme.CREAM)
+        title = theme.shadowed(title.rotate(1.5, resample=Image.BICUBIC, expand=True), 4, (0, 2))[0]
+        y = 44
+        parts = [(title, pad - 10, y - 14)]
+        y += title.height - 14
+        for line in self.lines:
+            bullet = theme.paragraph('•', 14, 20, theme.hex_colour(theme.LIME), 'Bold')
+            text = theme.paragraph(line, 14, width - 22, TEXT, 'Regular')
+            parts += [(bullet, pad, y), (text, pad + 22, y)]
+            y += text.height + 6
+        if self.kept:
+            y += 8
+            kept = theme.paragraph(t('Files you had put in LBPPC\'s program folders were kept in {folder}.',
+                                     folder=self.kept), 13, width, MUTED, 'Regular')
+            parts.append((kept, pad, y))
+            y += kept.height
+        buttons_y = y + 36
+        card = theme.notice_card(w, buttons_y + 40, t('Updated'))
+        for image, x, top in parts:
+            card.alpha_composite(image, (int(x), int(top)))
+        return card, buttons_y
+
+    def close(self):
+        if self.closing:
+            return
+        self.closing = True
+        self.ok.forget()
         self.window.grab_release()
         self.animate(0, opening=False)
 
@@ -2045,6 +2306,7 @@ class Launcher(tk.Tk):
         self.set_icon()
         self.configure(bg=BG)
         self.resizable(False, False)
+        self.had_settings = SETTINGS.is_file()  # before load_settings, which may write it: a first install or not
         self.settings = load_settings()
         # The lbppc.com sign-in (lbppc_signin.py): its refresh token lives in settings, DPAPI-locked on disk.
         self.auth = lbppc_signin.Account(load=lambda: self.settings.get('lbppc_signin'), save=self.save_signin)
@@ -2100,6 +2362,7 @@ class Launcher(tk.Tk):
             self.direct_started = None
             self.after(900, self.direct_play)
         self.after_update()
+        self.after(800, self.offer_whats_new)
         # A newer LBPPC on GitHub (scripts/updater.py): asked in the background, offered once nothing else is open.
         self.update_found = None
         if FROZEN or os.environ.get('LBPPC_UPDATE_CHECK') == '1':
@@ -2107,6 +2370,10 @@ class Launcher(tk.Tk):
             self.after(1500, self.offer_update)
             self.ask_password_reset()
         self.scrub = log_privacy.Scrubber(keys=log_privacy.trophy_keys(keys_file=KEYS_FILE))
+        # 0.2.1: a newer shader list from the list server, in the background (packaged, or a test server named).
+        self.sharing = shader_sharing.Background()
+        if FROZEN or os.environ.get('LBPPC_SHADER_SERVER'):
+            self.sharing.start(self.fetch_shader_list)
         self.log_cleaner = None
         if not self.settings.get('logs_scrubbed') and not log_privacy.raw_logs():
             # Logs from before 0.1.1 were written with names and IP addresses in them: cleaned once, in the background.
@@ -2134,6 +2401,21 @@ class Launcher(tk.Tk):
                                          text='' if self.auth.signed_in else self.change_password_label())
         self.after(500, answered)
 
+    def fetch_shader_list(self, cancelled):
+        """On a thread: the published shader list when newer (launcher/shader_sharing.py); a line for the log when one
+        was installed, nothing when offline or nothing is new."""
+        try:
+            done = shader_sharing.fetch(USER, shader_sharing.game_build(ROOT, USER),
+                                        shader_sharing.base_url(self.settings), cancelled=cancelled)
+        except shader_sharing.Error:
+            return None
+        return f'Launcher: shader list {done}' if done.startswith('installed') else None
+
+    def share_shader_list(self, cancelled):
+        """On a thread, after a session with sharing on: the shaders this PC used, uploaded when new."""
+        return shader_sharing.share(ROOT, USER, self.settings.get('game'), self.settings.get('update') or None,
+                                    VERSION, shader_sharing.base_url(self.settings), cancelled)
+
     def check_for_update(self):
         """On a thread: the newest release, when newer (offline or GitHub refusing: nothing is said)."""
         try:
@@ -2159,10 +2441,33 @@ class Launcher(tk.Tk):
             self.update_cleaner.start()
         if os.environ.pop('LBPPC_UPDATED', None):
             self.set_state(t('Updated to LBPPC {version}', version=VERSION), GOOD)
+        kept = self.update_kept = os.environ.pop('LBPPC_UPDATE_KEPT', None)
+        if kept:  # ticket #128: files of the player's found in a program folder the update replaced
+            self.append([f'Launcher: files found in LBPPC\'s program folders that were not part of LBPPC were kept '
+                         f'in {kept}'])
         failed = os.environ.pop('LBPPC_UPDATE_FAILED', None)
         if failed:
             self.set_state(t('The update failed; still on {version}', version=VERSION), ERROR)
             self.append([f'Launcher: the update failed: {failed}'])
+
+    def offer_whats_new(self):
+        """The "What's new" card once per version after an update (whats_new.py), when no other card is open and the
+        game isn't running; never on a first install or for --play (shown the next time the launcher is opened)."""
+        if self.direct:
+            return
+        if self.card or self.process:
+            self.after(1000, self.offer_whats_new)
+            return
+        action = whats_new.decide(self.settings.get('whats_new_seen', ''), VERSION, self.had_settings)
+        if action == 'nothing':
+            return
+        lines = whats_new.lines(whats_new.load(), VERSION)
+        kept = whats_new.kept_folder(getattr(self, 'update_kept', None), DATA)
+        # Remembered before it is shown: never twice, even if the launcher closes with the card open.
+        self.settings['whats_new_seen'] = VERSION
+        store_marker('whats_new_seen', VERSION)
+        if action == 'show' and (lines or kept):
+            WhatsNewNotice(self, lines, kept)
 
     def collect_garbage(self):
         gc.collect()
@@ -2506,7 +2811,9 @@ class Launcher(tk.Tk):
         language = self.settings.get('language', 'auto')
         if language not in {code for _name, code in LANGUAGES}:  # Arabic (21), offered in 0.1.1 only, among others
             language = self.settings['language'] = 'auto'
-        return windows_language() if language == 'auto' else language
+        number = windows_language() if language == 'auto' else language
+        _GAME_LANGUAGE['number'] = number  # the file check's words about missing voices (with_language)
+        return number
 
     def language_changed(self):
         """The launcher draws its text once: a new language takes a restart, done here unless the game is running."""
@@ -3052,15 +3359,18 @@ class Launcher(tk.Tk):
             self.log_top.withdraw()
         self.scene.itemconfigure(self.log_link, text=t('Hide log') if self.log_shown else t('Show log'))
 
-    def play(self):
+    def play(self, safe=False):
+        """Starts the game (run.py). safe: "Start once with safe settings" from the crash card: this start only, without
+        the extra frames and frame generation (run.py LBPPC_SAFE_START); the saved settings are not changed."""
         if self.process or self.refresh_game() not in ('ready', 'warn'):
             return
+        self.sharing.cancel()  # the shader list's background work leaves the disk to the game
         if self.log_cleaner and self.log_cleaner.is_alive():
             self.log_cleaner.join()  # run.py moves last_run.log as it starts: the clean-up finishes first
         if self.friends.busy:
             # shadNet takes one sign-in per account: the game's would fail while the friends list is signed in.
             self.set_state(t('Starting...'), WARN)
-            self.after(150, self.play)
+            self.after(150, self.play, safe)
             return
         self.store()
         env = dict(os.environ)
@@ -3119,11 +3429,17 @@ class Launcher(tk.Tk):
             env[variable] = '1' if self.settings['diagnostics'].get(key) else '0'
         env['PYTHONUNBUFFERED'] = '1'
         env['LBPPC_VERSION'] = VERSION
+        env.pop('LBPPC_SAFE_START', None)
+        if safe:
+            env['LBPPC_SAFE_START'] = '1'
         # Other players' names the launcher knows, left out of the log (scripts/log_privacy.py, run.py).
         env['LBPPC_LOG_NAMES'] = ','.join(known_players(self.friends.friends))
         self.scrub = log_privacy.from_environment({**env, **beta_env()}, keys_file=KEYS_FILE)
         flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
         self.clear_log()
+        if safe:
+            self.append(['Launcher: starting once with safe settings (extra frames and frame generation off; the '
+                         'saved settings are unchanged)'])
         # The bridge's name before 0.1.1 (bbport_dlss.dll) is still loaded.
         dlss_files = [name if name != 'lbppc_dlss.dll' or (BIN / name).is_file() else 'bbport_dlss.dll'
                       for name in DLSS_FILES]
@@ -3132,6 +3448,7 @@ class Launcher(tk.Tk):
             self.append(['Launcher: the DLSS files are missing next to the game; frame generation uses FSR 3.1.'])
         command = [sys.executable, '--script'] if FROZEN else [sys.executable]
         update = self.settings.get('update')
+        self.started_at = time.time()  # a log older than this start is an earlier run's (game_crash)
         self.process = subprocess.Popen(command + [str(ROOT / 'run.py'), self.settings['game'],
                                                    *(['--update', update] if update else [])], cwd=ROOT,
                                         env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -3174,6 +3491,9 @@ class Launcher(tk.Tk):
                     self.stop_presence()  # the game's own status (the menu turned it on): one status, not two
         except queue.Empty:
             pass
+        if self.sharing.result:
+            shown.append(self.sharing.result)
+            self.sharing.result = None
         if shown:
             self.append(shown)
         self.after(100, self.pump)
@@ -3181,8 +3501,8 @@ class Launcher(tk.Tk):
     def append(self, lines):
         self.log.configure(state='normal')
         for line in lines:
-            tag = 'bad' if line.startswith(('Fault', 'STOP', 'Game exited')) else \
-                'warn' if line.startswith(('Launcher:', 'LBPPC_')) else ()
+            tag = 'bad' if line.startswith(('Fault', 'STOP', 'Game exited', "Can't start")) else \
+                'warn' if line.startswith(('Launcher:', 'LBPPC_', 'Graphics:')) else ()
             self.log.insert('end', line + '\n', tag)
         excess = int(self.log.index('end-1c').split('.')[0]) - 2000
         if excess > 0:
@@ -3211,10 +3531,37 @@ class Launcher(tk.Tk):
                 self.reveal()
             if not self.log_shown:
                 self.toggle_log()
+            crash = self.game_crash()
+            if crash:
+                self.append([f'Launcher: the game closed unexpectedly ({crash.code}): {crash.reason_text(crash_reasons.english)}'])
+                self.after(300, self.show_crash, crash)
         self.reload_ini_choices()  # before refresh_game's store(): the game's menu may have changed them
         self.refresh_game()
+        if self.settings['diagnostics'].get('share_shaders'):
+            self.sharing.start(self.share_shader_list)  # after the session: never before or during one
         if self.direct and (stopped or code == 0):
             self.close()  # the game closed normally: nothing to show
+
+    def game_crash(self):
+        """Why the game just closed, when it closed unexpectedly (scripts/crash_reasons.py on out/last_run.log), else
+        None: a normal quit, Stop, an exit from outside, or run.py stopping before the game ran (then the log may still
+        be an earlier run's: one written before this start is not read)."""
+        try:
+            if LOG.stat().st_mtime < getattr(self, 'started_at', time.time()) - 2:
+                return None
+            return crash_reasons.diagnose(crash_reasons.read_log(LOG))
+        except Exception as error:  # noqa: BLE001 - the card is a help, never a reason for the launcher to fail
+            self.append([f'Launcher: the game\'s log could not be read for the cause: {error}'])
+            return None
+
+    def show_crash(self, crash):
+        """The crash card once no other card is open and the game isn't running again."""
+        if self.process or not self.winfo_exists():
+            return
+        if self.card:
+            self.after(500, self.show_crash, crash)
+            return
+        CrashNotice(self, crash)
 
     @staticmethod
     def end_process(process):
@@ -3901,7 +4248,7 @@ class ControlsPage:
         # merge M-R11: Controllers (lbppc.ini, the in-game menu's Controls and Players pages' names): background input,
         # the Create mouse, motion sensitivity. Each player's controller needs the connected ones: in the game.
         cy0 = y + mouse_h + 12
-        pads_h = 44 + 3 * 38 + 40  # three switches, a two-line hint
+        pads_h = 44 + 4 * 38 + 40  # four switches, a two-line hint
         scene.image('panel:pads', theme.panel(w, pads_h, t('Controllers')), x, cy0)
         self.pads_status = launcher.text(x + 22, cy0 + pads_h - 42, t(LO.CONTROLLERS_HINT), HINT_FONT, MUTED, 'nw',
                                          width=w - 44)

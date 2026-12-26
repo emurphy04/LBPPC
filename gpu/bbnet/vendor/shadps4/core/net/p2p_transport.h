@@ -270,7 +270,7 @@ private:
         size_t largest_sent = 0, largest_received = 0;
         bool relay_noted = false;
     };
-    std::map<u32, PeerTraffic> traffic_; // by peer IPv4, network order
+    std::map<Endpoint, PeerTraffic> traffic_; // by peer address and port
     Clock::time_point next_traffic_report_{};
     PeerTraffic* TrafficFor(const Endpoint& peer);
     void ReportTraffic(Clock::time_point now);

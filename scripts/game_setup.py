@@ -158,10 +158,9 @@ def quick_check(game, update=None):
     import time
     key, now = (str(game), str(update or '')), time.monotonic()
     if key not in _QUICK or now - _QUICK[key][0] > 20:
-        try:
-            result = game_files.check(game, update=update)
-        except (OSError, ValueError):
-            result = None  # no file list (a development checkout without it): not checked
+        # None when it couldn't run (no file list in a development checkout, or a fault in the checker): not checked,
+        # never a reason to stop.
+        result, _error = game_files.check_safely(game, update=update)
         _QUICK[key] = (now, result)
     return _QUICK[key][1]
 
@@ -313,11 +312,13 @@ class Plan:
                 raise SetupError(t('That update is for {update}, but the game is {game}. Choose the update of the '
                                    'same edition.', update=update.title_id, game=game.title_id))
         self.update = update
-        # Every file of the game and update there at the right size (a second: sizes only), before it is used: a copy
-        # cut short or an update with no game files is said in words now, not as a game that won't start.
-        files = quick_check(game.root, update.root if update else None)
+        # Every file of the game and update there at the right size, its code and samples right (a second or two),
+        # before it is used: a copy cut short or an update with no game files is said in words now (what is wrong,
+        # why, what to do, and its FC- code), not as a game that won't start. A warning (OneDrive, a possible
+        # region mix) doesn't stop Set up: it is kept in `files` for the launcher to show.
+        files = self.files = quick_check(game.root, update.root if update else None)
         if files and not files.ok:
-            raise SetupError(files.summary(False))
+            raise SetupError(files.text())
         # The player's DLC, copied (never moved) into <user>/addcont/CUSA00473/<label>, where the game finds it.
         self.dlc = []
         if dlc_folder:

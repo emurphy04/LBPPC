@@ -13,9 +13,11 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <tuple>
 
 #include <vk_mem_alloc.h>
 
+#include "bbport_fsr41_ui.h"
 #include "bbport_settings.h"
 #include "bbport_toggles.h"
 #include "ffx_vk_portable.h"
@@ -250,6 +252,19 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
         }
     }
     ResolveLbpChoice();
+    // lbppc: with the Upscaler Off (or FSR 1) LBP3 has no LBP3 profile, and BbSettings' upscaler keeps its default
+    // (FSR 3.1) with Bloodborne's trigger compute shader, which LBP3 never runs: Active() stayed true and the
+    // Halton jitter moved the scene's draws every frame with nothing to resolve it (crawling edges). The jitter now
+    // runs only where something resolves it. LBPPC_JITTER_UNRESOLVED=1: as before.
+    {
+        const char* old = std::getenv("LBPPC_JITTER_UNRESOLVED");
+        const char* trigger = std::getenv("BB_UPSCALE_BEFORE_CS");
+        jitter_resolvable = profile || (trigger && trigger[0]) || (old && old[0] == '1');
+        if (enabled && !jitter_resolvable) {
+            std::printf("Upscaler: no temporal upscaler this session: sub-pixel jitter off "
+                        "(LBPPC_JITTER_UNRESOLVED=1: on)\n");
+        }
+    }
     if (enabled && profile) {
         std::printf("Upscaler: %s (%s) on the LBP3 scene colour before pixel shader %016llx (%s)\n",
                     BbSettings::UpscalerName(BbSettings::Get().upscaler),
@@ -288,9 +303,27 @@ void TemporalUpscaler::ResolveLbpChoice() {
     support.fsr4 = int8 || s.fsr411_supported.load() || fsr41;
     // 0.2.0: players see the GPU requirement, the same reason as the in-game menu's (the INT8 model's files are not
     // shipped, so "not installed" told them nothing they could act on); the files case goes to the log.
-    support.fsr4_reason = "needs an AMD Radeon RX 9000 GPU";
+    // #127: on an RX 9000 the GPU is right and the driver lacks the FSR 4.1.x provider: update the driver.
+    const auto properties = instance.GetPhysicalDevice().getProperties();
+    support.fsr4_reason = LbpUpscaling::Fsr4Reason(instance.GetVendorID(), properties.deviceName.data());
     if (int8_gpu && !int8_files && !support.fsr4) {
         std::printf("Upscalers: FSR 4 INT8 model files not found: FSR 4 not offered\n");
+    }
+    if (!support.fsr4) {
+        // What each FSR 4.1 route's check found (vk_fsr4.cpp fsr41_status, the FSR 4.1 menu's Support column).
+        std::string routes;
+        for (const auto& [version, backend, name] :
+             {std::tuple{1, int(BbSettings::Fsr411Vulkan), "4.1.2 Vulkan"}, std::tuple{1, int(BbSettings::Fsr411Dx12), "4.1.2 DX12"},
+              std::tuple{0, int(BbSettings::Fsr411Dx12), "4.1.1 DX12"}, std::tuple{0, int(BbSettings::Fsr411Vulkan), "4.1.1 Vulkan"}}) {
+            int status = s.fsr41_status[version][backend].load();
+            if (status < 0 || status > 8) {
+                status = 5;
+            }
+            routes += std::string(routes.empty() ? "" : "; ") + name + ": " +
+                      Fsr41Ui::texts[0][Fsr41Ui::Supported + status];
+        }
+        std::printf("Upscaler: FSR 4 unavailable: %s (%s; %s)\n", support.fsr4_reason, properties.deviceName.data(),
+                    routes.c_str());
     }
     support.dlss = s.dlss_supported.load();
     static std::string dlss_reason;
@@ -308,7 +341,6 @@ void TemporalUpscaler::ResolveLbpChoice() {
         }
         // 0.2.0-beta2: the GPU this session uses, for the default Upscaler (scripts/upscaling_env.py default_choice:
         // FSR 4 only on an AMD GPU).
-        const auto properties = instance.GetPhysicalDevice().getProperties();
         std::fprintf(f, "gpu_vendor=0x%04x\ngpu=%s\n", unsigned(instance.GetVendorID()),
                      properties.deviceName.data());
         std::fclose(f);
@@ -353,7 +385,8 @@ void TemporalUpscaler::ResolveLbpChoice() {
 }
 
 TemporalUpscaler::~TemporalUpscaler() {
-    if (resources_ready) scheduler.Finish();
+    if (resources_ready || sr_pre_depth.buffer) scheduler.Finish();
+    DestroySrBuffers(); // LBPPC_SR_UI_AFTER's tail helpers
     if (context) {
         scheduler.Finish();
         ffxVkPortableUpscaleContextDestroy(context);
@@ -416,6 +449,8 @@ bool TemporalUpscaler::OnFrameStart() {
         }
     }
     sr_captured = false; // lbp3: F108: a new frame (OnDisplayPass has used it)
+    sr_tail = sr_tail_possible = camera_taken = false; // LBPPC_SR_UI_AFTER
+    ReadSrUiSwitch(); // LBPPC_SR_UI_SWITCH (diagnostics)
     const auto& settings = BbSettings::Get();
     // The guest's startup resolution patch remains in effect until restart. Keep the FSR
     // model at the applied preset while the menu saves the requested one for run.sh.
@@ -425,7 +460,7 @@ bool TemporalUpscaler::OnFrameStart() {
     const int scene_preset = profile ? int(BbSettings::NativeAA) : preset;
     if (applied_preset != preset || settings.upscaler == BbSettings::UpscalerOff) failed = false;
     const bool active = Active();
-    const bool jitter_on = active && settings.jitter && !BbToggle::Disabled(1u << 25);
+    const bool jitter_on = active && jitter_resolvable && settings.jitter && !BbToggle::Disabled(1u << 25);
     const int upscaler = settings.upscaler.load();
     const int backend = settings.fsr411_backend;
     const bool method_changed = (upscaler == BbSettings::UpscalerFsr411 ||
@@ -2312,6 +2347,24 @@ vk::ImageView TemporalUpscaler::Mirror(vk::Image image, std::vector<MirrorView>&
 
 bool TemporalUpscaler::RedirectColor(VideoCore::ImageId color,
                                      const VideoCore::ImageViewInfo& view_info, Target& target) {
+    if (sr_tail && color == sr_source && sr_image) {
+        // lbppc (LBPPC_SR_UI_AFTER): the frame's tail draws into the upscaled image, scaled by output / render.
+        ++sr_tail_passes;
+        target = {Mirror(vk::Image(sr_image), sr_views, view_info.format, {}), vk::ImageLayout::eGeneral,
+                  sr_width, sr_height, false};
+        return true;
+    }
+    if (sr_tail && texture_cache.GetImage(color).info.guest_address == sr_scene_address) {
+        static u32 told = 0;
+        if (told < 8) {
+            ++told;
+            const auto& image = texture_cache.GetImage(color);
+            std::printf("Upscaler: UI after the upscale: a pass into the scene colour's memory through another "
+                        "image (%s %ux%u) is not redirected\n",
+                        vk::to_string(image.info.pixel_format).c_str(), image.info.size.width,
+                        image.info.size.height);
+        }
+    }
     if (ui_phase && color == ui_color) {
         target = {Mirror(vk::Image(ui_image), ui_views, view_info.format, {}),
                   vk::ImageLayout::eGeneral, ui_width, ui_height, true};
@@ -2374,7 +2427,20 @@ bool TemporalUpscaler::RedirectColor(VideoCore::ImageId color,
     return true;
 }
 
-bool TemporalUpscaler::RedirectDepth(VideoCore::ImageId depth, Target& target) {
+bool TemporalUpscaler::RedirectDepth(VideoCore::ImageId depth, Target& target, bool tail_ok) {
+    if (sr_tail && depth == sr_scene_depth && tail_ok) {
+        // lbppc (LBPPC_SR_UI_AFTER): F114's output-size copy of the scene depth, copied once at the tail's first depth
+        // pass; the tail's own depth writes stay in it for the display pass's UI (no second copy this frame).
+        if (sr_tail_depth) {
+            sr_depth_pass = display_passes; // copied at this tail's first depth pass: no second copy
+        }
+        if (!SrDisplayDepth(depth, sr_width, sr_height, target)) {
+            return false;
+        }
+        sr_tail_depth = true;
+        sr_depth_pass = display_passes + 1; // OnDisplayPass's increment makes it this display pass's copy
+        return true;
+    }
     if (!ui_phase || depth != ui_depth) {
         return false;
     }
@@ -2422,6 +2488,14 @@ bool TemporalUpscaler::RedirectSampled(VideoCore::ImageId image,
     view = Mirror(vk::Image(ui_image), ui_views, info.format, info.mapping);
     layout = vk::ImageLayout::eGeneral;
     return true;
+}
+
+void TemporalUpscaler::DumpSrImage(int index, const char* name) {
+    if (!sr_image) {
+        return;
+    }
+    DumpImages(instance, scheduler, scheduler.CommandBuffer(), index,
+               {{vk::Image(sr_image), sr_width, sr_height, 4, name, "rgba"}});
 }
 
 bool TemporalUpscaler::DisplayOverride(VAddr address, Display& display) {

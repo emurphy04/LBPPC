@@ -128,6 +128,8 @@ add_host_shader(upscale_merge.comp upscale_merge_comp)
 # lbppc (M-R13): LBP3's RGBA8 scene colour (native AA) and the F108 super-resolution compose.
 add_host_shader(upscale_merge.comp upscale_merge_ldr_comp LDR_SCENE=1)
 add_host_shader(sr_compose.comp sr_compose_comp)
+# lbppc (0.2.1, LBPPC_SR_UI_AFTER): the tail's unjittered depth and its write-backs into the game's scene targets.
+add_host_shader(sr_tail.comp sr_tail_comp)
 add_host_shader(upscale_reactive.comp upscale_reactive_comp)
 add_host_shader(fsr4vk_prepare.comp fsr4vk_prepare_comp)
 add_host_shader(test_fsr411_consume.comp test_fsr411_consume_comp)
@@ -379,6 +381,13 @@ if (WIN32)
     target_compile_options(driver-fault-guard-test PRIVATE -UNDEBUG
         $<$<COMPILE_LANGUAGE:CXX>:-include ${CMAKE_CURRENT_SOURCE_DIR}/shim/bb_win_compat.h>)
     target_link_libraries(driver-fault-guard-test PRIVATE bcrypt -pthread)
+    # lbppc (#114): pipeline builds on Intel's driver with a made-up driver that faults (no GPU).
+    add_executable(intel-pipelines-test EXCLUDE_FROM_ALL ../tests/test_intel_pipelines.cpp
+        shim/bbport_intel_pipelines.cpp shim/bbport_write_log.cpp ../src/compat_win.c)
+    target_include_directories(intel-pipelines-test PRIVATE ../src shim)
+    target_compile_options(intel-pipelines-test PRIVATE -UNDEBUG
+        $<$<COMPILE_LANGUAGE:CXX>:-include ${CMAKE_CURRENT_SOURCE_DIR}/shim/bb_win_compat.h>)
+    target_link_libraries(intel-pipelines-test PRIVATE Vulkan::Headers bcrypt -pthread)
     # The PS4 range (64 GiB - 1 TiB) must stay free: no high-entropy ASLR for heaps and stacks.
     # The guest main thread runs on the process stack: 16 MiB, committed (no stack probes).
     target_link_options(LBPPC-Game PRIVATE -Wl,--disable-high-entropy-va "SHELL:-Xlinker --stack -Xlinker 16777216,16777216")
@@ -408,6 +417,15 @@ target_compile_options(np-requests-test PRIVATE -UNDEBUG -Wall -Wextra)
 add_executable(np-guest-test EXCLUDE_FROM_ALL ../tests/test_np_guest.cpp)
 target_include_directories(np-guest-test PRIVATE bbnet/include bbnet/vendor/shadps4 shadps4)
 target_compile_options(np-guest-test PRIVATE -UNDEBUG -Wall -Wextra)
+# lbppc: online: the network wake handle (a late loopback byte froze the game's epoll wait, 2026-12-07).
+add_executable(wake-handle-test EXCLUDE_FROM_ALL ../tests/test_wake_handle.cpp bbnet/vendor/shadps4/core/net/host_net.cpp)
+target_include_directories(wake-handle-test PRIVATE bbnet/vendor/shadps4 shadps4)
+target_compile_options(wake-handle-test PRIVATE -UNDEBUG -Wall -Wextra)
+if(WIN32)
+    target_sources(wake-handle-test PRIVATE third_party/wepoll/wepoll.c)
+    target_include_directories(wake-handle-test PRIVATE third_party/wepoll)
+    target_link_libraries(wake-handle-test PRIVATE ws2_32)
+endif()
 add_executable(farc-index-test EXCLUDE_FROM_ALL ../tests/test_farc_index.cpp)
 target_include_directories(farc-index-test PRIVATE bbnet/vendor/shadps4)
 target_compile_options(farc-index-test PRIVATE -UNDEBUG -Wall -Wextra)
@@ -565,13 +583,23 @@ target_compile_options(menu-rows-test PRIVATE -UNDEBUG -Wall -Wextra)
 # numbers checked: ninja -C out/gpu menu-preview, then menu-preview <folder> (no folder: the checks only).
 # M-R17: it runs the overlay's own sheet layout (bbport_menu_sheet.cpp) at 17 window sizes and fails on anything
 # outside its panel, and walks every page with the controller (each row reached and changed).
-add_executable(menu-preview EXCLUDE_FROM_ALL tools/menu_preview.cpp shim/bbport_menu_skin.cpp shim/bbport_menu_sheet.cpp
+add_executable(menu-preview EXCLUDE_FROM_ALL tools/menu_preview.cpp tools/cpu_raster.cpp shim/bbport_menu_skin.cpp shim/bbport_menu_sheet.cpp
     shim/bbport_menu_rows.cpp shim/lbp3_ui_style.cpp third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp
     third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp)
 target_include_directories(menu-preview PRIVATE shim third_party/imgui)
 target_compile_definitions(menu-preview PRIVATE LBP3_FONT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts")
 target_compile_options(menu-preview PRIVATE -UNDEBUG)
 target_link_libraries(menu-preview PRIVATE miniz::miniz)
+# The on-screen keyboard (osk_model, osk_words, osk_overlay; lbp3-recompiled's osktest) without the game, a window or
+# a GPU: ninja -C out/gpu osk-test, then osk-test (the checks) or osk-test --shot <folder> (PNGs of every page).
+add_executable(osk-test EXCLUDE_FROM_ALL ../tests/test_osk.cpp shim/osk_model.cpp shim/osk_words.cpp
+    shim/osk_overlay.cpp shim/lbp3_ui_style.cpp tools/cpu_raster.cpp third_party/imgui/imgui.cpp
+    third_party/imgui/imgui_draw.cpp third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp)
+target_include_directories(osk-test PRIVATE shim tools third_party/imgui)
+target_compile_definitions(osk-test PRIVATE LBP3_FONT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts"
+    OSK_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../data/osk")
+target_compile_options(osk-test PRIVATE -UNDEBUG)
+target_link_libraries(osk-test PRIVATE miniz::miniz PkgConfig::SDL3)
 
 # lbp3 (merge M-R8): their tests/test_perf_overlay.cpp and test_graphics_settings.cpp adapted to the merged settings,
 # and the in-game bug report's zip: ninja perf-overlay-test graphics-settings-test bug-report-test.
@@ -661,6 +689,19 @@ endforeach()
 add_executable(wait-diagnostics-test EXCLUDE_FROM_ALL ../tests/test_wait_diagnostics.cpp)
 target_include_directories(wait-diagnostics-test PRIVATE shadps4)
 target_compile_options(wait-diagnostics-test PRIVATE -UNDEBUG)
+# lbppc (0.2.1): the shader list read as hostile bytes (video_core/shader_list.cpp): truncated,
+# oversized and randomly mutated lists, every check's refusal, and the cache layout that
+# scripts/shader_list_format.py assumes (its LAYOUT table): ninja -C out/gpu shader-list-test, then
+# run it. No GPU, no game files.
+add_executable(shader-list-test EXCLUDE_FROM_ALL ../tests/test_shader_list.cpp
+    shadps4/video_core/shader_list.cpp)
+target_include_directories(shader-list-test PRIVATE shim shadps4 ${SHADER_INCLUDE} third_party/gcn/include
+    third_party/half/include third_party/xbyak)
+target_link_libraries(shader-list-test PRIVATE Vulkan::Headers fmt::fmt Boost::headers magic_enum::magic_enum)
+target_compile_options(shader-list-test PRIVATE -UNDEBUG -Wall -Wextra -Wno-unused-parameter)
+if (WIN32)
+    target_compile_definitions(shader-list-test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN VK_USE_PLATFORM_WIN32_KHR)
+endif()
 add_executable(page-state-test EXCLUDE_FROM_ALL ../tests/test_page_state.cpp)
 target_include_directories(page-state-test PRIVATE ../tests/stubs shim shadps4)
 target_link_libraries(page-state-test PRIVATE Boost::headers)

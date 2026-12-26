@@ -17,6 +17,8 @@
 #include <cstdint>
 #include <string_view>
 
+#include "../fg401_dx12/fg401_support.h" // IsRx9000 (header-only, no Windows calls)
+
 namespace LbpUpscaling {
 
 enum Choice : int { Off = 0, Fsr1, Fsr3, Fsr4, Dlss, ChoiceCount };
@@ -124,6 +126,15 @@ struct Support {
     const char* dlss_reason = nullptr;
 };
 
+/// Why FSR 4 cannot run when no route works (#127). An AMD Radeon RX 9000 then lacks the driver's FSR 4.1.x provider
+/// (an older AMD driver): it is told to update the driver, not that it needs the GPU it has. Any other GPU keeps the
+/// GPU requirement. launcher/upscaling_choice.py matches both texts (upscalers.ini).
+inline constexpr const char* Fsr4NeedsRx9000 = "needs an AMD Radeon RX 9000 GPU";
+inline constexpr const char* Fsr4NeedsDriver = "your AMD driver doesn't offer FSR 4: update the AMD driver";
+inline const char* Fsr4Reason(std::uint32_t vendor, std::string_view gpu_name) {
+    return IsRx9000(vendor, gpu_name) ? Fsr4NeedsDriver : Fsr4NeedsRx9000;
+}
+
 /// One line why `choice` cannot run here, or nullptr. FSR 1 and Off always can.
 inline const char* Unavailable(int choice, const Support& support) {
     switch (choice) {
@@ -132,7 +143,7 @@ inline const char* Unavailable(int choice, const Support& support) {
     case Fsr4:
         return support.fsr4 && support.fsr3 ? nullptr
                : support.fsr4_reason        ? support.fsr4_reason
-                                            : "needs an AMD Radeon RX 9000 GPU";
+                                            : Fsr4NeedsRx9000;
     case Dlss:
         return support.dlss && support.fsr3 ? nullptr
                : support.dlss_reason        ? support.dlss_reason

@@ -500,6 +500,9 @@ void PipelineCache::FinishAsyncBuilds() {
         if (!build.pipeline->IsBuilt()) {
             return false;
         }
+        if (build.listed && listed_builds && --listed_builds == 0) {
+            ListGuard("play", false); // lbppc: the shader list's last background build is done
+        }
         if (build.pipeline->IsValid()) {
             RegisterPipelineData(build.key, build.hash, build.sdata);
             ++num_new_pipelines;

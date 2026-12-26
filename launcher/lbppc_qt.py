@@ -19,6 +19,7 @@ import runpy
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
 
 # Frozen with PyInstaller: LBPPC sits in the package folder and runs run.py and the preparation scripts itself
@@ -313,6 +314,10 @@ class SetupDialog(QDialog):
         layout.addWidget(self.progress)
 
         buttons = QHBoxLayout()
+        # 0.2.1: the file check's whole result in English (every outcome code and file), for a help post.
+        self.copy_button = QPushButton(core.t('Copy details'))
+        self.copy_button.clicked.connect(self._copy_details)
+        buttons.addWidget(self.copy_button)
         self.cancel = QPushButton(core.t('Cancel'))
         self.cancel.clicked.connect(self._cancel)
         self.go = QPushButton(core.t('Set up'))
@@ -394,8 +399,12 @@ class SetupDialog(QDialog):
             if plan:
                 plan.check_space()
                 self.plan = plan
-                self.summary.setText(plan.summary() + ('.' if plan.steps else ''))
-                self.summary.setStyleSheet('color: #f0f0e8;' if plan.steps else 'color: #9ccc65;')
+                files = getattr(plan, 'files', None)
+                warning = core.with_language(files) if files and files.severity == 'warn' else None
+                self.summary.setText((warning.text() + '\n' if warning else '') + plan.summary() +
+                                     ('.' if plan.steps else ''))
+                self.summary.setStyleSheet('color: #f2a33a;' if warning else
+                                           'color: #f0f0e8;' if plan.steps else 'color: #9ccc65;')
             else:
                 self.summary.setText(core.t('Choose your game folder to begin.'))
                 self.summary.setStyleSheet('color: #aab2c4;')
@@ -408,6 +417,30 @@ class SetupDialog(QDialog):
         ready = bool(self.plan)
         self.go.setEnabled(ready)
         self.go.setText(core.t('Use these folders') if self.plan and not self.plan.steps else core.t('Set up'))
+
+    def _copy_details(self):
+        """The file check's result for support (game_files.Result.copy_text: every outcome code, file and diagnosis,
+        in English) onto the clipboard, from a quick check of the chosen folders."""
+        if self.running:
+            return
+        game = core.game_setup.Folder(self.game.text().strip())
+        if not game.root:
+            self.summary.setText(core.t('Choose your game folder to begin.'))
+            self.summary.setStyleSheet('color: #f2a33a;')
+            return
+        update_text = self.update.text().strip()
+        update = (core.game_setup.separate_update(game, update_text or None)
+                  if game.version != core.game_setup.VERSION else None)
+        result, error = core.game_files.check_safely(game.root, update=update)
+        result = core.with_language(result)
+        text = result.copy_text() if result else core.game_files.failed_text(error, core.game_files.english)
+        try:  # without the player's details (a user name in a path in an error), as in a report
+            text = core.report_scrubber(self.settings).text(text)
+        except Exception:  # noqa: BLE001 - copying must still work
+            pass
+        QApplication.clipboard().setText(text)
+        self.summary.setText(core.t('Details copied: paste them into your help post.'))
+        self.summary.setStyleSheet('color: #9ccc65;')
 
     def _start(self):
         if self.running or not self.plan:
@@ -692,6 +725,132 @@ class UpdateDialog(QDialog):
             self.busy = False
             self.pump.stop()
         event.accept()
+
+
+class CrashDialog(QDialog):
+    """The game closed unexpectedly (scripts/crash_reasons.py read its log): the likely reason and one step, its GC-
+    code, and Create report, Copy details, Close. When the extra frames or frame generation are on, also "Start once
+    with safe settings": the game starts once without them (run.py LBPPC_SAFE_START), the saved settings unchanged.
+    An offer only: nothing is changed unless the player clicks it (the Tk launcher's CrashNotice)."""
+
+    def __init__(self, parent, diagnosis):
+        super().__init__(parent)
+        self.launcher, self.diagnosis, self.safe = parent, diagnosis, False
+        settings = parent.settings
+        safe_key = (settings.get('frame_rate', core.FRAME_RATE_DEFAULT) != '30', settings.get('frame_gen', 'off') != 'off')
+        self.setWindowTitle(core.t('Game closed'))
+        self.setMinimumWidth(560)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 18)
+        layout.setSpacing(10)
+        title = QLabel(core.t('The game closed unexpectedly'))
+        title.setObjectName('title')
+        title.setStyleSheet('font-size: 20pt;')
+        layout.addWidget(title)
+        reason = label(diagnosis.reason_text(), 'section')
+        layout.addWidget(reason)
+        layout.addWidget(label(diagnosis.step_text()))
+        layout.addWidget(label(core.t('Code {code} (game exit {exit})', code=diagnosis.code,
+                                      exit=diagnosis.exit_text or '?')))
+        if any(safe_key):
+            layout.addWidget(label(core.t(core.SAFE_TEXTS[safe_key])))
+        self.note = label('')
+        layout.addWidget(self.note)
+        buttons = QHBoxLayout()
+        report = QPushButton(core.t('Create report'))
+        report.clicked.connect(self._report)
+        copy = QPushButton(core.t('Copy details'))
+        copy.clicked.connect(self._copy_details)
+        buttons.addWidget(report)
+        buttons.addWidget(copy)
+        buttons.addStretch(1)
+        if any(safe_key):
+            safe = QPushButton(core.t('Start once with safe settings'))
+            safe.clicked.connect(self._safe_start)
+            buttons.addWidget(safe)
+        close = QPushButton(core.t('Close'))
+        close.setDefault(True)
+        close.clicked.connect(self.reject)
+        buttons.addWidget(close)
+        layout.addLayout(buttons)
+
+    def _say(self, text, colour='#aab2c4'):
+        self.note.setText(text)
+        self.note.setStyleSheet(f'color: {colour};')
+
+    def _report(self):
+        """The same zip as Make a report (core.make_report), its folder opened."""
+        try:
+            path = core.make_report(self.launcher.friends.friends)
+        except OSError as error:
+            self._say(core.t('The report could not be made: {error}', error=error), '#ff7b6b')
+            return
+        self._say(core.t('Report saved: {file}', file=path.name), '#9ccc65')
+        try:
+            core.open_path(path.parent)
+        except OSError:
+            pass
+
+    def details(self):
+        """Copy details' text: the diagnosis in English with the LBPPC and game versions, without the player's
+        details (no folders: the game's edition and version only)."""
+        settings = self.launcher.settings
+        game = ''
+        try:
+            folder = core.game_setup.Folder(settings.get('game') or None)
+            update = core.game_setup.Folder(settings.get('update')) if settings.get('update') else None
+            if folder.title_id:
+                version = update.version if update and update.version else folder.version
+                game = f'; LittleBigPlanet 3 {folder.title_id} {version or "?"}'
+        except (OSError, ValueError, TypeError):
+            pass
+        text = self.diagnosis.copy_text(f'LBPPC {core.VERSION}{game}')
+        try:  # as reports are (a user name in a quoted log line)
+            text = core.report_scrubber(settings).text(text)
+        except Exception:  # noqa: BLE001 - copying must still work
+            pass
+        return text
+
+    def _copy_details(self):
+        QApplication.clipboard().setText(self.details())
+        self._say(core.t('Details copied: paste them into your help post.'), '#9ccc65')
+
+    def _safe_start(self):
+        """The game started once without the extra frames and frame generation (LauncherWindow._play(safe=True))."""
+        if self.launcher.process:
+            return
+        self.safe = True
+        self.accept()
+
+
+class WhatsNewDialog(QDialog):
+    """Once after an update (whats_new.py decides when): this version, a few short lines of what changed
+    (launcher/assets/whats_new.json, in English), and where an update kept files the player had put in LBPPC's
+    program folders (scripts/updater.py, ticket #128)."""
+
+    def __init__(self, parent, lines, kept=''):
+        super().__init__(parent)
+        self.setWindowTitle(core.t('Updated'))
+        self.setMinimumWidth(520)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 18)
+        layout.setSpacing(8)
+        title = QLabel(core.t("What's new in LBPPC {version}", version=core.VERSION))
+        title.setObjectName('title')
+        title.setStyleSheet('font-size: 20pt;')
+        layout.addWidget(title)
+        for line in lines:
+            layout.addWidget(label('\u2022 ' + line))
+        if kept:
+            layout.addWidget(label(core.t('Files you had put in LBPPC\'s program folders were kept in {folder}.',
+                                          folder=kept)))
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        ok = QPushButton(core.t('Got it'))
+        ok.setDefault(True)
+        ok.clicked.connect(self.accept)
+        buttons.addWidget(ok)
+        layout.addLayout(buttons)
 
 
 class KeyButton(QPushButton):
@@ -1575,9 +1734,10 @@ class FriendsPage(QWidget):
 
 
 class LauncherWindow(QWidget):
-    def __init__(self, settings, direct=False):
+    def __init__(self, settings, direct=False, had_settings=True):
         super().__init__()
         self.settings = settings
+        self.had_settings = had_settings  # launcher.json was there before this start: not a first install
         self.direct = direct
         self.process = None
         self.stopping = False
@@ -1600,6 +1760,11 @@ class LauncherWindow(QWidget):
         self.timer.timeout.connect(self._pump)
         self.timer.start(100)
         self._after_update()
+        QTimer.singleShot(800, self._offer_whats_new)
+        # 0.2.1: a newer shader list from the list server, in the background (packaged, or a test server named).
+        self.sharing = core.shader_sharing.Background()
+        if FROZEN or os.environ.get('LBPPC_SHADER_SERVER'):
+            self.sharing.start(self._fetch_shader_list)
         if FROZEN or os.environ.get('LBPPC_UPDATE_CHECK') == '1':
             threading.Thread(target=self._check_update, daemon=True).start()
             self.update_timer = QTimer(self)
@@ -2405,21 +2570,24 @@ class LauncherWindow(QWidget):
         if presence:
             threading.Thread(target=lambda: (presence.clear(), presence.close()), daemon=True).start()
 
-    def _play(self):
+    def _play(self, safe=False):
+        """Starts the game (run.py). safe: "Start once with safe settings" from the crash card: this start only,
+        without the extra frames and frame generation (run.py LBPPC_SAFE_START); the saved settings are not changed."""
         if self.process:
             return
         if self._refresh() not in ('ready', 'warn'):
             self._show_log()
             return
+        self.sharing.cancel()  # the shader list's background work leaves the disk to the game
         if self.friends.busy:
             self._set_status(core.t('Starting...'), 'busy')
-            QTimer.singleShot(150, self._play)
+            QTimer.singleShot(150, lambda: self._play(safe))
             return
         self._save()
         warnings = []
         try:
             env, self.scrub = core.game_environment(self.settings, self.friends.friends, warn=warnings.append,
-                                                    auth=self.auth)
+                                                    auth=self.auth, safe=safe)
         except (core.online_accounts.AccountError, core.lbppc_signin.SignInError) as error:
             if not self.auth.signed_in:
                 self._show_signin()
@@ -2435,11 +2603,15 @@ class LauncherWindow(QWidget):
                                    'FSR 3.1.'))
         self.lines = queue.Queue()
         self.log.clear()
+        if safe:
+            warnings.append('Launcher: starting once with safe settings (extra frames and frame generation off; the '
+                            'saved settings are unchanged)')
         for line in warnings:
             self.log.appendPlainText(line)
         flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
         command = [sys.executable, '--script'] if FROZEN else [sys.executable]
         update = self.settings.get('update')
+        self.started_at = time.time()  # a log older than this start is an earlier run's (_game_crash)
         try:
             self.process = subprocess.Popen(
                 command + [str(core.ROOT / 'run.py'), self.settings['game'],
@@ -2481,6 +2653,9 @@ class LauncherWindow(QWidget):
                     self._set_status(core.t('Running'), 'ready')
         except queue.Empty:
             pass
+        if self.sharing.result:
+            shown.append(self.sharing.result)
+            self.sharing.result = None
         if shown:
             self.log.appendPlainText('\n'.join(shown))
             bar = self.log.verticalScrollBar()
@@ -2500,9 +2675,54 @@ class LauncherWindow(QWidget):
         else:
             self._set_status(core.t('Ended with an error: see the log'), 'error')
             self._show_log()
+        # 0.2.1: why the game closed, when it closed unexpectedly (crash_reasons decides; a normal quit, Stop or an
+        # exit from outside gives nothing).
+        crash = None if stopped else self._game_crash()
+        if crash:
+            self.log.appendPlainText(f'Launcher: the game closed unexpectedly ({crash.code}): '
+                                     f'{crash.reason_text(core.crash_reasons.english)}')
+            QTimer.singleShot(300, lambda: self._show_crash(crash))
         self._refresh()
+        if self.settings['diagnostics'].get('share_shaders'):
+            self.sharing.start(self._share_shader_list)  # after the session: never before or during one
         if self.direct and (stopped or code == 0):
             self.close()
+
+    def _game_crash(self):
+        """Why the game just closed, when it closed unexpectedly (scripts/crash_reasons.py on out/last_run.log), else
+        None. A log written before this start is an earlier run's and is not read."""
+        try:
+            if core.LOG.stat().st_mtime < getattr(self, 'started_at', time.time()) - 2:
+                return None
+            return core.crash_reasons.diagnose(core.crash_reasons.read_log(core.LOG))
+        except Exception as error:  # noqa: BLE001 - the card is a help, never a reason for the launcher to fail
+            self.log.appendPlainText(f'Launcher: the game\'s log could not be read for the cause: {error}')
+            return None
+
+    def _show_crash(self, crash):
+        """The crash card, unless the game is running again."""
+        if self.process:
+            return
+        dialog = CrashDialog(self, crash)
+        dialog.exec()
+        if dialog.safe:
+            self._play(safe=True)
+
+    def _fetch_shader_list(self, cancelled):
+        """On a thread: the published shader list when newer (launcher/shader_sharing.py); a line for the log when
+        one was installed, nothing when offline or nothing is new."""
+        try:
+            done = core.shader_sharing.fetch(core.USER, core.shader_sharing.game_build(core.ROOT, core.USER),
+                                             core.shader_sharing.base_url(self.settings), cancelled=cancelled)
+        except core.shader_sharing.Error:
+            return None
+        return f'Launcher: shader list {done}' if done.startswith('installed') else None
+
+    def _share_shader_list(self, cancelled):
+        """On a thread, after a session with sharing on: the shaders this PC used, uploaded when new."""
+        return core.shader_sharing.share(core.ROOT, core.USER, self.settings.get('game'),
+                                         self.settings.get('update') or None, core.VERSION,
+                                         core.shader_sharing.base_url(self.settings), cancelled)
 
     def _stop(self):
         if self.process and not self.stopping:
@@ -2537,10 +2757,33 @@ class LauncherWindow(QWidget):
             threading.Thread(target=core.updater.clean_up, args=(core.DATA,), daemon=True).start()
         if os.environ.pop('LBPPC_UPDATED', None):
             self._set_status(core.t('Updated to LBPPC {version}', version=core.VERSION), 'ready')
+        kept = self.update_kept = os.environ.pop('LBPPC_UPDATE_KEPT', None)
+        if kept:  # ticket #128: files of the player's found in a program folder the update replaced
+            self.log.appendPlainText(f'Launcher: files found in LBPPC\'s program folders that were not part of LBPPC '
+                                     f'were kept in {kept}')
         failed = os.environ.pop('LBPPC_UPDATE_FAILED', None)
         if failed:
             self._set_status(core.t('The update failed; still on {version}', version=core.VERSION), 'error')
             self.log.appendPlainText(core.t('Launcher: the update failed: {error}', error=failed))
+
+    def _offer_whats_new(self):
+        """The "What's new" card once per version after an update (whats_new.py), when the game isn't running and no
+        other window is open; never on a first install or for --play (shown the next time the launcher is opened)."""
+        if self.direct:
+            return
+        if self.process or QApplication.activeModalWidget():
+            QTimer.singleShot(1000, self._offer_whats_new)
+            return
+        action = core.whats_new.decide(self.settings.get('whats_new_seen', ''), core.VERSION, self.had_settings)
+        if action == 'nothing':
+            return
+        lines = core.whats_new.lines(core.whats_new.load(), core.VERSION)
+        kept = core.whats_new.kept_folder(getattr(self, 'update_kept', None), core.DATA)
+        # Remembered before it is shown: never twice, even if the launcher closes with the card open.
+        self.settings['whats_new_seen'] = core.VERSION
+        core.store_marker('whats_new_seen', core.VERSION)
+        if action == 'show' and (lines or kept):
+            WhatsNewDialog(self, lines, kept).exec()
 
     def closeEvent(self, event):
         self._stop_presence()
@@ -2565,6 +2808,7 @@ def main():
     app.setApplicationDisplayName('LBPPC')
     app.setDesktopFileName('lbppc')
     app.setStyle('Fusion')
+    had_settings = core.SETTINGS.is_file()  # before load_settings, which may write it: a first install or not
     settings = core.load_settings()
     language = settings.get('language', 'auto')
     core.i18n.set_language(core.windows_language() if language == 'auto' else language)
@@ -2576,7 +2820,7 @@ def main():
     app.setFont(font)
     app.setStyleSheet(STYLE)
     direct = any(a in ('--play',) for a in args)
-    window = LauncherWindow(settings, direct=direct)
+    window = LauncherWindow(settings, direct=direct, had_settings=had_settings)
     window.show()
     sys.exit(app.exec())
 

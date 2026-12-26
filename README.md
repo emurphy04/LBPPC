@@ -8,11 +8,11 @@ LBPPC runs the PS4 game's own code directly on your PC's processor. It is a nati
 community servers bring back creating, sharing and playing levels together, which ended when the original servers
 shut down.
 
-**Status:** 0.2.0, a public beta. It supports LittleBigPlanet 3 US (CUSA00473) and European (CUSA00063), version
+**Status:** 0.2.1, a public beta. It supports LittleBigPlanet 3 US (CUSA00473) and European (CUSA00063), version
 1.28. You need your own copy and its 1.28 update, extracted to folders on your PC.
 
 [Download and guide](https://lbppc.com/download) · [Discord](https://discord.gg/YqfBQCU4vc) ·
-[Release notes](docs/releases/0.2.0.md)
+[Release notes](docs/releases/0.2.1.md)
 
 ## What you get
 
@@ -20,8 +20,8 @@ shut down.
 - **60 FPS by default**, online too, drawn by the game itself; 30 (the original), 120, your display's rate or no limit
   are one choice away. The game still steps 30 times a second, as on PS4, so physics and timing feel the same.
 - **Frame generation** on top, if you want it: DLSS on GeForce RTX 40 and 50 series cards, FSR 3.1 on any other.
-- **720p to 4K, and ultrawide.** The menus lay themselves out for wide screens, online too. Movies and loading screens
-  stay 16:9.
+- **720p to 4K, and ultrawide.** The menus lay themselves out for wide screens, online too. Movies stay 16:9, with
+  black bars at the sides, and photos are framed and taken at 16:9.
 - **Upscaling:** DLSS (GeForce RTX), FSR 4 (Radeon RX 9000, where the driver offers it), FSR 3.1 (any card) and FSR 1.
 - **NVIDIA Reflex and AMD Anti-Lag 2** for lower input latency.
 - **Controllers out of the box**, motion sensors included. Keyboard controls can be rebound in the launcher.
@@ -45,6 +45,7 @@ shut down.
 - **Make a report** packs everything a bug report needs into one zip, without your password or Windows user name.
 - **An in-game menu** (Insert, L3 + R3 on a controller, or PC Settings in the pause menu): frame rate, display,
   controls, stats, trophies and capture, without leaving the game.
+- **Alt+Enter** switches between a window and fullscreen while you play.
 
 ## Getting started
 

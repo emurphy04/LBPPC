@@ -44,11 +44,7 @@ double TestRefresh() {
 }
 
 bool Vsync() {
-    static const bool on = [] {
-        const char* mode = std::getenv("BB_PRESENT_MODE");
-        return !(mode && std::strcmp(mode, "Immediate") == 0);
-    }();
-    return on;
+    return BbSettings::VsyncOn(); // lbppc: the menu's V-Sync (live), VRR or BB_PRESENT_MODE
 }
 
 double NowMs() {

@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <optional>
@@ -161,6 +162,8 @@ private:
 
     NativeSocket read_ = InvalidSocket;
     NativeSocket write_ = InvalidSocket; // same as read_ for eventfd
+    // lbppc: Windows, bytes Signal() sent that Drain() has not read yet (some may still be on their way).
+    mutable std::atomic<s32> in_flight_{0};
 };
 
 // Wait on a single socket, for blocking guest calls.

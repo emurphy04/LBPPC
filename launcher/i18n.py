@@ -55,7 +55,7 @@ def N_(text):
 SOURCES = ['launcher/lbppc_launcher.py', 'launcher/lbppc_qt.py', 'launcher/lbppc_core.py',
            'launcher/input_settings.py', 'launcher/launcher_options.py', 'scripts/game_setup.py', 'scripts/updater.py',
            'scripts/online_accounts.py', 'scripts/game_files.py', 'scripts/save_import.py',
-           'scripts/save_files.py']
+           'scripts/save_files.py', 'scripts/crash_reasons.py']
 
 
 def extract(root):

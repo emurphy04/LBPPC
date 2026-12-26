@@ -22,8 +22,12 @@ CHOICES = [(N_('Off'), 'off'), (N_('FSR 1 (sharpens a lower resolution)'), 'fsr1
 UNAVAILABLE = {'fsr3': N_('FSR 3.1 (not on this GPU)'), 'fsr4': N_('FSR 4 (not on this GPU)'),
                'dlss': N_('DLSS (not on this GPU)')}
 DLSS_NOT_INSTALLED = N_('DLSS (not installed)')
-# FSR 4's reason, as the game writes it in upscalers.ini and its menu shows it (vk_temporal_upscaler.cpp).
+# #127: an RX 9000 whose AMD driver lacks FSR 4 (the reason says to update the driver).
+FSR4_OLD_DRIVER = N_('FSR 4 (update the AMD driver)')
+# FSR 4's reasons, as the game writes them in upscalers.ini and its menu shows them (lbppc_upscaling.h Fsr4Reason):
+# the GPU requirement, or on an RX 9000 the driver.
 FSR4_NEEDS = 'needs an AMD Radeon RX 9000 GPU'
+FSR4_NEEDS_DRIVER = "your AMD driver doesn't offer FSR 4: update the AMD driver"
 QUALITIES = [(N_('Native AA'), 'native'), (N_('Quality'), 'quality'), (N_('Balanced'), 'balanced'),
              (N_('Performance'), 'performance')]
 DEFAULT_QUALITY = UE.DEFAULT_QUALITY
@@ -46,6 +50,7 @@ def choice_names(available):
     for name, value in CHOICES:
         if available.get(value):
             name = DLSS_NOT_INSTALLED if value == 'dlss' and 'not installed' in available[value] else \
+                FSR4_OLD_DRIVER if value == 'fsr4' and available[value] == FSR4_NEEDS_DRIVER else \
                 UNAVAILABLE.get(value, name)
         names.append((name, value))
     return names

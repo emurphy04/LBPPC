@@ -22,6 +22,11 @@ inline int PadPlayer(int player, Lbp3PadPlayer* out) {
     const auto* s = Services();
     return s && s->pad_player ? s->pad_player(player, out) : 0;
 }
+/// The on-screen keyboard's read of player `player`'s controller (0..3); false without a controller or a runtime.
+inline bool KeyboardPad(int player, Lbp3KeyboardPad* out) {
+    const auto* s = Services();
+    return s && s->keyboard_pad && s->keyboard_pad(player, out) != 0;
+}
 inline const char* UserDir() {
     const auto* s = Services();
     return s && s->user_dir ? s->user_dir() : nullptr;

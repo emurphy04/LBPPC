@@ -18,10 +18,6 @@ static inline void lbp3gpu_register_kernel(void) { bbgpu_register_kernel(); }
 static inline uintptr_t lbp3gpu_resolve(const char *scoped_nid) { return bbgpu_resolve(scoped_nid); }
 static inline int lbp3gpu_handle_fault(void *ucontext, void *address) { return bbgpu_handle_fault(ucontext, address); }
 static inline void lbp3gpu_dump_guest_writes(void *ucontext) { bbgpu_dump_guest_writes(ucontext); }
-static inline int lbp3gpu_text_input_begin(const char *initial_utf8, const char *prompt_utf8) {
-    return bbgpu_text_input_begin(initial_utf8, prompt_utf8);
-}
-static inline int lbp3gpu_text_input_poll(char *out_utf8, uint64_t size) { return bbgpu_text_input_poll(out_utf8, size); }
 static inline int lbp3gpu_overlay_captures_input(void) { return bbgpu_overlay_captures_input(); }
 static inline unsigned lbp3gpu_symbol_count(void) { return bbgpu_symbol_count(); }
 
@@ -40,6 +36,8 @@ void lbp3gpu_notice(const char *title, const char *text);
 int lbp3gpu_pad_background(void);
 /* lbppc: "Local co-op" (lbppc.ini local_coop, on by default; live): 0 = one player, nobody joins (runtime_pad.c). */
 int lbp3gpu_local_coop(void);
+/* lbppc.ini create_limit (Create mode's thermometer): percent of the game's own limits, as at the start. */
+int lbp3gpu_create_limit(void);
 int lbp3gpu_gyro_enabled(void);
 float lbp3gpu_gyro_sensitivity(void);
 /* Local players (F66): keyboard's player (0 none, 1-4); player p's (0-3) controller choice
@@ -126,14 +124,22 @@ typedef struct Lbp3PadPlayer {
     uint8_t light[3];
     char name[128];      /* the controller's name, empty without one */
 } Lbp3PadPlayer;
+/* lbppc: what the on-screen keyboard reads of the typing player's controller (osk_overlay.h): PS4 button bits, sticks
+ * 0..255 (128 centred). */
+typedef struct Lbp3KeyboardPad {
+    uint32_t buttons;
+    uint8_t lx, ly, rx, ry;
+} Lbp3KeyboardPad;
 typedef struct Lbp3RuntimeServices {
     int (*trophy_count)(char *title, uint64_t title_size);  /* src/runtime_trophies.c (trophy_info.h) */
     int (*trophy_get)(int index, RuntimeTrophy *out);
     int (*pad_player)(int player, Lbp3PadPlayer *out);     /* player 0..3; returns the local player count */
     const char *(*user_dir)(void);                         /* runtime_file_user_dir */
+    int (*keyboard_pad)(int player, Lbp3KeyboardPad *out); /* player 0..3 now; 0 = no controller */
 } Lbp3RuntimeServices;
 void lbp3gpu_set_runtime(const Lbp3RuntimeServices *services);
 int runtime_pad_player(int player, Lbp3PadPlayer *out); /* src/runtime_pad.c (the runtime's, for the services) */
+int runtime_pad_keyboard_read(int player, Lbp3KeyboardPad *out); /* src/runtime_pad.c */
 #ifdef __cplusplus
 }
 #endif

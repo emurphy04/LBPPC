@@ -1196,6 +1196,25 @@ static void render_res_install(void) {
                     memcpy(image+fixed[i].at,&v,4);
                 }
             }
+            /* lbppc: the loading screen's hint text is drawn with a 1280x720 screen built in (0x514022), so on the
+               wide canvas it came out stretched and to the left. It gets the canvas's width, as 0x53e1c9 does. The
+               text is shrunk to 0.4 around that screen's middle and moved by 60 minus the dashed line's left end
+               (0x513f44), which only lines up at 1280 wide; the 60 grows by the extra width so the text starts under
+               the line again. LBPPC_LOADING_TEXT_FIX=0 leaves it. */
+            const char *hint=getenv("LBPPC_LOADING_TEXT_FIX");
+            static const unsigned char hint_size[]={0xbe,0x00,0x05,0x00,0x00,0xba,0xd0,0x02,0x00,0x00};
+            static const unsigned char hint_move[]={0xc5,0xfa,0x10,0x05,0x44,0xc4,0x97,0x00,0xc5,0xfa,0x5c,0x85};
+            if (memcmp(image+0x514022,hint_size,sizeof(hint_size)) || memcmp(image+0x513f44,hint_move,sizeof(hint_move)))
+                fprintf(stderr,"2D canvas: unexpected game data, loading screen text not widened\n");
+            else if (!(hint && hint[0]=='0')) {
+                float *shift=(float *)near_image_alloc();
+                if (shift) {
+                    *shift=60.0f+(float)(canvas[0]-1280);
+                    const int32_t d=(int32_t)((intptr_t)shift-(intptr_t)(image+0x513f4c));
+                    memcpy(image+0x513f48,&d,4);
+                    memcpy(image+0x514023,&canvas[0],4);
+                }
+            }
             /* Photos (#14, ultrawide): the photo code sizes its pictures as a half or a quarter of the canvas
                (0x4026ff, 0x402ea8: the photo; 0x4045dc, 0x4046e1: a copy and texture made from it) and cuts them,
                centred, from the 640x360 and 320x180 targets, which keep their 16:9 size. With the wide canvas the
@@ -1220,6 +1239,85 @@ static void render_res_install(void) {
                 const unsigned char code[9]={photo[i].mov_imm,0x00,0x05,0x00,0x00,0x0f,0x1f,0x40,0x00};
                 memcpy(p,code,sizeof(code));
             }
+        }
+    }
+    /* lbppc: Take A Photo on a screen wider than 16:9. The photo camera (0x782880) is a copy of the view's camera,
+       projection included, cut down to the frame around the photo point; the frame is the same part of each axis
+       (0x1c0 of the photo object). With the wide projection the frame was as wide as the screen's shape and the
+       picture, 16:9, came out squeezed. Now the copy's projection (its x row, at 0x20 and 0xe0) is narrowed to 16:9,
+       and the frame's width by the same factor where the frame, its countdown and the frame size getters read it
+       (0x782486, 0x780922, 0x78272d, 0x7800e0, 0x780130): the frame on screen is 16:9 and the picture is what it shows.
+       LBPPC_PHOTO_FIX=0 leaves photos as they were. */
+    const char *photo_fix=getenv("LBPPC_PHOTO_FIX");
+    if (aspect>16.0f/9.0f+0.01f && !(photo_fix && photo_fix[0]=='0')) {
+        static const unsigned char cam_copy_end[]={0x49,0x8b,0x7e,0x18, 0x48,0x8b,0x07}; /* mov rdi,[r14+0x18]; mov rax,[rdi] */
+        static const unsigned char size_get[]={0xc5,0xf8,0x28,0x87,0xc0,0x01,0x00,0x00, 0xc3}; /* vmovaps xmm0,[rdi+0x1c0]; ret */
+        static const unsigned char half_store[]={0xc4,0xc1,0x78,0x29,0x06}; /* vmovaps [r14],xmm0 */
+        static const unsigned char label_add[]={0xc5,0xf8,0x58,0x83,0xc0,0x01,0x00,0x00}; /* vaddps xmm0,xmm0,[rbx+0x1c0] */
+        static const unsigned char size_load[]={0xc5,0xf8,0x28,0x83,0xc0,0x01,0x00,0x00}; /* vmovaps xmm0,[rbx+0x1c0] */
+        static const unsigned char frame_load[]={0xc5,0xf8,0x28,0x93,0xc0,0x01,0x00,0x00}; /* vmovaps xmm2,[rbx+0x1c0] */
+        unsigned char *ps=NULL;
+        if (memcmp(image+0x782a07,cam_copy_end,sizeof(cam_copy_end)) || memcmp(image+0x7800e0,size_get,sizeof(size_get)) ||
+            memcmp(image+0x78019d,half_store,sizeof(half_store)) || memcmp(image+0x78272d,label_add,sizeof(label_add)) ||
+            memcmp(image+0x780922,size_load,sizeof(size_load)) ||
+            memcmp(image+0x782486,frame_load,sizeof(frame_load)))
+            fputs("Photos: unexpected game code, photos stay squeezed on a wide screen\n",stderr);
+        else ps=near_image_alloc();
+        if (ps) {
+            float *wide_by=(float *)(ps+0x200), *sixteen_nine=wide_by+1;
+            *wide_by=aspect/(16.0f/9.0f); *sixteen_nine=16.0f/9.0f;
+            unsigned char *o=ps;
+#define PHOTO_RIP(op,slot) do { memcpy(o,op,4); o+=4; int32_t d=(int32_t)((unsigned char *)(slot)-(o+4)); memcpy(o,&d,4); o+=4; } while (0)
+            /* At the end of the copy (rbx): the x row of its projection (0xe0) and of projection times view (0x20)
+               times the factor, its aspect 16:9; then the moved instructions. */
+            unsigned char *narrow=o;
+            PHOTO_RIP("\xc5\xfa\x10\x05",wide_by);                       /* vmovss xmm0,[factor] */
+            static const uint32_t column[]={0x20,0x30,0x40,0x50,0xe0,0xf0,0x100,0x110};
+            for (size_t i=0;i<sizeof(column)/sizeof(*column);++i) {
+                memcpy(o,"\xc5\xfa\x59\x8b",4); memcpy(o+4,&column[i],4); o+=8; /* vmulss xmm1,xmm0,[rbx+column] */
+                memcpy(o,"\xc5\xfa\x11\x8b",4); memcpy(o+4,&column[i],4); o+=8; /* vmovss [rbx+column],xmm1 */
+            }
+            PHOTO_RIP("\xc5\xfa\x10\x0d",sixteen_nine);                  /* vmovss xmm1,[16/9] */
+            memcpy(o,"\xc5\xfa\x11\x4b\x08",5); o+=5;                    /* vmovss [rbx+8],xmm1 */
+            memcpy(o,cam_copy_end,sizeof(cam_copy_end)); o+=sizeof(cam_copy_end);
+            *o++=0xc3;
+            /* The frame size getter: x divided by the factor. */
+            unsigned char *get=o;
+            memcpy(o,size_get,8); o+=8;
+            PHOTO_RIP("\xc5\xfa\x5e\x05",wide_by);                       /* vdivss xmm0,xmm0,[factor] */
+            *o++=0xc3;
+            /* The frame's half size (0x780130), before it is stored. */
+            unsigned char *half=o;
+            PHOTO_RIP("\xc5\xfa\x5e\x05",wide_by);
+            memcpy(o,half_store,sizeof(half_store)); o+=sizeof(half_store);
+            *o++=0xc3;
+            /* The frame as it is drawn (0x782450): its width (the first float; the height is the second). */
+            unsigned char *frame=o;
+            memcpy(o,frame_load,sizeof(frame_load)); o+=sizeof(frame_load);
+            PHOTO_RIP("\xc5\xea\x5e\x15",wide_by);                       /* vdivss xmm2,xmm2,[factor] */
+            *o++=0xc3;
+            /* The frame's box as it grows in from the photo point (0x780922). */
+            unsigned char *box=o;
+            memcpy(o,size_load,sizeof(size_load)); o+=sizeof(size_load);
+            PHOTO_RIP("\xc5\xfa\x5e\x05",wide_by);
+            *o++=0xc3;
+            /* The countdown, drawn at the frame's corner. */
+            unsigned char *label=o;
+            memcpy(o,"\xc5\xf8\x28\x8b\xc0\x01\x00\x00",8); o+=8;        /* vmovaps xmm1,[rbx+0x1c0] */
+            PHOTO_RIP("\xc5\xf2\x5e\x0d",wide_by);                       /* vdivss xmm1,xmm1,[factor] */
+            memcpy(o,"\xc5\xf8\x58\xc1",4); o+=4;                        /* vaddps xmm0,xmm0,xmm1 */
+            *o++=0xc3;
+#undef PHOTO_RIP
+            static const struct { uint32_t at, length; unsigned char op; } site[]={
+                {0x782a07,7,0xe8},{0x7800e0,9,0xe9},{0x78019d,5,0xe8},{0x78272d,8,0xe8},{0x780922,8,0xe8},{0x782486,8,0xe8}};
+            unsigned char *const to[]={narrow,get,half,label,box,frame};
+            for (size_t i=0;i<sizeof(site)/sizeof(*site);++i) {
+                unsigned char *p=image+site[i].at;
+                const int32_t rel=(int32_t)((intptr_t)to[i]-(intptr_t)(p+5));
+                p[0]=site[i].op; memcpy(p+1,&rel,4);
+                memset(p+5,0x90,site[i].length-5);
+            }
+            printf("Runtime: photos framed and taken at 16:9 on the wide screen\n");
         }
     }
     region=(uint32_t)grown;
@@ -1883,6 +1981,186 @@ static void net_log_install(void) {
     }
     printf("Net: message log %s\n",ok ? "on" : "not added (unexpected game code)");
 }
+/* lbppc: Create mode's thermometer. A level has 37 budgets (0x14 bytes each at meter+0x10: limit +4, used +8, flags
+ * +0xc, counted again +0x10, in use +0x11); the bar shows the fullest, and those with flag 0x10 stop placing, saving
+ * over the limit and changing mode. 0x74af60 fills in the limits (from limits_settings.lmt) when a level starts, and
+ * every check compares with that copy. LBPPC_LEVEL_LIMITS=N (percent, 100 = the game's own; 10 to 800) scales the
+ * memory, shape and streaming budgets there. Offline only: online, both games must agree on what fits.
+ * Shape pieces stop at METER_MAX_SHAPES whatever the percentage: the collision step (0x7a010) has room for 0x2800 (10240)
+ * shapes and gathers them in batches of a tenth of the objects; the batch that does not fit and all after it get no
+ * collision, fall through the floor and are deleted below the level.
+ * Players choose it in PC Settings (Game, "Create mode limit": lbppc.ini create_limit, 100 or 150); the variable wins.
+ * LBPPC_LEVEL_LIMITS_LOG=1 prints the enforced budgets every 5 seconds, =2 the others too. */
+enum { METER_INIT=0x74af60, METER_INIT_SITE=0x18efbd, METER_UPDATE=0x74c310, METER_UPDATE_SITE=0x19440a,
+       METER_UPDATE_SITE2=0x2553cb, METER_BUDGETS=37, METER_MAX_SHAPES=9900, METER_MOST_SHAPES=10200,
+       METER_OWN_SHAPES=6600, METER_LAG_MS=250, METER_EMIT=0x149440, METER_EMIT_SITE=0x14bfe1 };
+typedef struct { uint32_t type, limit, used, flags; uint8_t stale, active, pad[2]; } MeterBudget;
+_Static_assert(sizeof(MeterBudget)==0x14,"meter budget size");
+static ABI void (*meter_init)(uint64_t,uint64_t);
+static ABI void (*meter_update)(uint64_t,uint64_t,uint32_t,uint32_t);
+static unsigned meter_percent=100;
+static struct { uint32_t before, biggest; int made; } meter_copies; /* see meter_room_hook */
+static const char *const meter_names[METER_BUDGETS]={[1]="stickers",[2]="decorations",
+    [3]="physics vertices",[4]="shape pieces",[5]="shapes",[6]="moving shapes",[7]="objects",[8]="joints",[9]="enemies",
+    [10]="switches",[11]="mesh vertices",[16]="user pictures",[25]="level memory",
+    [26]="graphics (unmapped)",[27]="graphics (mapped)",[28]="graphics (local)",[29]="sequencers",[30]="voice",
+    [31]="motion recording",[32]="crossplay",[33]="objects in one area",[34]="connected objects",[35]="massive islands"};
+static ABI void meter_init_hook(uint64_t meter,uint64_t world) {
+    const int fresh=*(int32_t *)(uintptr_t)(meter+0x334)<1;
+    meter_init(meter,world);
+    if (fresh) memset(&meter_copies,0,sizeof(meter_copies));
+    if (!fresh || meter_percent==100) return;
+    static const uint8_t scaled[]={4,16,25,26,27,28,29,33,34,35};
+    MeterBudget *b=*(MeterBudget **)(uintptr_t)(meter+0x10);
+    for (size_t i=0;i<sizeof(scaled);++i)
+        if (b[scaled[i]].active) b[scaled[i]].limit=(uint32_t)((uint64_t)b[scaled[i]].limit*meter_percent/100);
+    if (b[4].limit>METER_MAX_SHAPES) b[4].limit=METER_MAX_SHAPES;
+    printf("Level limits: %u%% of the game's own\n",meter_percent); fflush(stdout);
+}
+static ABI void meter_update_hook(uint64_t meter,uint64_t world,uint32_t create,uint32_t d) {
+    meter_update(meter,world,create,d);
+    if (*(int32_t *)(uintptr_t)(meter+0x334)<1) return;
+    const MeterBudget *b=*(const MeterBudget **)(uintptr_t)(meter+0x10);
+    if (meter_copies.made && b[4].used>meter_copies.before) {
+        if (b[4].used-meter_copies.before>meter_copies.biggest) meter_copies.biggest=b[4].used-meter_copies.before;
+        meter_copies.made=0;
+    }
+    static int logged=-1;
+    static uint64_t next;
+    if (logged<0) { const char *v=getenv("LBPPC_LEVEL_LIMITS_LOG"); logged=v && (*v=='1' || *v=='2') ? *v-'0' : 0; }
+    const uint64_t now=GetTickCount64();
+    if (!logged || now<next) return;
+    next=now+5000;
+    const int all=logged==2;
+    printf("Level limits: %s",(create&0xff) ? "create" : "play");
+    for (int i=0;i<METER_BUDGETS;++i)
+        if (b[i].active && ((b[i].flags&0x10) || all) && b[i].limit)
+            printf("; %s %u/%u (%.1f%%)",meter_names[i] ? meter_names[i] : "?",b[i].used,b[i].limit,
+                   100.0*b[i].used/b[i].limit);
+    printf("\n"); fflush(stdout);
+}
+static int meter_hook_site(uint64_t site,uint64_t callee,void *hook) { /* a call or a tail jump */
+    int32_t rel;
+    memcpy(&rel,image+site+1,4);
+    if ((image[site]!=0xe8 && image[site]!=0xe9) || site+5+(int64_t)rel!=callee) return 0;
+    unsigned char *stub=near_image_alloc();
+    if (!stub) return 0;
+    const uint64_t target=(uint64_t)(uintptr_t)hook;
+    stub[0]=0xff; stub[1]=0x25; memset(stub+2,0,4); memcpy(stub+6,&target,8);
+    rel=(int32_t)((intptr_t)stub-(intptr_t)(image+site+5));
+    memcpy(image+site+1,&rel,4);
+    return 1;
+}
+/* Emitters (and the game's other copies made while playing) ask 0x194380(world, cost) first, which looks at the memory
+ * budgets only (25 to 28), not at shape pieces. The game's own 6600 leaves the collision step 3640 shapes for them; a level
+ * at METER_MAX_SHAPES leaves 340. So past the game's own limit they also wait while the level's pieces plus the copy's would
+ * pass METER_MOST_SHAPES: the game skips the copy, as when its memory is full. An emitter (0x149440) has its copy ready
+ * when it asks (the cost is emitter+0xec, the copy's parts at +0xd8). The level is counted a few steps later, so what
+ * emitters really made in the last METER_LAG_MS (they return the copy, or 0 when something is in its way) counts as well.
+ * For the other copies the most that one has added in this level stands in. */
+static ABI uint64_t (*meter_room)(uint64_t,const uint32_t *);
+static ABI uint64_t (*meter_emit)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
+static uint32_t meter_asked; /* the pieces of the copy an emitter asked room for, 0 if refused */
+static uint32_t meter_recent(uint32_t add) { /* pieces emitted in the last one to two METER_LAG_MS */
+    static uint64_t slot;
+    static uint32_t made[2];
+    const uint64_t now=GetTickCount64()/METER_LAG_MS;
+    if (now!=slot) { made[1]=now==slot+1 ? made[0] : 0; made[0]=0; slot=now; }
+    made[0]+=add;
+    return made[0]+made[1];
+}
+static uint64_t meter_room_for(uint64_t world,const uint32_t *cost,uint32_t pieces) {
+    const MeterBudget *b=*(const MeterBudget **)(uintptr_t)(world+0xad0+0x10);
+    const uint32_t used=b[4].used;
+    if (!(meter_room(world,cost)&0xff)) return 0;
+    if (used>METER_OWN_SHAPES && used+meter_recent(0)+pieces>METER_MOST_SHAPES) return 0;
+    return 1;
+}
+static ABI uint64_t meter_room_hook(uint64_t world,const uint32_t *cost) {
+    const uint64_t room=meter_room_for(world,cost,meter_copies.biggest);
+    if (room) {
+        meter_copies.before=(*(const MeterBudget **)(uintptr_t)(world+0xad0+0x10))[4].used;
+        meter_copies.made=1;
+    }
+    return room;
+}
+static ABI uint64_t meter_emitter_hook(uint64_t world,const uint32_t *cost) {
+    const uint64_t emitter=(uint64_t)(uintptr_t)cost-0xec;
+    const uint64_t *parts=*(const uint64_t **)(uintptr_t)(emitter+0xd8);
+    uint32_t pieces=0;
+    for (uint32_t i=0, n=*(const uint32_t *)(uintptr_t)(emitter+0xe0);parts && i<n;++i) {
+        const uint64_t shape=parts[i] ? *(const uint64_t *)(uintptr_t)(parts[i]+0x48) : 0;
+        const uint64_t hull=shape ? *(const uint64_t *)(uintptr_t)(shape+0x108) : 0;
+        if (hull) pieces+=*(const uint32_t *)(uintptr_t)(hull+0x38);
+    }
+    const uint64_t room=meter_room_for(world,cost,pieces);
+    meter_asked=room ? pieces : 0;
+    return room;
+}
+static ABI uint64_t meter_emit_hook(uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t e) {
+    meter_asked=0;
+    const uint64_t copy=meter_emit(a,b,c,d,e);
+    if (copy) meter_recent(meter_asked);
+    return copy;
+}
+static void level_limits_install(void) {
+    const char *percent=getenv("LBPPC_LEVEL_LIMITS"), *log=getenv("LBPPC_LEVEL_LIMITS_LOG");
+    const char *flag=getenv("BB_ONLINE"), *npid=getenv("BB_SHADNET_NPID"), *user=getenv("LBPPC_NP_USER");
+    const int online=(flag && flag[0]=='1') || (npid && *npid) || (user && *user); /* as BbSettings::FrameRateOnline */
+    const int logged=log && (log[0]=='1' || log[0]=='2');
+    const int from_env=percent && *percent;
+    const long v=from_env ? strtol(percent,NULL,10) : lbp3gpu_create_limit();
+    if (from_env || v!=100) {
+        if (v<10 || v>800) fprintf(stderr,"LBPPC_LEVEL_LIMITS: 10 to 800 (percent), not applied\n");
+        else if (online && v!=100) printf("Level limits: the game's own while online\n");
+        else meter_percent=(unsigned)v;
+    }
+    if (meter_percent==100 && !logged) return;
+    meter_init=(ABI void (*)(uint64_t,uint64_t))(uintptr_t)(image+METER_INIT);
+    meter_update=(ABI void (*)(uint64_t,uint64_t,uint32_t,uint32_t))(uintptr_t)(image+METER_UPDATE);
+    int ok=meter_hook_site(METER_INIT_SITE,METER_INIT,(void *)meter_init_hook);
+    if (meter_percent>100) {
+        static const uint64_t copies[]={0x3c20e,0x1b60a3,0x883859,0x883f2e};
+        meter_room=(ABI uint64_t (*)(uint64_t,const uint32_t *))(uintptr_t)(image+0x194380);
+        meter_emit=(ABI uint64_t (*)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t))(uintptr_t)(image+METER_EMIT);
+        ok=ok && meter_hook_site(0x149580,0x194380,(void *)meter_emitter_hook) &&
+           meter_hook_site(METER_EMIT_SITE,METER_EMIT,(void *)meter_emit_hook);
+        for (size_t i=0;i<sizeof(copies)/sizeof(*copies);++i) ok=ok && meter_hook_site(copies[i],0x194380,(void *)meter_room_hook);
+    }
+    if (logged || meter_percent>100) ok=ok && meter_hook_site(METER_UPDATE_SITE,METER_UPDATE,(void *)meter_update_hook) &&
+                   meter_hook_site(METER_UPDATE_SITE2,METER_UPDATE,(void *)meter_update_hook);
+    printf("Level limits: %s\n",ok ? "ready" : "not changed (unexpected game code)");
+}
+/* lbppc: online co-op, the guest whose players stand still after a load (rexyness/LBPPC#18). Each game decodes the
+ * host's frames of combined inputs as deltas from the frame before it (0x357890 against lockstep+0x2040): a key frame
+ * starts over, a delta keeps each input's player id from the frame before. Frames that come while a game (re)loads are
+ * skipped by their message handler (0xba7ba0 -> 0x3599d0), which keeps them as "the frame before" (0x3ae590) without
+ * decoding them: no inputs, so no ids. If the next frame read is a delta, all its inputs get player id 0xffffffff,
+ * match no controller (0x248a60) and are never applied: the world steps, its players never move. Skipped frames are
+ * decoded first here, as the frame reader 0x3ae1d0 does, so the next delta finds the ids. */
+enum { FRAME_SKIP_SITE=0x359a3f, FRAME_KEEP=0x3ae590, FRAME_DECODE=0x357890, LOCAL_USERS=0x33efd0, LOCAL_USER=0x33efe0,
+       NET_GLOBALS=0x130d5b8 };
+static ABI void (*frame_keep)(uint64_t,uint64_t);
+static ABI void (*frame_decode)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
+static ABI uint64_t (*local_users)(uint64_t,uint64_t);
+static ABI uint64_t (*local_user)(uint64_t);
+static ABI void frame_skip_hook(uint64_t lockstep,uint64_t frame) {
+    const uint64_t user=local_user(local_users((uint64_t)(uintptr_t)(image+NET_GLOBALS),0));
+    frame_decode(frame,0,1,(uint32_t)user,lockstep+0x2040);
+    frame_keep(lockstep,frame);
+}
+static void frame_skip_install(void) {
+    const char *online=getenv("BB_ONLINE");
+    if (!online || online[0]!='1') return;
+    unsigned char *s=near_image_alloc();
+    if (!s) return;
+    frame_keep=(ABI void (*)(uint64_t,uint64_t))(uintptr_t)(image+FRAME_KEEP);
+    frame_decode=(ABI void (*)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t))(uintptr_t)(image+FRAME_DECODE);
+    local_users=(ABI uint64_t (*)(uint64_t,uint64_t))(uintptr_t)(image+LOCAL_USERS);
+    local_user=(ABI uint64_t (*)(uint64_t))(uintptr_t)(image+LOCAL_USER);
+    if (!net_hook_call(s,FRAME_SKIP_SITE,FRAME_KEEP,(void *)frame_skip_hook))
+        printf("Online: frames skipped during a load are not decoded (unexpected game code)\n");
+}
 /* lbppc: online play runs both players' worlds in lockstep and compares them ("The game diverged"). rcpps and rsqrtps
  * are approximations whose results differ between CPU makers, harmless on a console where every machine is alike:
  * online, each site in the game and its spu.prx (exact_math_sites.inc, CUSA00473 1.28; checked first, else nothing
@@ -2504,6 +2782,15 @@ static LONG fatal_exception(EXCEPTION_POINTERS *info) {
                 (void *)record->ExceptionInformation[1],where,GetCurrentThreadId());
     else
         fprintf(stderr,"Fault: exception 0x%08lx at %s (thread %lu)\n",record->ExceptionCode,where,GetCurrentThreadId());
+    /* Windows reports a non-canonical address (bits 48-63 not a copy of bit 47: a general protection fault) as
+     * ffffffffffffffff. That is not a -1 handle: the pointer the instruction used is in the registers below
+     * (tickets #122, #137: float data read as a pointer). */
+    if (record->ExceptionCode==EXCEPTION_ACCESS_VIOLATION && record->NumberParameters>=2 && record->ExceptionInformation[1]==~(ULONG_PTR)0)
+        fprintf(stderr,"  (address ffffffffffffffff = a non-canonical pointer, not -1: see the instruction's base register below)\n");
+    {
+        char line[256];
+        if (runtime_lbp3_fault_context(line,sizeof(line))>0) fprintf(stderr,"  %s\n",line);
+    }
     fprintf(stderr,"  rax=%016llx rbx=%016llx rcx=%016llx rdx=%016llx\n  rsi=%016llx rdi=%016llx rbp=%016llx rsp=%016llx\n",
             c->Rax,c->Rbx,c->Rcx,c->Rdx,c->Rsi,c->Rdi,c->Rbp,c->Rsp);
     fprintf(stderr,"  r8=%016llx  r9=%016llx  r10=%016llx r11=%016llx\n  r12=%016llx r13=%016llx r14=%016llx r15=%016llx\n",
@@ -2524,6 +2811,42 @@ static LONG fatal_exception(EXCEPTION_POINTERS *info) {
         const CONTEXT *c=info->ContextRecord;
         const DWORD64 regs[]={c->Rbx,c->Rsi,c->Rdi,c->R11,c->R14};
         for (int i=0; i<5; ++i) if (regs[i]>=0x1000000000ull && regs[i]<0xfc00000000ull) runtime_memory_report_aliases((uintptr_t)regs[i]);
+    }
+    {   /* lbppc: the first 0x40 bytes of every guest object a register points to. Word 0 is the object's vtable when it
+         * has one (shown as a guest offset): it names the class whose field held the bad pointer, and a freed object
+         * shows as allocator words or data where the class's pointers should be (tickets #122, #137, #147). */
+        static const char *const names[]={"rax","rbx","rcx","rdx","rsi","rdi","rbp","r8","r9","r10","r11","r12","r13","r14","r15"};
+        const DWORD64 regs[]={c->Rax,c->Rbx,c->Rcx,c->Rdx,c->Rsi,c->Rdi,c->Rbp,c->R8,c->R9,c->R10,c->R11,c->R12,c->R13,c->R14,c->R15};
+        for (int i=0; i<15; ++i) {
+            const uintptr_t at=(uintptr_t)regs[i]&~(uintptr_t)7;
+            if (at<0x1000000000ull || at>=0xfc00000000ull) continue;
+            int seen=0;
+            for (int j=0; j<i; ++j) if (((uintptr_t)regs[j]&~(uintptr_t)7)==at) seen=1;
+            if (seen) continue;
+            uint64_t words[8];
+            SIZE_T got=0;
+            if (!ReadProcessMemory(GetCurrentProcess(),(void *)at,words,sizeof(words),&got) || got!=sizeof(words)) continue;
+            char first[MAX_PATH+64]="";
+            if (image && words[0]-(uintptr_t)image<0x20000000) describe_address(first,sizeof(first),(uintptr_t)words[0]);
+            fprintf(stderr,"  [%s] %016llx: %016llx %016llx %016llx %016llx %016llx %016llx %016llx %016llx%s%s\n",names[i],
+                    (unsigned long long)at,(unsigned long long)words[0],(unsigned long long)words[1],(unsigned long long)words[2],
+                    (unsigned long long)words[3],(unsigned long long)words[4],(unsigned long long)words[5],(unsigned long long)words[6],
+                    (unsigned long long)words[7],first[0] ? " word 0 = " : "",first);
+        }
+        /* lbppc: FREERING (runtime_lbp3_60fps.c): a register into a block the game freed lately = use after free (tickets #122, #137) */
+        int any_freed=0, ring_on=0;
+        for (int i=0; i<15; ++i) {
+            const uintptr_t at=(uintptr_t)regs[i];
+            if (at<0x1000000000ull || at>=0xfc00000000ull) continue;
+            int seen=0;
+            for (int j=0; j<i; ++j) if ((uintptr_t)regs[j]==at) seen=1;
+            if (seen) continue;
+            char line[512];
+            const int got=runtime_lbp3_free_lookup(at,line,sizeof(line));
+            if (got>=0) ring_on=1;
+            if (got>0) { fprintf(stderr,"  [%s] %s\n",names[i],line); any_freed=1; }
+        }
+        if (ring_on && !any_freed) fprintf(stderr,"  FREERING: no register points into a block among the game's last frees\n");
     }
     if (gpu_enabled) bbgpu_dump_guest_writes(info);
     if (gpu_enabled) bbgpu_report_compiles(); /* a crash in the driver's shader compiler (igc64.dll) */
@@ -3493,9 +3816,9 @@ int main(int argc, char **argv) {
         }
         gpu_enabled=1; /* page tracking starts while the rasterizer registers guest memory */
         if (bbgpu_init(&gpu)) fail("GPU initialization failed");
-        /* The in-game menu's Players / Trophies / Recording pages (merge M-R7). */
+        /* The in-game menu's Players / Trophies / Recording pages (merge M-R7), the on-screen keyboard's pad. */
         static const Lbp3RuntimeServices services={runtime_trophy_count,runtime_trophy_get,runtime_pad_player,
-                                                   runtime_file_user_dir};
+                                                   runtime_file_user_dir,runtime_pad_keyboard_read};
         lbp3gpu_set_runtime(&services);
         printf("GPU: window and Vulkan presenter ready; SDK 0x%08x, %u HLE symbols\n",(unsigned)sdk,bbgpu_symbol_count());
     }
@@ -3562,6 +3885,8 @@ int main(int argc, char **argv) {
     quit_menu_install();
     friend_log_install();
     net_log_install();
+    frame_skip_install();
+    level_limits_install();
     lbp2_log_install();
     guards_install();
     hooks_install(getenv("BB_HOOK"));

@@ -16,7 +16,8 @@ same way. It is copied next to the running AppImage and put in its place (a runn
 the new one is started. Run any other way on Linux (from a checkout), no update is offered.
 
 Never replaced: the player's files (KEEP): user/ (saves, launcher settings), out/ (the prepared game, logs, the update
-itself), lbppc.ini, input.ini.
+itself), lbppc.ini, input.ini. Files a player put inside a program folder (or a folder of theirs with a program
+folder's name, such as patches/) are not LBPPC's: they are kept in user/kept-after-update/<time>/ (ticket #128).
 """
 import hashlib
 import json
@@ -49,6 +50,10 @@ LINUX = sys.platform.startswith('linux')
 ASSET = re.compile(r'^LBPPC-(\d+\.\d+\.\d+)-linux-x86_64\.AppImage$' if LINUX else
                    r'^LBPPC-(\d+\.\d+\.\d+)-windows\.zip$')
 KEEP = {'user', 'out', 'lbppc.ini', 'bbport.ini', 'input.ini', 'input.ini.bak'}
+# The files an update installed (paths inside the install, one a line): what the next update may take away.
+INSTALLED = Path('out') / 'installed-files.txt'
+# Where files found in a program folder that were not LBPPC's are kept by an update (ticket #128).
+KEPT = Path('user') / 'kept-after-update'
 USER_AGENT = 'LBPPC-launcher'  # GitHub's API wants one; nothing about the player
 MAX_ZIP = 2 << 30
 
@@ -241,8 +246,70 @@ def wait_for_exit(pid, timeout=60):
         kernel.CloseHandle(handle)
 
 
+def files_in(folder, names):
+    """The files of `names` (entries of `folder`), as install paths ('scripts/updater.py')."""
+    found = set()
+    for name in names:
+        path = Path(folder) / name
+        if path.is_dir():
+            found.update(f'{name}/{p.relative_to(path).as_posix()}' for p in path.rglob('*') if not p.is_dir())
+        elif path.exists():
+            found.add(name)
+    return found
+
+
+def installed_before(install):
+    """The files the last update installed (INSTALLED), or None when no update has written the list yet."""
+    try:
+        text = (Path(install) / INSTALLED).read_text(encoding='utf-8')
+    except OSError:
+        return None
+    return {line for line in text.splitlines() if line}
+
+
+def foreign(path, new_files, old_files):
+    """Whether `path` (an install path, from a program folder moved aside) is not LBPPC's: neither in the new package
+    nor installed by an update. Without the list of an older update's files, LBPPC's frozen Python (_internal) and
+    compiled Python are taken as LBPPC's; anything else is kept (an old version's own leftover is harmless there)."""
+    if path in new_files or (old_files is not None and path in old_files):
+        return False
+    if old_files is None:
+        parts = path.split('/')
+        if parts[0] == '_internal' or '__pycache__' in parts or path.endswith('.pyc'):
+            return False
+    return True
+
+
+def keep_foreign(old, names, new_files, old_files, install, log=print):
+    """Ticket #128: files a player put in a program folder (or a folder of theirs that has a program folder's name,
+    such as patches/) were moved aside with it and deleted at the next start. They go to KEPT/<time>/ instead, with
+    their paths. Returns that folder, or None when there were none. Nothing is lost: what can't be moved there
+    leaves the whole moved-aside version there."""
+    found = sorted(p for p in files_in(old, names) if foreign(p, new_files, old_files))
+    if not found:
+        return None
+    stamp = time.strftime('%Y-%m-%d %H%M%S')
+    kept, number = Path(install) / KEPT / stamp, 1
+    while kept.exists():
+        number += 1
+        kept = Path(install) / KEPT / f'{stamp} ({number})'
+    try:
+        for path in found:
+            target = kept / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(Path(old) / path, target)
+    except OSError as error:
+        log(f'Could not keep {path} apart ({error}): the old version is kept whole in {kept}')
+        kept.mkdir(parents=True, exist_ok=True)
+        os.replace(old, kept / 'old version')
+        old.mkdir(parents=True)
+    log(f'{len(found)} files that were not part of LBPPC were kept in {kept}')
+    return kept
+
+
 def apply(staging, install, log=print):
-    """Puts the program files of `staging` into `install`; the player's files (KEEP) stay. All or nothing."""
+    """Puts the program files of `staging` into `install`; the player's files (KEEP) stay. All or nothing.
+    Returns the folder where files not LBPPC's, found in a program folder, were kept (keep_foreign), or None."""
     staging, install = Path(staging).resolve(), Path(install).resolve()
     old = install / 'out' / 'update' / 'old'
     remove(old)
@@ -282,6 +349,16 @@ def apply(staging, install, log=print):
         for name in moved:
             os.replace(old / name, install / name)
         raise UpdateError(str(error)) from error
+    # Installed. What was moved aside is deleted at the next start (clean_up): anything in it that isn't LBPPC's is
+    # kept apart first, and the files of this version are listed for the next update.
+    new_files = files_in(staging, entries)
+    kept = keep_foreign(old, moved, new_files, installed_before(install), install, log)
+    try:
+        (install / INSTALLED).parent.mkdir(parents=True, exist_ok=True)
+        (install / INSTALLED).write_text(''.join(f'{p}\n' for p in sorted(new_files)), encoding='utf-8')
+    except OSError as error:
+        log(f'Could not write {INSTALLED}: {error}')
+    return kept
 
 
 def clean_up(install):
@@ -300,9 +377,9 @@ def run_apply(argv):
     """LBPPC.exe --apply-update <install> <pid>: run by the new version from the staging folder."""
     install, pid = Path(argv[0]), int(argv[1])
     wait_for_exit(pid)
-    message = None
+    message = kept = None
     try:
-        apply(Path(sys.executable).resolve().parent, install)
+        kept = apply(Path(sys.executable).resolve().parent, install)
     except UpdateError as error:
         message = str(error)
     # The (updated, or on failure the old) launcher, which says how it went.
@@ -311,5 +388,7 @@ def run_apply(argv):
         env['LBPPC_UPDATE_FAILED'] = message
     else:
         env['LBPPC_UPDATED'] = '1'
+        if kept:
+            env['LBPPC_UPDATE_KEPT'] = str(kept)
     subprocess.Popen([str(install / 'LBPPC.exe')], cwd=str(install), env=env, close_fds=True,
                      creationflags=getattr(subprocess, 'DETACHED_PROCESS', 0))

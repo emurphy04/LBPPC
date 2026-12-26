@@ -160,6 +160,7 @@ public:
     void OnFence();
     void OnGuestFlip() {
         texture_cache.OnGuestFlip();
+        pipeline_cache.OnGuestFlip(); // lbppc: the shader list's per-frame budgets
     }
 
     PipelineCache& GetPipelineCache() {
@@ -279,6 +280,8 @@ private:
     AmdGpu::CbDbExtent DbExtent() const;
 
     void LbpRecordMatrix(const Shader::Info& stage, const float* wvp);
+    /// Whether LbpCamera takes draws into a depth target of this size (LBPPC_LBP_CAMERA_SIZE).
+    bool LbpCameraSceneDepth(u32 width, u32 height) const;
     void BindBuffers(const Shader::Info& stage, const PreparedStage* prepared,
                      Shader::Backend::Bindings& binding,
                      Shader::PushData& push_data, u32& write_index);
@@ -339,7 +342,7 @@ private:
     u64 gas_merged_frame = ~0ull;         ///< the frame the gas depth was merged in
     u64 gas_ab_off_frame = ~0ull;         ///< LBPPC_GAS_AB: a dumped frame drawn without the merge
     void F85NoteDraw(const GraphicsPipeline* pipeline); ///< lbp3: lbp3 F85 trace
-    /// lbp3 F103 FILLSKIP (LBP3_FILL_SKIP): 0 off, 1 skip known-identical fills, 2 verify only.
+    /// lbp3 F103 FILLSKIP (LBPPC_FILL_SKIP): 0 off, 1 skip known-identical fills, 2 verify only.
     static u32 F103FillSkipMode();
     void F103FillSkipStats(bool skipped, u64 size);
     void F113MaskSkipStats(bool candidate, bool skipped, u64 size);
@@ -426,6 +429,11 @@ public:
     void LbpFinalCompEnd();
 private:
     bool scene_drawn = false;          ///< lbppc: a depth-buffered pass since TakeSceneDrawn
+    /// lbppc: this draw is a movie frame on a screen wider than 16:9 (drawn in a centred 16:9 area)
+    mutable bool movie_pillarbox_draw = false;
+    mutable std::array<vk::Rect2D, 2> movie_bars{}; ///< lbppc: the bars beside that 16:9 area (cleared black)
+    mutable bool movie_bars_set = false;
+    void ClearMovieBars(const RenderState& state);
     // lbp3: scene_profile.h games: this draw's constants may hold the camera (first buffer of
     // the vertex shader), and a scene draw happened since the last display pass.
     bool profile_camera_draw = false;
@@ -594,6 +602,11 @@ private:
     u64 proxy_samples = 0; ///< texture bindings that read a scene proxy (statistics)
     float sampler_lod_bias = 0.0f; ///< bbport: extra bias of this draw's samplers
     u32 b5_trace_frames = 0; ///< lbp3 B5-CULL TRACE: frames left to print
+    u32 ui_trace_frames = 0; ///< lbppc LBPPC_UI_TRACE: frames left to print
+    /// lbppc LBPPC_UI_TRACE: one UITR line for this draw (`kind` 0 direct, 1 indirect).
+    void TraceUiDraw(const GraphicsPipeline* pipeline, int kind);
+    /// lbppc LBPPC_UI_HUDLESS_DUMP: the display buffer where FinalComp ends, beside the presenter's frame dump.
+    void DumpUiHudless();
     bool scene_debug_frame = false; ///< BB_SCENE_DEBUG: this frame's passes are printed
     /// lbppc: render targets a compute shader wrote over, by address: the shader and the size it wrote.
     struct PendingClear {

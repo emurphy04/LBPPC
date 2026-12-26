@@ -318,6 +318,7 @@ DIALOG(profile,3) DIALOG(commerce,4)
  * OrbisSaveDataDialogParam: BaseParam (48), size, mode @52, dispType @56, items @72, userData @112. SaveDialogItems:
  * userId @0, titleId @8, dirName @16 (32-byte names), dirNameNum @24, newItem @32. */
 #define SAVE_MODE_LIST 1
+#define SAVE_MODE_PROGRESS_BAR 5
 #define SAVE_RESULT_CANCELED 1
 static struct {
     uint32_t mode, result;
@@ -350,6 +351,16 @@ static ABI int32_t save_init(void) { return dialog_init(2); }
 static ABI int32_t save_term(void) { save_dialog.choosing=0; return dialog_term(2); }
 static ABI int32_t save_open(const unsigned char *p) {
     memset(&save_dialog,0,sizeof(save_dialog));
+    if (p && dialogs[2].initialized) {
+        uint32_t mode; memcpy(&mode,p+52,4);
+        if (mode==SAVE_MODE_PROGRESS_BAR) {
+            /* Ticket #145: the game opens the progress bar, waits for it to be RUNNING, does the copy (profile
+             * backup, import), then closes it. Finishing it at once made the game open it again forever. */
+            printf("Runtime: SaveDataDialog progress bar opened; running until the game closes it\n");
+            dialogs[2].status=2;
+            return 0;
+        }
+    }
     if (!p || !dialogs[2].initialized || !save_chooser_on()) return dialog_open(2);
     memcpy(&save_dialog.mode,p+52,4);
     memcpy(&save_dialog.user_data,p+112,8);
@@ -403,6 +414,11 @@ static ABI int32_t save_status(void) {
     }
     return dialog_status(2);
 }
+/* sceSaveDataDialogClose (runtime_extra.c): a running progress bar finishes. The list (running while the player
+ * chooses) is left to the player. */
+void runtime_save_dialog_close(void) {
+    if (dialogs[2].initialized && dialogs[2].status==2 && !save_dialog.choosing) dialogs[2].status=3;
+}
 /* sceSaveDataDialogGetResult (runtime_extra.c): 1 when the list answered (OrbisSaveDataDialogResult: mode, result,
  * buttonId, dirName* @16, param* @24, userData @32), 0 when the dialog finished without it (LBPPC's answer). */
 int runtime_save_dialog_result(unsigned char *out) {
@@ -439,15 +455,19 @@ static ABI int32_t msg_open(const unsigned char *param) {
     return dialog_open(1);
 }
 static ABI int32_t profile_result(void *result) { if (result) memset(result,0,4); return 0; }
-/* ImeDialog: text typed on the keyboard into the game window (title bar shows it).
- * OrbisImeDialogParam: user, type, languages(8), enter label, method, filter,
- * option, max length, char16 buffer, position, alignment, placeholder, title. */
+/* ImeDialog: the on-screen keyboard over the game (gpu/shim/osk_overlay.h, rexyness/LBPPC#11), typed on with the
+ * typing player's controller, the mouse or the PC keyboard. OrbisImeDialogParam: user, type, languages(8), enter
+ * label, method, filter, option, max length, char16 buffer, position, alignment, placeholder, title. Neither the
+ * starting text nor the answer is ever logged (the starting text is often the player's own): the field, who types,
+ * and the answer's length. */
 typedef struct {
     int32_t user; uint32_t type; uint64_t languages; uint32_t enter_label, input_method;
     void *filter; uint32_t option, max_length; uint16_t *buffer;
     float x, y; uint32_t halign, valign; const uint16_t *placeholder, *title; int8_t reserved[16];
 } ImeParam;
-static struct { int running, finished, end_status; uint16_t *buffer; uint32_t max_length; } ime;
+static struct { int running, finished, end_status; uint16_t *buffer; uint32_t max_length; uint64_t keyboard; } ime;
+enum { IME_OPTION_MULTILINE=0x1, IME_OPTION_PASSWORD=0x4 }; /* SceImeDialogOption, as lbp3-recompiled reads it */
+enum { IME_END_OK=0, IME_END_CANCELLED=1, IME_END_ABORTED=2 };  /* SceImeDialogEndStatus */
 static size_t utf16_to_utf8(const uint16_t *in, size_t limit, char *out, size_t size) {
     size_t n=0;
     for (size_t i=0; in && i<limit && in[i] && n+4<size; ++i) {
@@ -473,36 +493,61 @@ static void utf8_to_utf16(const char *in, uint16_t *out, uint32_t max) {
     }
     out[n<max ? n : max]=0;
 }
-static void ime_complete(int end_status, const char *text) {
-    if (!end_status && ime.buffer && ime.max_length) utf8_to_utf16(text,ime.buffer,ime.max_length);
-    ime.end_status=end_status; ime.finished=1; ime.running=0;
-    printf("Runtime: ImeDialog %s%s%s\n",end_status ? "cancelled" : "text: ",end_status ? "" : text,"");
+/* The dialog ends: the close line (never the text). LBPPC_OSK_EXPECT=<text> (the scripted in-game check): whether a
+ * confirmed answer is that text, and nothing more. */
+static void ime_complete(int end_status, uint32_t length) {
+    ime.end_status=end_status; ime.finished=1; ime.running=0; ime.keyboard=0;
+    if (end_status!=IME_END_OK) {
+        printf("Runtime: ImeDialog %s\n",end_status==IME_END_ABORTED ? "aborted by the game" : "cancelled");
+        return;
+    }
+    const char *expect=getenv("LBPPC_OSK_EXPECT");
+    char match[48]="";
+    if (expect) {
+        uint16_t want[2049];
+        utf8_to_utf16(expect,want,2048);
+        int same=1;
+        for (uint32_t i=0;i<=length && same;++i) same=(i<length ? ime.buffer[i] : 0)==want[i];
+        snprintf(match,sizeof(match),", matches LBPPC_OSK_EXPECT: %s",same ? "yes" : "no");
+    }
+    printf("Runtime: ImeDialog confirmed, %u characters%s\n",(unsigned)length,match);
 }
+int runtime_pad_typing_player(int32_t user); /* runtime_pad.c */
 static ABI int32_t ime_init(const ImeParam *param, const void *extended) {
     (void)extended;
     if (!param || !param->buffer || !param->max_length) return (int32_t)0x80BC0004; /* IME INVALID_ADDRESS */
     if (ime.running) return (int32_t)0x80BC0003;                                  /* BUSY */
     memset(&ime,0,sizeof(ime));
     ime.buffer=param->buffer; ime.max_length=param->max_length; ime.running=1;
-    char initial[512], prompt[256];
-    utf16_to_utf8(param->buffer,param->max_length,initial,sizeof(initial));
-    utf16_to_utf8(param->title,128,prompt,sizeof(prompt));
-    const char *preset=getenv("BB_IME_TEXT");
-    if (preset) { ime_complete(0,preset); return 0; }
-    /* An empty field starts with the player name: a controller alone can accept it (the port has
-     * no on-screen keyboard). */
-    const char *start=initial[0] ? initial : player_name();
-    if (!bbgpu_text_input_begin(start,prompt[0] ? prompt : "Text")) ime_complete(0,start);
-    else printf("Runtime: ImeDialog opened: shown on screen; keyboard Enter or Cross accepts, Esc or Circle cancels\n");
+    char title[256];
+    utf16_to_utf8(param->title,128,title,sizeof(title));
+    const int player=runtime_pad_typing_player(param->user);
+    printf("Runtime: ImeDialog opened: \"%s\", user %d (player %d types), up to %u, type %u, options 0x%x\n",title,
+           (int)param->user,player+1,(unsigned)param->max_length,(unsigned)param->type,(unsigned)param->option);
+    const char *preset=getenv("BB_IME_TEXT"); /* tests: answered at once, nothing shown */
+    if (preset) {
+        utf8_to_utf16(preset,ime.buffer,ime.max_length);
+        uint32_t n=0;
+        while (n<ime.max_length && ime.buffer[n]) ++n;
+        ime_complete(IME_END_OK,n);
+        return 0;
+    }
+    /* An empty field opens with whatever the game passed in (often nothing). */
+    const BbKeyboardRequest request={param->title,param->buffer,param->placeholder,param->max_length,param->enter_label,
+                                     player,(param->option & IME_OPTION_MULTILINE)!=0,
+                                     (param->option & IME_OPTION_PASSWORD)!=0};
+    ime.keyboard=bbgpu_keyboard_show(&request);
+    if (!ime.keyboard) {
+        printf("Runtime: ImeDialog: no game window to show the keyboard on\n");
+        ime_complete(IME_END_CANCELLED,0);
+    }
     return 0;
 }
-/* lbppc: the game's text dialog is open (the pad reader finishes it with Cross or Circle, runtime_pad.c). */
-int runtime_ime_running(void) { return ime.running; }
 static ABI int32_t ime_status(void) {
     if (ime.running) {
-        char text[512];
-        int state=bbgpu_text_input_poll(text,sizeof(text));
-        if (state) ime_complete(state==1 ? 0 : 1,text);
+        uint32_t length=0;
+        const int state=bbgpu_keyboard_poll(ime.keyboard,ime.buffer,ime.max_length,&length);
+        if (state) ime_complete(state==1 ? IME_END_OK : IME_END_CANCELLED,length);
     }
     return ime.running ? 1 : ime.finished ? 2 : 0; /* Running / Finished / None */
 }
@@ -511,7 +556,18 @@ static ABI int32_t ime_result(uint32_t *result) {
     if (result) *result=(uint32_t)ime.end_status;
     return 0;
 }
-static ABI int32_t ime_term(void) { memset(&ime,0,sizeof(ime)); return 0; }
+static ABI int32_t ime_abort(void) {
+    if (ime.running) {
+        bbgpu_keyboard_close(ime.keyboard);
+        ime_complete(IME_END_ABORTED,0);
+    }
+    return 0;
+}
+static ABI int32_t ime_term(void) {
+    if (ime.running) bbgpu_keyboard_close(ime.keyboard);
+    memset(&ime,0,sizeof(ime));
+    return 0;
+}
 
 /* ---- Trophies: src/runtime_trophies.c (LittleBigPlanet 3 PC's, merge step X2; still on <user>/trophies.log) ---- */
 
@@ -680,7 +736,7 @@ static const RuntimeExport exports[]={
     {"sceNpCommerceDialogInitialize",commerce_init}, {"sceNpCommerceDialogOpen",commerce_open},
     {"sceNpCommerceDialogUpdateStatus",commerce_status}, {"sceNpCommerceDialogTerminate",commerce_term},
     {"sceImeDialogInit",ime_init}, {"sceImeDialogGetStatus",ime_status}, {"sceImeDialogGetResult",ime_result},
-    {"sceImeDialogTerm",ime_term}, {"sceImeDialogAbort",ime_term},
+    {"sceImeDialogTerm",ime_term}, {"sceImeDialogAbort",ime_abort},
     {"scePlayGoInitialize",playgo_init}, {"scePlayGoOpen",playgo_open}, {"scePlayGoGetChunkId",playgo_chunk_ids},
     {"scePlayGoGetLocus",playgo_locus}, {"scePlayGoSetInstallSpeed",playgo_speed},
     {"sceMouseInit",ok_void}, {"sceMouseOpen",mouse_open}, {"sceMouseRead",mouse_read}, {"sceMouseClose",mouse_close},

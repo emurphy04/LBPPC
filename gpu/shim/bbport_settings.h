@@ -186,6 +186,13 @@ struct Values {
     /// lbp3 (merge step G1; LittleBigPlanet 3 PC lbp3_settings.h): F105 the game's bloom (default on). Off: the
     /// final composite reads a zeroed bloom image. Not in lbppc.ini yet (step G2).
     std::atomic<bool> bloom{true};
+    /// lbppc: V-Sync (lbppc.ini vsync, the menu's Display page; live: the swapchain is recreated with the new present
+    /// mode). On: Mailbox (no tearing, as before this setting), Off: Immediate. PresentMode() has the rules that win.
+    std::atomic<bool> vsync{true};
+    /// lbppc: Create mode's limits (the thermometer) in percent of the game's own: CreateLimitNormal or CreateLimitMore.
+    /// lbppc.ini create_limit; src/probe.c reads it once at the start (level_limits_install), so a change waits for a
+    /// restart. Offline only.
+    std::atomic<int> create_limit{100};
     /// lbp3: pipelines compiled on their async compiler (vk_async_compiler.h). lbppc.ini async_shaders.
     std::atomic<bool> async_shaders{true};
 
@@ -216,6 +223,12 @@ struct Values {
     std::atomic<bool> mouse_create_buttons{true};
     std::atomic<bool> mouse_create_menus{true};
     std::atomic<float> mouse_create_speed{1.0f};
+    /// lbppc (rexyness/LBPPC#11): the on-screen keyboard's word suggestions (osk_overlay.h), from the English word list
+    /// and the words the player has used (lbppc.ini word_suggestions; on by default). Its last place, as fractions of
+    /// the room it has to move in (lbppc.ini osk_place_x, osk_place_y; -1: never moved, centred), written when a moved
+    /// keyboard closes.
+    std::atomic<bool> word_suggestions{true};
+    std::atomic<float> osk_place_x{-1.0f}, osk_place_y{-1.0f};
     /// lbp3 (merge M-R6): trophies recorded (src/runtime_trophies.c; lbppc.ini trophies, LBPPC_TROPHIES=0 for a session).
     std::atomic<bool> trophies{true};
     /// lbp3 (merge M-R7): their video recording (lbp3_record.h; F9, the menu's Recording page). lbppc.ini recording,
@@ -288,6 +301,7 @@ struct Values {
     std::atomic<int> display_applied{0};
 
     /// Startup settings for the explicit BB_RENDER_RES compatibility patch only.
+    int startup_create_limit = 100; ///< lbppc: the session's create_limit
     int startup_preset = NativeAA;
     int startup_upscaler = UpscalerFsr3;
     bool startup_object_motion = true;
@@ -328,6 +342,18 @@ void SetLocalCoop(bool on);
 void ForgetSlowStart();
 /// The limit cannot change in this session: online with LBPPC_60FPS_ONLINE=0 (30 there; the rule before 0.2.0).
 bool FrameRateOnline();
+/// lbppc: the present mode the swapchain asks for: "Fifo" with VRR (BB_VRR=1, which needs V-Sync), BB_PRESENT_MODE when
+/// set (a session override: Mailbox, Fifo or Immediate), otherwise lbppc.ini vsync (on: "Mailbox", off: "Immediate").
+std::string PresentMode();
+/// Why the V-Sync switch cannot change in this session (VRR, BB_PRESENT_MODE), or nullptr when it can.
+const char* VsyncFixed();
+/// lbppc: the two create_limit choices. 150% is what the game's collision step has room for (src/probe.c,
+/// METER_MAX_SHAPES); other values in the file: 150 and up is 150, the rest normal.
+constexpr int CreateLimitNormal = 100, CreateLimitMore = 150;
+/// create_limit was changed since the start: it applies after a restart.
+bool CreateLimitNeedsRestart();
+/// Whether the picture waits for the display (every present mode but Immediate).
+bool VsyncOn();
 /// lbp3 (merge M-R6): lbppc.ini trophies, unless LBPPC_TROPHIES=0 turned them off for this session.
 bool TrophiesOn();
 bool FrameRateNeedsRestart();

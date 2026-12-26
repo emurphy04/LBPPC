@@ -73,20 +73,23 @@ struct Values {
     bool teleport_online = false;
     bool trophies_forced_off = false;     ///< LBPPC_TROPHIES=0
     bool motion_sensors_off = false;      ///< LBPPC_MOTION_SENSORS=0
+    const char* vsync_fixed = nullptr;    ///< BbSettings::VsyncFixed(): why V-Sync cannot change (VRR, BB_PRESENT_MODE)
     bool local_players_fixed = false;     ///< LBPPC_LOCAL_PLAYERS is set (a tester's switch; wins over local_coop)
+    bool create_limit_fixed = false;      ///< LBPPC_LEVEL_LIMITS is set (a tester's switch; wins over create_limit)
+    bool create_limit_restart = false;    ///< BbSettings::CreateLimitNeedsRestart()
     bool recording_active = false;        ///< a video is being recorded
     bool other_restart = false;           ///< another setting waits for a restart (upscaler development rows)
 };
 
 enum Id : int {
     FrameRate, CustomLimit, FrameGen, Multiplier, FitDisplay,
-    DisplayMode, WindowSize, Monitor, ExclusiveMode, DrawnAt, Bloom,
+    DisplayMode, WindowSize, Monitor, ExclusiveMode, VSync, DrawnAt, Bloom,
     LocalCoop, PlayerController, KeyboardPlayer, PadBackground, MotionSensitivity, ButtonMapping, ResetMapping,
-    MouseCreate, MouseCreateButtons, MouseCreateMenus, MouseCreateSpeed,
+    MouseCreate, MouseCreateButtons, MouseCreateMenus, MouseCreateSpeed, WordSuggestions,
     ShowFps, ShowFrameTimes, ShowLatency, ShowVram, ShowGpu, ShowCpu, ShowRam, ShowGraph, ShowUpscaler,
     GraphGameFrames, ShowRamTotal, ShowVramDriver, ShowGpu3d, CounterColors,
     CounterCorner, CounterSize, CounterOpacity, CounterLayout,
-    Trophies, TrophyList, SaveChooser, DiscordInGame, MuteBackground, MenuLook,
+    Trophies, TrophyList, SaveChooser, DiscordInGame, MuteBackground, CreateLimit, MenuLook,
     Recording, RecordingSettings, RecordingInputs, FreeCamera, Teleport, EffectCapture,
     BugReport, BugReportKey, ReportPicture,
     Version, RowCount

@@ -77,6 +77,12 @@ Status ThisSession(const Values&) {
 Status DrawnAtStatus(const Values&) {
     return {State::Info, "Resolution is set in the launcher."};
 }
+Status VsyncStatus(const Values& v) {
+    if (v.vsync_fixed) {
+        return {State::Greyed, v.vsync_fixed};
+    }
+    return {State::Live, "Applies at once."};
+}
 Status MotionStatus(const Values& v) {
     if (v.motion_sensors_off) {
         return {State::Greyed, "Motion sensors are off for this session (LBPPC_MOTION_SENSORS=0)."};
@@ -127,6 +133,15 @@ Status TrophiesStatus(const Values& v) {
 }
 Status SaveChooserStatus(const Values&) {
     return {State::NextUse, "Used the next time the game asks which save to load."};
+}
+Status CreateLimitStatus(const Values& v) {
+    if (v.create_limit_fixed) {
+        return {State::Greyed, "Set for this session by LBPPC_LEVEL_LIMITS (beta.env)."};
+    }
+    if (v.online) {
+        return {State::Greyed, "Normal while online: everyone in a level needs the same limit."};
+    }
+    return {State::AfterRestart, "After a restart. A level built past the normal limit may not work on a PS4."};
 }
 Status MuteStatus(const Values&) {
     return {State::Live, "Applies at once: you hear it when you switch to another window."};
@@ -192,6 +207,10 @@ const Row Rows[RowCount] = {
     {Monitor, PageDisplay, "Monitor", "The monitor the game is shown on.", ThisSession},
     {ExclusiveMode, PageDisplay, "Exclusive mode",
      "Resolution and refresh rate in exclusive fullscreen; the desktop's mode by default.", ThisSession},
+    {VSync, PageDisplay, "V-Sync",
+     "On: each picture waits for the display, so there is no tearing. Off: pictures are shown at once, with a little "
+     "less input latency and some tearing.",
+     VsyncStatus},
     {DrawnAt, PageDisplay, "Drawn at",
      "The size the game draws at and the size it is shown at. Upscaling (FSR 1) only works when the first is smaller.",
      DrawnAtStatus},
@@ -225,6 +244,8 @@ const Row Rows[RowCount] = {
      "The mouse pointer also chooses entries in the Popit menus.", MouseCreateStatus},
     {MouseCreateSpeed, PageControls, "Cursor speed", "How fast the Popit cursor follows the mouse.",
      MouseCreateStatus},
+    {WordSuggestions, PageControls, "Word suggestions",
+     "The on-screen keyboard suggests words as you type: common English words and the ones you have used.", Live},
     // Counter
     {ShowFps, PageCounter, "FPS", "The pictures shown each second, in a corner of the screen.", CounterStatus},
     {ShowFrameTimes, PageCounter, "Frame times", "The time each frame takes, in milliseconds.", CounterStatus},
@@ -266,6 +287,8 @@ const Row Rows[RowCount] = {
      "Shows where you are (pod, level, Create) on your Discord profile. Needs the Discord app running.", Live},
     {MuteBackground, PageGame, "Mute in the background",
      "Silences the game while its window is not the one in use.", MuteStatus},
+    {CreateLimit, PageGame, "Create mode limit",
+     "How full a level can get before the thermometer stops you. 150%: half as much again.", CreateLimitStatus},
     {MenuLook, PageGame, "Menu look",
      "The look of this menu and the stats: LBPPC's, the blueprint look, or plain.", Live},
     // Capture
@@ -379,6 +402,9 @@ std::string RestartNote(const Values& values) {
     }
     if (values.mouse_create && !values.create_hooks && !MouseOffOnline(values)) {
         add("Mouse in Create mode: after a restart");
+    }
+    if (values.create_limit_restart && !values.create_limit_fixed && !values.online) {
+        add("Create mode limit: after a restart");
     }
     if (values.other_restart) {
         add("Upscaling: after a restart");

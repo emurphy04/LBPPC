@@ -245,5 +245,26 @@ class FrameRateEnvTest(unittest.TestCase):
         self.assertIn('extra frames on', frame_rate_env.apply(env, ini))
 
 
+    def test_safe_start_is_one_start_at_30_without_frame_generation(self):
+        # The launcher's "Start once with safe settings" after a crash: this start only; lbppc.ini isn't touched.
+        text = 'frame_rate_limit=120\nframe_gen=dlss\n'
+        ini = self.ini(text)
+        env = {'LBPPC_SAFE_START': '1', 'LBPPC_FRAME_RATE_LIMIT': '60', 'BB_FRAME_GEN': 'fsr'}  # beta.env's lose
+        self.assertIn('Safe start', frame_rate_env.safe_start(env))
+        base = dict(env)
+        self.assertNotIn('extra frames', frame_rate_env.session(env, ini))  # 30: no extra frames
+        self.assertNotIn('LBPPC_60FPS', env)
+        self.assertEqual((env['LBPPC_FRAME_RATE_LIMIT'], env['BB_FRAME_GEN']), ('30', 'off'))
+        self.assertEqual((env['BB_VBLANK_HZ'], env['BB_FPS_LIMIT']), ('0', '30'))  # LBPPC's 30 FPS pacing
+        frame_rate_env.session(env, ini, base=base)  # Apply and restart in the same start: still safe
+        self.assertEqual(env['LBPPC_FRAME_RATE_LIMIT'], '30')
+        self.assertEqual(ini.read_text(encoding='utf-8'), text)
+        # Without the switch: nothing changes.
+        env = {'BB_FRAME_GEN': 'fsr'}
+        self.assertEqual(frame_rate_env.safe_start(env), '')
+        self.assertEqual(env, {'BB_FRAME_GEN': 'fsr'})
+        self.assertIn('extra frames on', frame_rate_env.session(env, ini))
+
+
 if __name__ == '__main__':
     unittest.main()

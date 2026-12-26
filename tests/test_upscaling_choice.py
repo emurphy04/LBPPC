@@ -42,10 +42,30 @@ class UpscalingChoiceTest(unittest.TestCase):
         data = self.folder()
         (data / 'upscalers.ini').write_text('fsr4=the FSR 4 model files are not installed\n', encoding='utf-8')
         self.assertEqual(UC.availability(data, True)['fsr4'], 'needs an AMD Radeon RX 9000 GPU')
-        source = (Path(__file__).resolve().parent.parent / 'gpu' / 'shadps4' / 'video_core' / 'renderer_vulkan' /
-                  'vk_temporal_upscaler.cpp').read_text(encoding='utf-8')
-        self.assertIn('support.fsr4_reason = "needs an AMD Radeon RX 9000 GPU";', source)
+        gpu = Path(__file__).resolve().parent.parent / 'gpu'
+        source = (gpu / 'shadps4' / 'video_core' / 'renderer_vulkan' / 'vk_temporal_upscaler.cpp').read_text(
+            encoding='utf-8')
+        self.assertIn('support.fsr4_reason = LbpUpscaling::Fsr4Reason(', source)
         self.assertNotIn('model files are not installed"', source)
+        # The launcher's texts are the game's (lbppc_upscaling.h), word for word.
+        header = (gpu / 'shim' / 'lbppc_upscaling.h').read_text(encoding='utf-8')
+        self.assertIn(f'Fsr4NeedsRx9000 = "{UC.FSR4_NEEDS}";', header)
+        self.assertIn(f'Fsr4NeedsDriver = "{UC.FSR4_NEEDS_DRIVER}";', header)
+
+    def test_fsr4_on_an_rx_9000_without_the_driver_says_update_the_driver(self):
+        # #127: an RX 9070 XT whose AMD driver lacks FSR 4 was told it needs an RX 9000.
+        data = self.folder()
+        (data / 'upscalers.ini').write_text(f'fsr3=ok\nfsr4={UC.FSR4_NEEDS_DRIVER}\ndlss=needs an NVIDIA RTX GPU\n'
+                                            'gpu_vendor=0x1002\ngpu=AMD Radeon RX 9070 XT\n', encoding='utf-8')
+        available = UC.availability(data, dlss_installed=True)
+        self.assertEqual(available['fsr4'], UC.FSR4_NEEDS_DRIVER)
+        names = dict((value, name) for name, value in UC.choice_names(available))
+        self.assertEqual(names['fsr4'], 'FSR 4 (update the AMD driver)')
+        text, fields, warn = UC.hint('fsr4', 'quality', '1920x1080', available)
+        self.assertEqual(text.format(**fields),
+                         "Not here (your AMD driver doesn't offer FSR 4: update the AMD driver): FSR 3.1 is used.")
+        self.assertTrue(warn)
+        self.assertNotIn('RX 9000', text.format(**fields))
 
     def test_before_the_first_start_nothing_is_greyed_but_missing_dlss_files(self):
         self.assertEqual(UC.availability(self.folder(), dlss_installed=True), {})

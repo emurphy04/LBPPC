@@ -1466,11 +1466,13 @@ void TextureCache::NoteArenaShaderWrite(VAddr address, u64 size) {
     NoteArenaWrite(address, size);
 }
 
+// lbppc: on by default, as LittleBigPlanet 3 PC 0.1.1's runner set it (LBP3_F113_MASKSKIP=1; LBPPC's run.py never
+// did). LBPPC_F113_MASKSKIP=0 off, =2 verify only.
 u32 TextureCache::MaskSkipMode() {
     static const u32 mode = [] {
-        const char* env = std::getenv("LBP3_F113_MASKSKIP");
-        const u32 v = env && (env[0] == '1' || env[0] == '2') ? u32(env[0] - '0') : 0u;
-        std::printf("F113 MASKSKIP: %s (LBP3_F113_MASKSKIP)\n",
+        const char* env = std::getenv("LBPPC_F113_MASKSKIP");
+        const u32 v = !env || !env[0] ? 1u : env[0] == '1' || env[0] == '2' ? u32(env[0] - '0') : 0u;
+        std::printf("F113 MASKSKIP: %s (LBPPC_F113_MASKSKIP)\n",
                     v == 1 ? "on" : v == 2 ? "verify only" : "off");
         return v;
     }();

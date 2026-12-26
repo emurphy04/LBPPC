@@ -1,16 +1,22 @@
-"""tools/shader_list.py on synthetic cache folders (no game data): metas a cache wrote with the code check's trailer
-(video_core/cache_integrity.h) go in the list without it, and agree with the same metas written without one; the
-SRT walker (x86 code made from a shader's code) at the end of each meta is left out of the list; the list carries
-the caches' shader build, and caches of two builds are not mixed. run.py uses the list only with LBPPC_SHADER_LIST=1.
+"""tools/shader_list.py and scripts/shader_list_cache.py on synthetic cache folders (no game data): metas a cache wrote
+(with the SRT walker, the writer's zero slack and the code check's trailer) go in the list without them; keys go in
+with the unused slots of their vertex input lists zeroed; the list carries the caches' shader build, and caches of
+two builds are not mixed; --check passes. run.py hands the game every list there is, the downloaded one first; on by
+default, LBPPC_SHADER_LIST=0 turns it off, a BB_SHADER_LIST someone set wins.
 usage: python tests/test_shader_list.py   (from anywhere)"""
+import os
 import struct
 import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'tests'))
 sys.path.insert(0, str(ROOT / 'tools'))
 import shader_list as S  # noqa: E402
+import shader_list_cache as C  # noqa: E402
+import shader_list_fixture as X  # noqa: E402
+import shader_list_format as F  # noqa: E402
 
 
 def check(condition, message):
@@ -18,15 +24,6 @@ def check(condition, message):
         print('FAIL:', message)
         sys.exit(1)
     print('PASS:', message)
-
-
-def trailer(h):
-    return S.TRAILER_MAGIC + struct.pack('<Q', h)
-
-
-def srt(walker, flat=20, pointer=0, pad=0):
-    """PersistentSrtInfo as the cache writes it, then the walker's code."""
-    return struct.pack('<QQII', pointer, len(walker), flat, pad) + walker
 
 
 def run(argv):
@@ -38,58 +35,47 @@ def run(argv):
         sys.argv = saved
 
 
+def write_cache(folder, build=X.BUILD, walker=b'\x49\x8b\x07\x90\x41\x89\x06\xc3'):
+    """A cache folder as the game leaves it: metas with walker, slack and trailer; keys with old memory in unused
+    slots; a vertex shader's V#s; translated code (.spv), which never goes in a list."""
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / 'build.bin').write_bytes(build.encode())
+    f, fp = X.meta(X.FRAGMENT, X.PROGRAMS['fragment'], 0, walker=walker, slack=24, trailer=0x1234)
+    v, vp = X.meta(X.VERTEX, X.PROGRAMS['vertex'], 1, attributes=2, walker=walker, trailer=0x5678)
+    (folder / f'0x{fp:016x}.meta').write_bytes(f)
+    (folder / f'0x{vp:016x}.meta').write_bytes(v)
+    (folder / f'0x{vp:016x}_vs.meta').write_bytes(X.sharps())
+    name, key = X.graphics_key(fp, vp, garbage=True)
+    (folder / f'{name}.key').write_bytes(key)
+    (folder / f'0x{X.PROGRAMS["fragment"]:016x}_0_v22.spv').write_bytes(b'\x03\x02\x23\x07' + b'SPIRVCODE' * 4)
+    return fp, vp, name
+
+
 def main():
-    program = 0x1122334455667788
-    head = struct.pack('<II', 7, 3) + struct.pack('<Q', 0xabc) + bytes(40) + struct.pack('<Q', program)
-    walker = bytes([0x49, 0x8b, 0x07, 0x90, 0x90, 0x41, 0x89, 0x06, 0x90, 0x90, 0xc3])
-    body = head + srt(walker)       # as the cache holds it (before the trailer)
-    listed = head + srt(b'')        # as the list holds it
-
-    # strip_trailer: one trailer off; none, a short blob or a near-miss magic kept.
-    check(S.strip_trailer(body + trailer(5)) == body, 'a trailer is stripped')
-    check(S.strip_trailer(body) == body, 'a meta without a trailer is kept')
-    check(S.strip_trailer(b'BLPSPVH') == b'BLPSPVH', 'a blob shorter than a trailer is kept')
-    near = body + b'BLPSPVH2' + bytes(8)
-    check(S.strip_trailer(near) == near, 'another magic is not taken for a trailer')
-
-    # strip_walker: the walker's code left out, its size 0, the flat size kept.
-    check(S.strip_walker(body) == listed, 'the walker is left out of a meta')
-    check(S.strip_walker(listed) == listed, 'a meta without a walker is kept as it is')
-    check(S.strip_walker(head + srt(walker, flat=300)) == head + srt(b'', flat=300), 'the flat size is kept')
-    check(S.strip_walker(body + bytes(8)) == listed, 'zero bytes the writer left after a walker are left out')
-    check(S.strip_walker(listed + bytes(8)) == listed, 'zero bytes the writer left after the SRT info are left out')
-    for name, blob in (('a walker address (older build)', head + srt(walker, pointer=0x7ff612340000)),
-                       ('padding not zero (older build)', head + srt(walker, pad=0xcdcdcdcd)),
-                       ('no SRT info at the end', head)):
-        try:
-            S.strip_walker(blob)
-            check(False, f'refused: {name}')
-        except ValueError:
-            check(True, f'refused: {name}')
-
+    walker = b'\x49\x8b\x07\x90\x41\x89\x06\xc3'
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         game, a, b, c = tmp / 'game', tmp / 'a', tmp / 'b', tmp / 'c'
-        for d in (game, a, b, c):
-            d.mkdir()
-        for d in (a, b):
-            (d / 'build.bin').write_bytes(b'0123456789abcdef')
-        (c / 'build.bin').write_bytes(b'fedcba9876543210')
-        name = '0x00000000000000aa'
-        # Cache a was written by this build (trailer with its code's hash), cache b by an older one.
-        (a / f'{name}.meta').write_bytes(body + trailer(0x1234))
-        (b / f'{name}.meta').write_bytes(body)
-        (b / f'0x{program:016x}_0_v1.spv').write_bytes(b'\x03\x02\x23\x07' + bytes(16))
-        key = struct.pack('<II', 9, 1) + struct.pack('<Q', 0xaa)
-        (b / 'c_1.key').write_bytes(key)
+        game.mkdir()
+        # The game's eboot holds the vertex program's footer ("OrbShdr", the hash at +16).
+        footer = b'OrbShdr\0' + bytes(8) + struct.pack('<Q', X.PROGRAMS['vertex'])
+        (game / 'eboot.bin').write_bytes(bytes(100) + footer + bytes(16))
+        fp, vp, key_name = write_cache(a, walker=walker)
+        write_cache(b, walker=walker)
+        write_cache(c, build='fedcba9876543210')
         out = tmp / 'list.bin'
         run([str(game), str(a), str(b), '-o', str(out)])
         data = out.read_bytes()
-        header, _locations, metas, keys, _sharps = S.read_list(data)
-        check(header['build'] == '0123456789abcdef', 'the list carries the caches\' shader build')
-        check(metas == [(name, listed)], 'the list holds the meta without the trailer and without the walker')
-        check(walker not in data, 'the walker\'s code is nowhere in the list')
-        check([k for k, _ in keys] == ['c_1'], 'the two caches agree: the pipeline using it is kept')
+        lst, left_out = F.read(data)
+        check(lst.build == X.BUILD and not left_out, 'the list carries the caches\' shader build, every entry passes')
+        listed_f, _ = X.meta(X.FRAGMENT, X.PROGRAMS['fragment'], 0)
+        check(lst.metas[f'0x{fp:016x}'] == listed_f, 'a meta goes in without walker, slack and trailer')
+        check(walker not in data and b'SPIRVCODE' not in data, 'no walker code and no translated code in the list')
+        check(b'\xcd' * 8 not in data and key_name in lst.keys, 'a key goes in with its unused slots zeroed')
+        check(lst.locations == {X.PROGRAMS['vertex']: ('eboot.bin', bytes(20), 100)},
+              'the program found in the game files is located')
+        check(lst.sharps.get(vp) == X.sharps(), 'the vertex shader\'s attribute V#s go in')
+        check(F.write(F.read(data)[0]) == data, 'the list is written in its fixed order')
         try:
             run(['--check', str(out)])
         except SystemExit as status:
@@ -99,32 +85,45 @@ def main():
             check(False, 'caches of two shader builds are refused')
         except SystemExit as status:
             check('different shader builds' in str(status.code), 'caches of two shader builds are refused')
+        # Two caches that disagree on a permutation: the first one's kept, the second's pipelines using it dropped.
+        d = tmp / 'd'
+        write_cache(d, walker=walker)
+        other, _ = X.meta(X.FRAGMENT, X.PROGRAMS['fragment'], 0, flat=20)
+        (d / f'0x{fp:016x}.meta').write_bytes(other)
+        (a / f'{key_name}.key').unlink()
+        lst, report = C.from_caches([str(a), str(d)])
+        check(report['disagreeing'] == 1 and lst.metas[f'0x{fp:016x}'] == listed_f and not lst.keys,
+              'a permutation two caches disagree on: the first kept, the other cache\'s pipeline left out')
     switch()
     print('test_shader_list: all checks passed')
 
 
 def switch():
-    """run.py's use_shader_list: off by default, on with LBPPC_SHADER_LIST=1, a tester's BB_SHADER_LIST wins."""
+    """run.py's use_shader_list: every list there is, downloaded first; LBPPC_SHADER_LIST=0 off; BB_SHADER_LIST wins."""
     sys.path.insert(0, str(ROOT))
     import run as R
     with tempfile.TemporaryDirectory() as folder:
-        here, out = Path(folder) / 'here', Path(folder) / 'out'
-        (here / 'bin').mkdir(parents=True)
-        out.mkdir()
+        here, data = Path(folder) / 'here', Path(folder) / 'data'
+        out = data / 'out'
+        for path in (here / 'bin', out, data / 'user' / 'shader-lists'):
+            path.mkdir(parents=True)
         packaged, built = here / 'bin' / 'lbp3-shaders.bin', out / 'lbp3-shaders.bin'
+        downloaded = data / 'user' / 'shader-lists' / 'current.bin'
 
         def used(**env):
-            R.use_shader_list(env, here, out)
+            R.use_shader_list(env, here, out, data)
             return env.get('BB_SHADER_LIST')
 
-        check(used(LBPPC_SHADER_LIST='1') is None, 'switch on, no list file: nothing set')
+        check(used() is None, 'no list file: nothing set')
         built.write_bytes(b'x')
-        check(used(LBPPC_SHADER_LIST='1') == str(built), 'switch on: out/ is used without a packaged list')
+        check(used() == str(built), 'a developer\'s list in out/ is used')
         packaged.write_bytes(b'x')
-        check(used() is None and used(LBPPC_SHADER_LIST='0') is None, 'the list is off by default')
-        check(used(LBPPC_SHADER_LIST='1') == str(packaged), 'LBPPC_SHADER_LIST=1 uses the packaged list')
-        check(used(BB_SHADER_LIST='mine') == 'mine' and used(BB_SHADER_LIST='mine', LBPPC_SHADER_LIST='1') == 'mine',
-              'a BB_SHADER_LIST someone set wins')
+        check(used() == os.pathsep.join([str(packaged), str(built)]), 'the packaged list before out/\'s')
+        downloaded.write_bytes(b'x')
+        check(used() == os.pathsep.join([str(downloaded), str(packaged), str(built)]),
+              'the downloaded list first (the game takes the first for its build)')
+        check(used(LBPPC_SHADER_LIST='0') is None, 'LBPPC_SHADER_LIST=0 turns it off')
+        check(used(BB_SHADER_LIST='mine') == 'mine', 'a BB_SHADER_LIST someone set wins')
 
 
 if __name__ == '__main__':

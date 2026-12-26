@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// lbppc (0.2.1, LBPPC_SR_UI_AFTER): the frame's tail (LBP3's in-scene UI: the Pod menu, the map's badges and labels)
+// is drawn at the output size after the upscale. This shader serves that tail (push constant `op`):
+//  op 0: the tail's output-size depth (buffer `pre`), unjittered: the scene was drawn shifted by +jitter, so an
+//        output pixel reads the render texels around uv * render + jitter. mode 1: the nearest texel; mode 2: of the
+//        4x4 texels around it, the one whose colour is nearest the upscaled colour (`before`) at this pixel, so the
+//        occlusion edge follows the upscaler's stable, anti-aliased edge instead of the jittered render staircase,
+//        and near-ties keep last frame's choice (below); mode 3: mode 2 without that history (diagnostics).
+//  op 1: the tail's depth writes back into the game's render-size scene depth (`guest`, copied to the image after):
+//        where the tail changed the output-size depth (`tail` != `pre`), its value; elsewhere the game's own.
+//  op 2: the tail's colour back into the game's render-size scene colour (`target`): the box average over the texel's
+//        output footprint of (after - before) is added, only where the tail drew; elsewhere it is not touched.
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform texture2D scene_depth;               // render size (depth aspect)
+layout(binding = 1) uniform texture2D scene_color;               // render size (the game's scene colour)
+layout(binding = 2, rgba8) uniform readonly image2D after;       // output size: sr_image (with the tail)
+layout(binding = 3, std430) buffer Pre { float pre[]; };          // output size: the tail depth as built
+layout(binding = 4, std430) readonly buffer Tail { float tail[]; }; // output size: the tail depth at its end
+layout(binding = 5, std430) writeonly buffer Guest { float guest[]; }; // render size: the scene depth to write
+layout(binding = 6, rgba8) uniform readonly image2D before;      // output size: sr_image before the tail
+layout(binding = 7, rgba8) uniform image2D target;               // render size: the game's scene colour
+
+layout(push_constant) uniform Params {
+    uint op;
+    uint mode;
+    vec2 jitter; // render pixels (content shifted by +jitter)
+};
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 rsize = textureSize(scene_depth, 0);
+    const ivec2 osize = imageSize(before);
+    const vec2 scale = vec2(osize) / vec2(rsize);
+    if (op == 0u) {
+        if (any(greaterThanEqual(pixel, osize))) {
+            return;
+        }
+        const vec2 p = (vec2(pixel) + 0.5) / scale - 0.5 + jitter; // texel space (texel centres at integers)
+        const ivec2 hi = rsize - 1;
+        float depth;
+        const uint guided = mode & 15u;
+        if (guided == 2u || guided == 3u) {
+            // Mode 2 with history (mode bit 4: last frame's tail depth is in `pre`): of the texels whose weight is at
+            // least a tenth of the best, the one nearest last frame's depth (within 3e-6) is kept: on a still scene
+            // the choice stops flipping where the colours leave it nearly undecided (replay of the map's dumps:
+            // a third of the depth changes). Always one of this frame's texels: no stale depth when things move.
+            const bool history = guided == 2u && (mode & 16u) != 0u;
+            const float last = history ? pre[pixel.y * osize.x + pixel.x] : 0.0;
+            const vec3 guide = imageLoad(before, pixel).rgb;
+            const ivec2 i = ivec2(floor(p));
+            float best = -1.0, kept_w = -1.0, kept_d = 0.0, kept_dist = 3e-6;
+            depth = texelFetch(scene_depth, clamp(ivec2(round(p)), ivec2(0), hi), 0).r;
+            for (int y = -1; y <= 2; ++y) {
+                for (int x = -1; x <= 2; ++x) {
+                    const ivec2 t = i + ivec2(x, y);
+                    const vec2 d = abs(vec2(t) - p);
+                    const float ws = max(0.0, 1.0 - d.x / 1.5) * max(0.0, 1.0 - d.y / 1.5);
+                    if (ws <= 0.0) {
+                        continue;
+                    }
+                    const ivec2 c = clamp(t, ivec2(0), hi);
+                    const vec3 e = clamp(texelFetch(scene_color, c, 0).rgb, 0.0, 1.0) - guide;
+                    const float w = ws * exp(-dot(e, e) * 50.0); // sigma 0.1, as sr_compose's guided alpha
+                    const float z = texelFetch(scene_depth, c, 0).r;
+                    if (w > best) {
+                        best = w;
+                        depth = z;
+                    }
+                    if (history && abs(z - last) < kept_dist) {
+                        kept_dist = abs(z - last);
+                        kept_w = w;
+                        kept_d = z;
+                    }
+                }
+            }
+            if (history && kept_w >= 0.1 * best) {
+                depth = kept_d;
+            }
+        } else {
+            depth = texelFetch(scene_depth, clamp(ivec2(round(p)), ivec2(0), hi), 0).r;
+        }
+        pre[pixel.y * osize.x + pixel.x] = depth;
+        return;
+    }
+    if (any(greaterThanEqual(pixel, rsize))) {
+        return;
+    }
+    if (op == 1u) {
+        const ivec2 o = min(ivec2(floor((vec2(pixel) + 0.5) * scale)), osize - 1);
+        const int i = o.y * osize.x + o.x;
+        const float t = tail[i];
+        guest[pixel.y * rsize.x + pixel.x] = t != pre[i] ? t : texelFetch(scene_depth, pixel, 0).r;
+        return;
+    }
+    // op 2
+    const ivec2 o0 = ivec2(floor(vec2(pixel) * scale));
+    const ivec2 o1 = min(ivec2(ceil(vec2(pixel + 1) * scale)) - 1, osize - 1);
+    vec4 sum = vec4(0.0);
+    bool drawn = false;
+    int n = 0;
+    for (int y = o0.y; y <= o1.y; ++y) {
+        for (int x = o0.x; x <= o1.x; ++x) {
+            const vec4 d = imageLoad(after, ivec2(x, y)) - imageLoad(before, ivec2(x, y));
+            drawn = drawn || any(notEqual(d, vec4(0.0)));
+            sum += d;
+            ++n;
+        }
+    }
+    if (drawn) {
+        imageStore(target, pixel, clamp(imageLoad(target, pixel) + sum / float(max(n, 1)), 0.0, 1.0));
+    }
+}

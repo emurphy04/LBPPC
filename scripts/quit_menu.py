@@ -334,8 +334,10 @@ def voice_fallback(game, guid_map):
     doesn't have. Each list swaps the English lines for the language's own (LBP3 loads the system language's at
     start, probe.c voice_fallback_install). The US copy has only the French ones: in Spanish, Latin American Spanish,
     German and 12 more, every main character line was swapped for a file that isn't there and was silent. A list
-    goes when more than half of the files it swaps to are neither in a .farc nor on disk; the runtime then leaves
-    it out, so the English lines play and the text stays in the language. LBPPC_VOICE_FALLBACK=0 keeps them all."""
+    goes when more than half of the files it swaps to are neither in a .farc nor on disk as real audio; the runtime
+    then leaves it out, so the English lines play and the text stays in the language. A file on disk that isn't audio
+    counts as not there (voice_audio.is_real_audio): copies made without a language pack have placeholder voice files
+    in its place, and the game played gibberish. LBPPC_VOICE_FALLBACK=0 keeps them all."""
     import os
     import re
     if os.environ.get('LBPPC_VOICE_FALLBACK', '1') == '0':
@@ -353,9 +355,19 @@ def voice_fallback(game, guid_map):
         if re.fullmatch(rb'gamedata/audio/dialogue_[a-z_]+\.gsub', path):
             lists.append((path, guid))
 
+    import voice_audio
+    audio = {}  # path: whether it is real audio (several lists can swap to the same file)
+
     def found(guid):
         path, sha1 = by_guid.get(guid, (b'', b''))
-        return sha1 in farcs or bool(path) and (game / path.decode('latin-1')).is_file()
+        if sha1 in farcs:
+            return True
+        if not path:
+            return False
+        file = game / path.decode('latin-1')
+        if file not in audio:
+            audio[file] = file.is_file() and voice_audio.is_real_audio(file)
+        return audio[file]
 
     silent, kept = [], 0
     for path, guid in sorted(lists):
@@ -378,6 +390,10 @@ def voice_fallback(game, guid_map):
             silent.append((language, guid))
         else:
             kept += 1
+    placeholders = sum(1 for file, real in audio.items() if not real and file.is_file())
+    if placeholders:
+        print(f'Voices: {placeholders} voice files in this copy are not audio (placeholders: a language pack that was '
+              'not installed on the PS4 the copy was made on); they count as missing')
     if silent:
         print(f'Voices: no character recordings in this copy for {len(silent)} languages, English character voices there '
               f'({", ".join(language for language, _ in silent)}); {kept} keep their own')

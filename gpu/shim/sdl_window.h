@@ -49,13 +49,6 @@ public:
     bool IsFocused() const { return window_focused.load(std::memory_order_relaxed); }
     /// Processes pending window events. Returns false once the user closed the window.
     bool PollEvents();
-    /// Keyboard text entry for the system IME dialog; typed text shows in the title bar.
-    void BeginTextInput(const std::string& initial, const std::string& prompt);
-    /// 0 while typing, 1 confirmed (Enter), 2 cancelled (Escape); text is UTF-8.
-    int PollTextInput(std::string& text);
-    /// lbppc: ends the text entry as if Enter (accept) or Escape was pressed: the pad reader calls it for Cross or
-    /// Circle from any controller, keyboard binding or test pad (#19). Any thread; the window thread stops SDL text input.
-    void FinishTextInput(bool accept);
 
     /// Any thread (API-002): copies the accumulated mouse state out and resets dx/dy/buttons/
     /// wheel to zero (captured is left as-is: it reflects the window's current state, not
@@ -81,11 +74,6 @@ private:
     std::atomic<s32> width, height;
     std::atomic<bool> is_open{true};
     std::atomic<bool> on_hdr_display{false};
-    std::mutex text_mutex;
-    bool text_requested{}, text_active{}, text_stop_requested{};
-    int text_state{};
-    std::string text, text_prompt, base_title;
-    void UpdateTextTitle();
     SDL_Window* window{};
     WindowSystemInfo window_info{};
 
@@ -109,7 +97,7 @@ private:
     std::atomic<bool> reload_requested{false};      // HOT-003, drained by TakeInputReloadRequested
     std::atomic<bool> window_focused{true};
     /// Window thread, every PollEvents: MOU-003. True iff mouse mode is on, the window has
-    /// focus, and neither the menu nor the text dialog is capturing input.
+    /// focus, and neither the menu nor the on-screen keyboard is capturing input.
     bool WantsMouseCapture() const;
     /// Window thread: applies SDL_SetWindowRelativeMouseMode only when WantsMouseCapture()'s
     /// result changed since the last call, and resets the accumulator when capture ends

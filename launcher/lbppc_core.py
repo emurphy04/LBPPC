@@ -13,7 +13,7 @@ import subprocess
 import sys
 import threading
 
-VERSION = '0.2.0'
+VERSION = '0.2.1'
 DISCORD = 'https://discord.gg/YqfBQCU4vc'  # the permanent invite: help, bug reports, finding co-op partners
 # Discord Rich Presence (scripts/discord_presence.py): LBPPC's application on the Discord Developer Portal, whose name
 # Discord shows ("Playing LBPPC") and whose art asset "lbppc" is the picture. Empty: no presence.
@@ -34,11 +34,14 @@ import save_files  # noqa: E402
 import log_privacy  # noqa: E402
 import discord_presence  # noqa: E402
 import updater  # noqa: E402
+import crash_reasons  # noqa: E402  (0.2.1: why the game closed, for the crash card)
 from i18n import N_, t  # noqa: E402
 import i18n  # noqa: E402
 import input_settings  # noqa: E402
 import launcher_options as LO  # noqa: E402  (the Extras/Controls/Debug switch lists, shared with the Tk launcher)
 import upscaling_choice as UC  # noqa: E402  (0.2.0: the Upscaler cell; scripts/upscaling_env.py)
+import shader_sharing  # noqa: E402  (0.2.1: shader lists from and for other players)
+import whats_new  # noqa: E402  (0.2.1: the "What's new" card after an update)
 launcher_options, upscaling_choice = LO, UC
 
 # What the two launchers import. Modules are here too: both use scripts.game_setup, i18n, input_settings, etc., and
@@ -53,7 +56,9 @@ __all__ = ['VERSION', 'DISCORD', 'DISCORD_APP_ID', 'BLURPLE', 'FROZEN', 'ROOT', 
            'shutil_which', 'open_path', 'known_players', 'game_environment', 'end_process', 'report_scrubber',
            'scrub_old_logs', 'make_report', 'zipfile_errors', 't', 'N_', 'i18n', 'input_settings', 'online_accounts',
            'lbppc_signin', 'game_setup', 'game_files', 'save_import', 'save_files', 'log_privacy', 'discord_presence',
-           'updater', 'windows_language', 'linux_language', '_FILES_CHECKED', 'launcher_options', 'upscaling_choice']
+           'updater', 'windows_language', 'linux_language', '_FILES_CHECKED', 'launcher_options', 'upscaling_choice',
+           'crash_reasons', 'shader_sharing', 'whats_new', 'with_language', 'set_game_language',
+           'file_check_report', 'SAFE_TEXTS']
 # The player's files (user/, out/, lbppc.ini, input.ini): next to the program, or in LBPPC_DATA_DIR, which the Linux
 # AppImage's AppRun sets to ~/.local/share/LBPPC (its program files are read-only). run.py reads the same variable.
 DATA = Path(os.environ['LBPPC_DATA_DIR']).expanduser() if os.environ.get('LBPPC_DATA_DIR') else ROOT
@@ -180,7 +185,11 @@ DIAGNOSTICS = [('frame_stats', 'BB_FRAME_STATS', N_('Frame log'), N_('Frame rate
                ('friends_log', 'LBPPC_FRIENDS_LOG', N_('Friends menu log'),
                 N_('What the game\'s Friends menu holds, every 5 seconds while online.'), False),
                ('async_shaders', 'BB_ASYNC_PIPELINES', N_('Background shader builds'),
-                N_('Builds new shaders without pausing. Off: no pop-in, but short freezes.'), True)]
+                N_('Builds new shaders without pausing. Off: no pop-in, but short freezes.'), True),
+               # 0.2.1 (launcher/shader_sharing.py): after a session, the shaders this PC used go to the list server.
+               ('share_shaders', 'LBPPC_SHARE_SHADERS', N_('Share my shader list to help other players'),
+                N_('Sends which game shaders this PC used and with which settings. No personal data, file paths or '
+                   'account name.'), False)]
 # The stats counter's lbppc.ini switches (0.2.0: the Extras page; Insert > Stats changes them live). Names as the
 # in-game menu's (launcher_options.py).
 OVERLAY = LO.COUNTER_MAIN + LO.COUNTER_MORE
@@ -189,6 +198,8 @@ DEFAULTS = {'game': '', 'update': '', 'language': 'auto', 'logs_scrubbed': False
             'upscaling': 'off', 'upscaling_quality': UC.DEFAULT_QUALITY, 'sharpening': 'medium',
             'frame_rate_default': '', 'frame_gen_default': '', 'mouse_create_default': '',
             'trophy_step_seen': False, 'beta_notice_seen': False,
+            # The last version whose "What's new" card was shown or skipped (whats_new.py); '' before 0.2.1.
+            'whats_new_seen': '',
             'online': False, 'online_name': '', 'password': '', 'lbppc_signin': None, 'discord_presence': True,
             'save_file': save_files.MAIN, 'discord_app_id': '',
             'diagnostics': {key: on for key, _env, _title, _hint, on in DIAGNOSTICS},
@@ -216,20 +227,36 @@ def read_sfo(path):
 
 
 _FILES_CHECKED = {}  # game folder: the quick file check's result (checked once a session, or after Set up)
+# The game's language number as the launcher starts the game ('' until it is known): the file check then says when a
+# language whose voices are missing is the one the game is set to (game_files FC-18).
+_GAME_LANGUAGE = {'number': ''}
+
+
+def set_game_language(number):
+    """The language number the game will start in (the launcher's game_language)."""
+    _GAME_LANGUAGE['number'] = number
+    return number
+
+
+def with_language(result):
+    """A file check result (or None) with the game's language for its words; the check itself doesn't change."""
+    if result is not None:
+        result.language = game_files.game_language_name(_GAME_LANGUAGE['number'])
+    return result
 
 
 def quick_files(root, update=None):
     key = f'{root}|{update or ""}'
     if key not in _FILES_CHECKED:
-        try:
-            _FILES_CHECKED[key] = game_files.check(root, update=update)
-        except (OSError, ValueError):
-            _FILES_CHECKED[key] = None  # no file list (a development checkout without it): not checked
-    return _FILES_CHECKED[key]
+        # None: not checked (no file list in a development checkout, or a fault in the checker: never a reason to
+        # stop the player).
+        _FILES_CHECKED[key] = game_files.check_safely(root, update=update)[0]
+    return with_language(_FILES_CHECKED[key])
 
 
 def check_game(folder, update=None):
-    """(state, description) of a game folder: 'ready', 'warn' (playable, but files are missing or the wrong size),
+    """(state, description) of a game folder: 'ready', 'warn' (playable, but the file check found a problem: its
+    headline and FC- code, the rest in Set up),
     'setup' (Set up... fixes it) or 'missing' (scripts/game_setup.py, scripts/game_files.py). `update`: the update's
     own folder (shadPS4's layout), read over the game; else the one beside the game is looked for."""
     if not folder:
@@ -239,8 +266,8 @@ def check_game(folder, update=None):
         game = game_setup.Folder(folder)
         extra = game_setup.separate_update(game, update or None) if game.version != game_setup.VERSION else None
         files = quick_files(game.root or folder, extra)
-        if files and not files.ok:
-            return 'warn', files.summary(False)
+        if files and files.severity in ('block', 'warn'):
+            return 'warn', files.short()
     dlc = len(game_setup.installed_dlc(USER)) if state == 'ready' else 0
     return state, text + (t(', with {count} DLC', count=dlc) if dlc else '')
 
@@ -533,13 +560,15 @@ def known_players(friends):
     return [n for n in names + friends.sent + friends.received + friends.blocked if n]
 
 
-def game_environment(settings, friends=None, warn=None, auth=None):
+def game_environment(settings, friends=None, warn=None, auth=None, safe=False):
     """The environment run.py gets for these settings, and the scrubber for its output.
 
     Shared by the Tk launcher and the Qt one (launcher/lbppc_qt.py). Raises online_accounts.AccountError when the
     online name and password are not usable, and lbppc_signin.SignInError when the lbppc.com sign-in cannot produce
     a token. `auth` is the launcher's lbppc_signin.Account, when it has one: signed in through lbppc.com, the game
-    gets an access token instead of the password. `warn(line)` gets a line for the launcher's log."""
+    gets an access token instead of the password. `warn(line)` gets a line for the launcher's log. `safe`: "Start
+    once with safe settings" from the crash card: this start only, without the extra frames and frame generation
+    (run.py LBPPC_SAFE_START); the saved settings are not changed."""
     env = dict(os.environ)
     env['LBPPC_RENDER_RES'] = settings['resolution']
     env.pop('LBPPC_SAVE_DIR', None); env.pop('LBPPC_SAVE_NAME', None)
@@ -552,7 +581,7 @@ def game_environment(settings, friends=None, warn=None, auth=None):
     language = settings.get('language', 'auto')
     if language not in {code for _name, code in LANGUAGES}:
         language = 'auto'
-    env['BB_LANGUAGE'] = windows_language() if language == 'auto' else language
+    env['BB_LANGUAGE'] = set_game_language(windows_language() if language == 'auto' else language)
     env['BB_RCAS'] = '0' if settings['sharpening'] == 'off' else '1'
     env['BB_RCAS_ATTENUATION'] = str(SHARPENING_ATTENUATION.get(settings['sharpening'], 250))
     if settings['latency'] == 'off':
@@ -597,6 +626,9 @@ def game_environment(settings, friends=None, warn=None, auth=None):
         env[variable] = '1' if settings['diagnostics'].get(key) else '0'
     env['PYTHONUNBUFFERED'] = '1'
     env['LBPPC_VERSION'] = VERSION
+    env.pop('LBPPC_SAFE_START', None)
+    if safe:
+        env['LBPPC_SAFE_START'] = '1'
     # Other players' names the launcher knows, left out of the log (scripts/log_privacy.py, run.py).
     env['LBPPC_LOG_NAMES'] = ','.join(known_players(friends))
     return env, log_privacy.from_environment(env)
@@ -645,8 +677,8 @@ def scrub_old_logs(settings, friends=None):
 
 def make_report(friends=None):
     """A zip for a bug report: the last game logs, the settings and input files, without the player's details
-    (scripts/log_privacy.py: names, IP addresses, the Windows user; the password left out); no game files. Returns
-    its path."""
+    (scripts/log_privacy.py: names, IP addresses, the Windows user; the password left out), and the game files'
+    check (file_check.json: names, sizes and FC- codes, never their contents). Returns its path."""
     import time
     import zipfile
     reports = DATA / 'out' / 'reports'
@@ -666,7 +698,41 @@ def make_report(friends=None):
             if source.is_file():
                 archive.writestr(name, scrub.text(source.read_text(encoding='utf-8', errors='replace')))
         archive.writestr('launcher.json', scrub.text(json.dumps(settings, indent=2)))
+        archive.writestr('file_check.json', scrub.text(json.dumps(file_check_report(settings), indent=1, default=str)))
     return path
+
+
+def file_check_report(settings):
+    """The game files' check for a report (scripts/game_files.py Result.to_dict: every outcome code and problem
+    file, machine-readable): the last full check of the chosen game when there was one, else a quick check now."""
+    folder = (settings.get('game') or '').strip()
+    if not folder:
+        return {'checked': False, 'why': 'no game folder chosen'}
+    try:
+        game = game_setup.Folder(folder)
+        if not game.root:
+            return {'checked': False, 'why': 'no game found in the chosen folder'}
+        update = settings.get('update') or None
+        extra = game_setup.separate_update(game, update) if game.version != game_setup.VERSION else None
+        result = _FILES_CHECKED.get(f'{game.root}|{extra or ""}')
+        if result is None:
+            result, error = game_files.check_safely(game.root, update=extra)
+            if result is None:
+                return {'checked': False, 'why': error}
+        return with_language(result).to_dict()
+    except Exception as error:  # noqa: BLE001 - a report is made whatever the check does
+        return {'checked': False, 'why': f'{type(error).__name__}: {error}'}
+
+
+# The crash card's "Start once with safe settings" text, by what is on now (extra frames, frame generation).
+SAFE_TEXTS = {
+    (True, True): N_('Start once with safe settings starts the game one time with the extra frames (60 FPS) and '
+                     'frame generation turned off. Your saved settings stay as they are.'),
+    (True, False): N_('Start once with safe settings starts the game one time with the extra frames (60 FPS) '
+                      'turned off. Your saved settings stay as they are.'),
+    (False, True): N_('Start once with safe settings starts the game one time with frame generation turned off. '
+                      'Your saved settings stay as they are.'),
+}
 
 
 

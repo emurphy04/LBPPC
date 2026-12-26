@@ -159,6 +159,24 @@ def create_mouse(env: dict, ini: Path) -> str:
     return 'Create mode mouse: on (its hooks installed for this session)'
 
 
+SAFE_START = 'LBPPC_SAFE_START'
+
+
+def safe_start(env: dict) -> str:
+    """LBPPC_SAFE_START=1: the launcher's "Start once with safe settings" (offered after the game closed unexpectedly):
+    this start runs at 30 FPS without the extra frames (LBPPC_FRAME_RATE_LIMIT=30, a session limit the game never
+    saves) and with frame generation off (BB_FRAME_GEN=off). lbppc.ini isn't written, so the next start has the saved
+    settings again. One exception, in the game's code (bbport_settings.cpp Save): BB_FRAME_GEN is an override the menu
+    shows as the current value, so a player who changes some other setting in the in-game menu during this start saves
+    frame_gen=off with it. Set after beta.env's switches, so it wins over theirs for this start. Returns the log line,
+    or ''."""
+    if env.get(SAFE_START) != '1':
+        return ''
+    env['LBPPC_FRAME_RATE_LIMIT'] = '30'
+    env['BB_FRAME_GEN'] = 'off'
+    return 'Safe start: extra frames and frame generation off for this start (the saved settings are unchanged)'
+
+
 # Every variable session() sets or reads that a start can change (merge M-R11: the menu's Apply and restart).
 SESSION_KEYS = ('LBPPC_FRAME_RATE_LIMIT', 'LBPPC_60FPS', 'LBPPC_60FPS_SLOW_STARTED', 'BB_VBLANK_HZ', 'BB_FPS_LIMIT',
                 'BB_LOW_LATENCY', 'LBPPC_FREECAM')

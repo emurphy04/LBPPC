@@ -144,6 +144,7 @@ before its wording is fixed.
 | Picture | Bloom | Live | "Applies at once." |
 | Picture | Temporal upscaling, reactive mask (development, `LBPPC_UPSCALER_MENU=1`) | Hidden for players | Stays hidden. Not part of the new look's pages. |
 | Display | Display mode, Window size, Monitor, Exclusive mode | Live, this session only (not saved by design) | "For this session. The launcher's Display and Resolution choose how the game starts." |
+| Display | V-Sync (`lbppc.ini vsync`, on by default) | Live: the swapchain is recreated with the new present mode (on: Mailbox, as before; off: Immediate) | "Applies at once." Greyed while VRR (needs V-Sync) or `BB_PRESENT_MODE` decides, with the reason. |
 | Camera | Free camera, Hide HUD, Lock, Pause, Controller flies, FOV, Speed, Look sensitivity, Back to game camera | Live, only in a session with the camera hooks (`LBPPC_FREECAM=1` or started above 30), never online | Without the hooks: one greyed line, "Not on in this session", and the rows are not listed. |
 | Camera | Teleport slots, Teleport to camera | As free camera | As free camera |
 | Controls | Mouse in Create mode (+ buttons, menus, cursor speed) | Live in a session with the hooks. Otherwise after restart (`frame_rate_env.py create_mouse` installs them at start when `mouse_create=1`). Off online. | Without the hooks: amber "After a restart". Online: "Off online". |

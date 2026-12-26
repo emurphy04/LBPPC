@@ -3,10 +3,12 @@
 #include "lbppc_upscaling.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
 #include <set>
 #include <string>
 #include <string_view>
@@ -76,6 +78,7 @@ constexpr Readout Switches[] = {
     {"bug_report", &Values::bug_report},
     {"report_picture", &Values::report_picture},
     {"save_chooser", &Values::save_chooser},
+    {"word_suggestions", &Values::word_suggestions}, // lbppc (rexyness/LBPPC#11): the on-screen keyboard
 };
 
 /// lbp3 (merge M-R8): whole-number keys with their range (out-of-range values are clamped).
@@ -126,6 +129,10 @@ bool Set(Values& v, const std::string& key, const std::string& value) {
     }
     if (key == "mouse_create_speed") {
         v.mouse_create_speed = Clamp(f, 0.25f, 4.0f);
+        return true;
+    }
+    if (key == "osk_place_x" || key == "osk_place_y") { // lbppc: the on-screen keyboard's last place
+        (key == "osk_place_x" ? v.osk_place_x : v.osk_place_y) = std::isfinite(f) && f >= 0.0f ? std::min(f, 1.0f) : -1.0f;
         return true;
     }
     for (const IntKey& entry : IntKeys) { // merge M-R8
@@ -217,6 +224,10 @@ bool Set(Values& v, const std::string& key, const std::string& value) {
         v.frame_rate_limit = NormalizeFrameRateLimit(i);
     } else if (key == "bloom") { // lbp3 F105 (merge G2)
         v.bloom = i != 0;
+    } else if (key == "vsync") { // lbppc: the Display page's V-Sync
+        v.vsync = i != 0;
+    } else if (key == "create_limit") { // lbppc: the Game page's Create mode limit
+        v.create_limit = i >= CreateLimitMore ? CreateLimitMore : CreateLimitNormal;
     } else if (key == "async_shaders") {
         v.async_shaders = i != 0;
     } else if (key == "output_res") {
@@ -411,6 +422,7 @@ void Load() {
     // lbp3 (merge X2/M-R6): LBPPC_TROPHIES=0 turns trophies off for a session (the file's choice is kept).
     const char* trophies = std::getenv("LBPPC_TROPHIES");
     trophies_env_off = trophies && trophies[0] == '0';
+    v.startup_create_limit = v.create_limit;
     v.startup_preset = v.preset;
     if (v.upscaler == UpscalerFsr411 || v.upscaler == UpscalerFsr412) v.fsr41_version = v.upscaler.load();
     v.startup_upscaler = v.upscaler;
@@ -440,6 +452,10 @@ int FrameRateLimit() {
 
 bool ExtraFramesWanted() {
     return FrameRateLimit() != FrameRateOriginal;
+}
+
+bool CreateLimitNeedsRestart() {
+    return Get().create_limit != Get().startup_create_limit;
 }
 
 bool TrophiesOn() {
@@ -477,6 +493,34 @@ bool FrameRateOnline() {
     const char* opt_out = std::getenv("LBPPC_60FPS_ONLINE");
     const bool is_online = (online && online[0] == '1') || (npid && *npid) || (user && *user);
     return is_online && opt_out && std::strcmp(opt_out, "0") == 0;
+}
+
+const char* VsyncFixed() {
+    const char* vrr = std::getenv("BB_VRR"); // as EmulatorSettings.IsVrr()
+    if (vrr && (vrr[0] == '1' || vrr[0] == 'y' || vrr[0] == 't')) {
+        return "On while VRR is on (launcher): VRR needs V-Sync.";
+    }
+    const char* mode = std::getenv("BB_PRESENT_MODE");
+    if (mode && *mode) {
+        return "Set for this session by BB_PRESENT_MODE.";
+    }
+    return nullptr;
+}
+
+std::string PresentMode() {
+    const char* vrr = std::getenv("BB_VRR");
+    if (vrr && (vrr[0] == '1' || vrr[0] == 'y' || vrr[0] == 't')) {
+        return "Fifo";
+    }
+    const char* mode = std::getenv("BB_PRESENT_MODE");
+    if (mode && *mode) {
+        return mode;
+    }
+    return Get().vsync ? "Mailbox" : "Immediate";
+}
+
+bool VsyncOn() {
+    return PresentMode() != "Immediate";
 }
 
 bool FrameRateNeedsRestart() {
@@ -680,6 +724,9 @@ std::vector<std::string> ReadLines(const char* path) {
 } // namespace
 
 void Save() {
+    // The present thread (the keyboard's settings) and the window thread (the menu closing) both save.
+    static std::mutex save_mutex;
+    std::scoped_lock save_lock{save_mutex};
     // lbppc (merge step G2): keys this file does not write (LittleBigPlanet 3 PC's, imported from lbp3.ini, which
     // their features read as they arrive; or ones a newer version wrote) are kept after ours, not dropped.
     const std::vector<std::string> before = ReadLines(Path());
@@ -741,6 +788,8 @@ void SaveOwn() {
                  int(v.frame_gen_fit_display.load()));
     std::fprintf(file, "output_res=%dx%d\n", OutputWidths[v.output_res], OutputHeights[v.output_res]);
     std::fprintf(file, "bloom=%d\nasync_shaders=%d\n", int(v.bloom.load()), int(v.async_shaders.load()));
+    std::fprintf(file, "vsync=%d\n", int(v.vsync.load()));
+    std::fprintf(file, "create_limit=%d\n", v.create_limit.load());
     // lbp3 F119: only a limit the menu changed is written here; otherwise the file's own line is kept by Save (a
     // session override, LBPPC_FRAME_RATE_LIMIT or 30 online, never replaces the player's choice).
     if (frame_rate_chosen || v.frame_rate_limit != v.startup_frame_rate_limit) {
@@ -763,6 +812,9 @@ void SaveOwn() {
         std::fprintf(file, "%s=%d\n", readout.key, int((v.*readout.member).load()));
     }
     std::fprintf(file, "mouse_create_speed=%.2f\nmenu_tab=%d\n", v.mouse_create_speed.load(), v.menu_tab.load());
+    if (v.osk_place_x >= 0.0f && v.osk_place_y >= 0.0f) { // lbppc: the on-screen keyboard was moved once
+        std::fprintf(file, "osk_place_x=%.4f\nosk_place_y=%.4f\n", v.osk_place_x.load(), v.osk_place_y.load());
+    }
     for (const IntKey& entry : IntKeys) { // merge M-R8
         std::fprintf(file, "%s=%d\n", entry.key, (v.*entry.member).load());
     }
