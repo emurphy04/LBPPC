@@ -1149,6 +1149,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                             lbppc_final_comp_stack.clear(); // pushes without pops: start over
                         }
                         lbppc_final_comp_stack.push_back(label.starts_with("FinalComp"));
+                        if (lbppc_final_comp_stack.back() && rasterizer) {
+                            rasterizer->LbpFinalCompBegin();
+                        }
                         if (lbppc_marker_names_on) {
                             if (rasterizer) rasterizer->DrainDrawPipe();
                             if (lbppc_marker_names.size() > 1024) lbppc_marker_names.clear();

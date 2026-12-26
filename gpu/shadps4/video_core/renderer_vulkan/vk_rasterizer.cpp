@@ -2280,6 +2280,12 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         // lbppc (LBPPC_SR_UI_AFTER): the first draw into the scene colour after the scene (the UI the game draws
         // there): the upscale runs before it and the tail draws at the output size.
         const auto& r = Regs();
+        // lbppc (TWOSCENES): FinalComp into a texture: the game keeps this picture for a fade and draws another
+        // whole scene in the same frame. The tail ends here, or that scene would be drawn as UI.
+        if (std::exchange(lbp_final_comp_begins, false) && upscaler->SrTail() && r.color_buffers[0] &&
+            !FrameCapture::IsDisplayBuffer(r.color_buffers[0].Address())) {
+            upscaler->EndSrTailEarly();
+        }
         if (r.color_buffers[0] && upscaler->SrTailStarts(r.color_buffers[0].Address())) {
             upscaler->OnSrTail();
         }
@@ -7451,6 +7457,14 @@ void Rasterizer::DumpUiHudless() {
         }
         vmaDestroyBuffer(allocator, buffer, allocation);
     });
+}
+
+void Rasterizer::LbpFinalCompBegin() {
+    if (!upscaler->SuperResolution() || !TemporalUpscaler::SrTwoScenesOn()) {
+        return;
+    }
+    DrainDrawPipe();
+    lbp_final_comp_begins = true;
 }
 
 void Rasterizer::LbpFinalCompEnd() {
