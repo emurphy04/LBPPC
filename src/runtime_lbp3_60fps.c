@@ -231,6 +231,7 @@ static int hold_clocks;             /* T: per-draw clocks held in the extra fram
 static int cam_fix;                 /* CAMFIX: frontend cameras in even half steps (see lbp3_after_frontend_hook) */
 static int ui60, ui_node_window, ui_nnodes, ui_nodes_mod, ui_nanims, ui_anims_mod, ui_ntails, ui_tails_mod; /* UI60 (F26), see lbp3_node_set_hook */
 static void ui_nodes_mid(int interpolate);
+static int ui_grow_set(uint64_t node, Mat16 *dst, const Mat16 *m); static void ui_grow_restore(void); /* lbppc: UIGROW */
 static int ui_dialog; static unsigned dlg_recorded, dlg_blended, dlg_kept, dlg_cut; static void dlg_mid(float t); static void dlg_restore(void); static void dlg_end_pass(void); /* UIDIALOG (F48) */
 static void ui_nodes_restore(void);
 static unsigned ui_calls[2][3][2]; /* COMPDBG=2: [component, node anim][phase][in window] */
@@ -8019,6 +8020,7 @@ static ABI int lbp3_render_prep_hook(uint64_t game, float alpha) {
     alt_test_restore();
     if (pe_ncarry) page_ease_extra(0);
     if (ui_dialog) dlg_restore();
+    ui_grow_restore(); /* lbppc: UIGROW */
     if (ui_hold) ui_flipbook_patch(0);
     extra_skip = fc_skip_was;
     fc_hide_now = fc_hide_all;
@@ -10335,6 +10337,56 @@ static void f112_sub_restore(void) { /* 0xbc16: the game's value back (the next 
 }
 /* LBP3_60FPS_NODEDBG=1 (diagnostics): gooey node SetTransform 0x634270 (node+0x90 = 4x4 matrix, a vtable method
  * without direct callers) is entered through a jump to this hook; every set that changes the matrix is logged. */
+/* lbppc: UIGROW (LBP3_60FPS_UIGROW=0 off). The level details page grows from nothing to its full size in 10 passes (smooth-step,
+ * scale 0.04 .. 1.52). The frontend update sets that matrix in the UI60 window, so it is blended there, but the page's draw then sets
+ * the game's whole matrix again (same call, after the window), so the page grew on real frames only: 30 fps at any frame rate. Now
+ * a set in the real draw leaves the blend where the node's size changed in this pass; ui_nodes_restore puts the game's matrix back
+ * at 0xbc16 as for every other node. With more than one extra frame per pass each extra draw's set is put on the same segment at
+ * delay_t and taken back after that extra. A node that only moves or turns keeps the draw's own set, which follows the camera
+ * of that frame. */
+enum { UI_GROW_MAX = 8 };
+static int ui_grow = 1; static unsigned ui_grow_n;
+static struct { uint64_t node, vt; Mat16 prev, full, mid; uint32_t pass; int mod; } ui_grows[UI_GROW_MAX];
+static int ui_grow_set(uint64_t node, Mat16 *dst, const Mat16 *m) { /* 1: the node's matrix is taken care of */
+    if (!ui_grow || !call_phase || ui_node_window) return 0;
+    if (*call_phase == 2) {
+        for (int k = 0; k < ui_nnodes; ++k) {
+            const UiNode *e = &ui_nodes[k];
+            if (e->node != node || !e->mod || RD64(node) != e->vt) continue;
+            const float a = len3(&e->prev.m[0]), b = len3(&e->now.m[0]);
+            Mat16 mid;
+            ui_mat_lerp(&e->prev, &e->now, fe_real_t, &mid);
+            if (fabsf(a - b) <= 1e-3f * fmaxf(a, b) || memcmp(dst, &mid, sizeof(Mat16))) return 0;
+            int s = 0;
+            for (int i = 0; i < UI_GROW_MAX; ++i) {
+                if (ui_grows[i].node == node) { s = i; break; }
+                if (ui_grows[i].pass < ui_grows[s].pass) s = i;
+            }
+            ui_grows[s].node = node; ui_grows[s].vt = e->vt; ui_grows[s].prev = e->prev; ui_grows[s].pass = pose_pass; ui_grows[s].mod = 0;
+            ++ui_grow_n;
+            return 1;
+        }
+    } else if (*call_phase == 1 && delay_t < 1.0f) {
+        for (int i = 0; i < UI_GROW_MAX; ++i) {
+            if (ui_grows[i].node != node || ui_grows[i].pass + 1 != pose_pass || RD64(node) != ui_grows[i].vt || !mat_finite(m)) continue;
+            ui_grows[i].full = *m;
+            ui_mat_lerp(&ui_grows[i].prev, m, delay_t, &ui_grows[i].mid);
+            ui_grows[i].mod = 1;
+            *dst = ui_grows[i].mid;
+            return 1;
+        }
+    }
+    return 0;
+}
+static void ui_grow_restore(void) { /* after an extra frame */
+    for (int i = 0; i < UI_GROW_MAX; ++i) {
+        if (!ui_grows[i].mod) continue;
+        ui_grows[i].mod = 0;
+        if (RD64(ui_grows[i].node) != ui_grows[i].vt) continue; /* freed / reused: leave it alone */
+        Mat16 *m = (Mat16 *)(uintptr_t)(ui_grows[i].node + 0x90);
+        if (!memcmp(m, &ui_grows[i].mid, sizeof(Mat16))) *m = ui_grows[i].full;
+    }
+}
 static ABI void lbp3_node_set_hook(uint64_t node, const Mat16 *m) {
     Mat16 *dst = (Mat16 *)(uintptr_t)(node + 0x90);
     if (node_dbg && node_dbg_lines < 300000 && memcmp(dst, m, sizeof(Mat16))) {
@@ -10368,6 +10420,7 @@ static ABI void lbp3_node_set_hook(uint64_t node, const Mat16 *m) {
     if (ui_node_window) ui_node_note(node);
     if (ui_dialog && call_phase && *call_phase == 0 && (uintptr_t)__builtin_return_address(0) - (uintptr_t)g == DLG_SET_RET) dlg_note(node, m);
     if (f112_sub && !ui_node_window && call_phase && *call_phase == 2 && (uintptr_t)__builtin_return_address(0) - (uintptr_t)g == F112_SUB_RET && f112_sub_note(node, dst, m)) return; /* lbp3: F112 SUBMENU */
+    if ((uintptr_t)__builtin_return_address(0) - (uintptr_t)g == DLG_SET_RET && ui_grow_set(node, dst, m)) return; /* lbppc: UIGROW */
     *dst = *m;
 }
 static struct { uint64_t gooey; Mat16 v[3], from[3]; int valid[3]; uint32_t pass, from_pass[3]; float raw_t[3]; uint32_t raw_pass, hold_pass; Mat16 hold_v; } prevs[4]; /* UI60 (b); lbp3: F94 from; F102 raw_t/hold */
@@ -10838,6 +10891,7 @@ static void teardown_drop(const char *why) {
     for (int i = 0; i < DLG_MAX; ++i) n_dlg += dlg[i].node != 0;
     memset(dlg, 0, sizeof(dlg)); dlg_pass += 2;
     for (int i = 0; i < F112_SUB_MAX; ++i) n_dlg += f112_subs[i].mod != 0;
+    memset(ui_grows, 0, sizeof(ui_grows)); /* lbppc: UIGROW */
     memset(f112_subs, 0, sizeof(f112_subs));
     /* frontend things (FEOBJ, script sets, FEANIM poses and their F94 copies) */
     fe_saved_n = 0; fe_nsets = 0; fe_sets_mod = 0; fe_nsets_x = 0; fe_sets_x_mod = 0; memset(fe_sets_x_on, 0, sizeof(fe_sets_x_on));
@@ -11374,6 +11428,7 @@ static void f89_live_poll(void) {
         else if (!strcmp(name, "UI60")) ui60 = val;
         else if (!strcmp(name, "UIDBG")) ui_dbg = val;
         else if (!strcmp(name, "NODEDBG")) node_dbg = val;
+        else if (!strcmp(name, "UIGROW")) ui_grow = val; /* lbppc: UIGROW */
         else if (!strcmp(name, "F92WHEEL")) f92_wheel = val; /* lbp3: F92 */
         else if (!strcmp(name, "F102COMP")) f102_comp = val; /* lbp3: F102 */
         else if (!strcmp(name, "F102HOLD")) f102_hold = val; /* lbp3: F102 */
@@ -12172,6 +12227,7 @@ void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
     if ((v = getenv("LBP3_60FPS_UI60")) && *v) ui60 = cam_fix && *v != '0';
     if ((v = getenv("LBP3_60FPS_UI60_CUT")) && *v) ui_node_cut_units = (float)atof(v);
     if ((v = getenv("LBP3_60FPS_UISNAP")) && *v) ui_snap = *v != '0'; /* lbppc: UISNAP */
+    if ((v = getenv("LBP3_60FPS_UIGROW")) && *v) ui_grow = *v != '0'; /* lbppc: UIGROW */
     if (ui60) printf("LBP3 60fps: UISNAP: menu items the game shows at once are drawn at once %s (LBP3_60FPS_UISNAP=0 off)%c", ui_snap ? "on" : "OFF", 10);
     node_dbg = (v = getenv("LBP3_60FPS_NODEDBG")) && (*v == '1' || *v == '2');
     node_dbg_watch = node_dbg && *v == '2';
