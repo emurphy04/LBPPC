@@ -1722,7 +1722,18 @@ static void fluid_a_zero_install(void) {
     memcpy(image+SITE,zero,sizeof(zero));
     printf("Fluid a zero: on\n");
 }
+/* Gas floats around its material: the game's own GasTemperature and GasFarTemperature (0.12) are below gravity's pull a
+ * step (0.125), so gas sinks. Not the original look, chosen on purpose. Written again and again: the settings
+ * (RFluidSettings, *0x132d9e8) are loaded after the start. */
+static DWORD WINAPI gas_float_thread(void *unused) {
+    (void)unused;
+    for (;;Sleep(250)) {
+        unsigned char *settings=*(unsigned char *volatile *)(image+0x132d9e8);
+        if (settings) *(volatile float *)(settings+0x328)=*(volatile float *)(settings+0x32c)=0.15f;
+    }
+}
 static void guards_install(void) {
+    CloseHandle(CreateThread(NULL,0,gas_float_thread,NULL,0,NULL));
     spu_nan_guard_install();
     wind_zero_stores_install();
     fluid_a_zero_install();
