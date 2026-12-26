@@ -724,8 +724,11 @@ static void position_log(uint64_t game) {
  * a NaN key the largest float below FLT_MAX, which is above 1e20, and did not touch a finite key >= 1e20 or
  * +infinity: both still fault. It logs what it changes ("Sort: NaN key", "big key", "fill key", at most 40 of each)
  * and every 5 s, when it ran, a "Sort: totals" line. Shown by injection in the render pipeline's P3.1d (2026-11-19).
- * Off by default: LBPPC_SORT_KEYS_FIX=1 turns it on (as before, LBPPC_SIM_DIVIDE also does unless
- * LBPPC_SORT_KEYS_FIX=0). Off, the site is not hooked and none of this runs. */
+ * On by default offline (0.2.1 crashed here in the Ziggurat Grand Hall at 30 fps: keys 0x7fc00000). It can change a list the
+ * collision jobs read, so signed in to an online session it stays off, as before, unless LBPPC_SORT_KEYS_FIX=1.
+ * LBPPC_SORT_KEYS_FIX=0 turns it off everywhere; off, the site is not hooked and none of this runs. By default the
+ * totals line comes only after a list was changed; with =1 always. */
+static int sort_keys_verbose;
 enum { SORT_KEYS_SITE=0x16c9475 };
 /* lbppc: the NaN keys' source. spu.prx's sweep job (0x95b0) reads each collision shape's 2D bounds (record fields
  * 0x18-0x2c, record in rax at 0xa145) into sort keys; on frames without a world step some shapes' bounds are still
@@ -766,6 +769,7 @@ static __attribute__((noinline)) void sort_keys_fix(uint64_t keys,uint64_t value
     for (int k=11;k<13;++k) /* the most in one list */
         for (LONG old=sort_total[k];(LONG)add[k]>old;old=sort_total[k])
             if (InterlockedCompareExchange(&sort_total[k],(LONG)add[k],old)==old) break;
+    if (!sort_keys_verbose && !(c.nan | c.big_finite | c.big_inf | c.big_max | c.fill)) return;
     /* at most once in 5 s (the list count changes on every call) */
     const LONG64 now=(LONG64)GetTickCount64(), next=sort_next_totals;
     if (now<next || InterlockedCompareExchange64(&sort_next_totals,now+5000,next)!=next) return;
@@ -2630,7 +2634,10 @@ static void sync_log_install(void) {
     }
 #endif
     const char *sort_fix=getenv("LBPPC_SORT_KEYS_FIX");
-    if (sort_fix && sort_fix[0]=='1') {
+    sort_keys_verbose=sort_fix && sort_fix[0]=='1';
+    const char *npid=getenv("BB_SHADNET_NPID");
+    const int signed_in=(npid && *npid) || (online && online[0]=='1');
+    if (sort_keys_verbose || (!signed_in && !(sort_fix && sort_fix[0]=='0'))) {
         static const unsigned char site[]={0x4c,0x89,0xf7,0x4c,0x89,0xfe,0x44,0x89,0xe1};
         if (memcmp(image+SORT_KEYS_SITE,site,sizeof(site))) fprintf(stderr,"Sort: unexpected game code, not applied\n");
         else hooks_install("0x16c9475:9");
