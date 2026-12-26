@@ -40,6 +40,7 @@
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/lbppc_async_downloads.h"
+#include "video_core/renderer_vulkan/lbppc_fluid_cpu.h"
 #include "video_core/renderer_vulkan/vk_wait_diagnostics.h"
 #include "video_core/texture_cache/aliasing.h"
 #include "video_core/texture_cache/host_compatibility.h"
@@ -2742,14 +2743,17 @@ static bool F111NoteTexture(const VideoCore::Image& image) {
 }
 
 /// lbppc: the 64x32x16 grids LBP3's fire and gas simulation reads on the CPU every step: the velocity volume it adds
-/// to the fluid (spu.prx +0xc7c0) and two 8-bit grids drawn as 64x512. Always copied back, also with
-/// BB_READBACK_LINEAR=0: without it the simulation reads old bytes there and the fire and gas blow about at random.
-static bool IsFluidGrid(const ImageInfo& info) {
+/// to the fluid (spu.prx +0xc7c0) and two 8-bit grids drawn as 64x512. Copied back also with BB_READBACK_LINEAR=0:
+/// without it the simulation reads old bytes there and the fire and gas blow about at random. Only while it runs
+/// (FluidCpu::Active): the game also draws and rewrites them in levels without it, and each write waits for the copy.
+static bool IsLiveFluidGrid(const ImageInfo& info) {
     if (info.props.is_tiled || info.size.width != 64) {
         return false;
     }
-    return info.props.is_volume ? info.size.height == 32 && info.size.depth == 16 && info.num_bits == 32
-                                : info.size.height == 512 && info.num_bits == 8;
+    const bool grid = info.props.is_volume
+                          ? info.size.height == 32 && info.size.depth == 16 && info.num_bits == 32
+                          : info.size.height == 512 && info.num_bits == 8;
+    return grid && Vulkan::FluidCpu::Active();
 }
 
 ImageView& TextureCache::FindTexture(ImageId image_id, const ImageDesc& desc, ViewMemo* memo,
@@ -2806,7 +2810,7 @@ ImageView& TextureCache::FindTexture(ImageId image_id, const ImageDesc& desc, Vi
         image.flags |= ImageFlagBits::GpuModified;
         image.MarkGpuWritten();
         F111NoteLinear(image, 'S');
-        if ((IsFluidGrid(image.info) ||
+        if ((IsLiveFluidGrid(image.info) ||
              (readback_linear_images && (!image.info.props.is_tiled || image.info.size.width <= 8) &&
               ReadbackSizeOk(image.info))) &&
             image.info.guest_address != 0) {
@@ -3051,7 +3055,7 @@ ImageView& TextureCache::FindRenderTarget(ImageId image_id, const ImageDesc& des
         const bool capture = !image.info.props.is_tiled && image.info.size.width >= 128 && image.info.size.height >= 64;
         f111_trace_textures.store(capture ? 4 : 0, std::memory_order_relaxed);
     }
-    if (IsFluidGrid(image.info) ||
+    if (IsLiveFluidGrid(image.info) ||
         (readback_linear_images && (!image.info.props.is_tiled || image.info.size.width <= 8) &&
          ReadbackSizeOk(image.info))) {
         std::unique_lock lk{download_images_mutex};

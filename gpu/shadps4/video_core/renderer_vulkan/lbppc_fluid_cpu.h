@@ -33,6 +33,9 @@ namespace FluidCpu {
 /// for any other shader, with LBPPC_FLUID_CPU=0, or in check mode (the GPU runs it).
 bool Run(const Shader::Info& cs, const AmdGpu::ComputeProgram& program, Rasterizer& rasterizer);
 
+/// The simulation stepped within the last second, wherever its steps run.
+bool Active();
+
 /// Check mode (LBPPC_FLUID_CPU=check) and a fluid step: the dispatch's written buffers are wanted
 /// after it (CheckAfterDispatch).
 bool CheckWanted(u64 pgm_hash);
