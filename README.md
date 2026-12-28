@@ -72,6 +72,7 @@ The full guide is at [lbppc.com/getting-started](https://lbppc.com/getting-start
 - **Controller:** works out of the box.
 - **Keyboard:** the launcher's **Controls** page sets keys and controller buttons. It writes `input.ini` next to
   `LBPPC.exe`, and F8 reloads it in game.
+- **Chat:** T opens the game's chat bar: type, Enter sends, Esc closes. "Chat" on the Controls page changes the key.
 - **Motion:** a DualShock 4, DualSense or Switch Pro controller tilts Sackboy's head as on PS4. Without one, the
   number pad tilts it (4 left, 6 right, 8 forward, 2 back).
 - **Mouse:** works in Create mode. Turn it off on the **Controls** page.
