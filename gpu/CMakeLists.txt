@@ -617,6 +617,11 @@ target_include_directories(bug-report-test PRIVATE shim ..)
 target_compile_options(bug-report-test PRIVATE -UNDEBUG)
 target_link_libraries(bug-report-test PRIVATE miniz::miniz PkgConfig::SDL3)
 
+# lbppc: the PC keyboard for the game's chat bar: ninja -C out/gpu chat-test.
+add_executable(chat-test EXCLUDE_FROM_ALL ../tests/test_chat.cpp shim/bbport_chat.cpp)
+target_include_directories(chat-test PRIVATE shim)
+target_link_libraries(chat-test PRIVATE PkgConfig::SDL3)
+
 # lbp3 (merge M-R7): the menu's Button mapping on input.ini, checked with the runtime's parser: ninja input-map-test.
 add_executable(input-map-test EXCLUDE_FROM_ALL ../tests/test_input_map.cpp shim/bbport_input_map.cpp
     ../src/runtime_input_config.c)

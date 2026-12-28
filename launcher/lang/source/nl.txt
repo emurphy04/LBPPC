@@ -804,3 +804,4 @@
 802|Mijn shaderlijst delen om andere spelers te helpen
 803|Verstuurt welke shaders van de game deze pc heeft gebruikt en met welke instellingen. Geen persoonlijke gegevens, bestandspaden of accountnaam.
 804|Woordsuggesties
+805|Chat

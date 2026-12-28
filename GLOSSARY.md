@@ -62,3 +62,12 @@ _Avoid_: dictionary
 **Learned word**:
 A word the player has used, kept between game runs with the number of times they used it. A word is used when it appears in text the player confirms and was not already in the text the keyboard opened with; cancelled text teaches nothing.
 _Avoid_: user dictionary, history
+
+## Chat
+
+**Chat bar**:
+The game's own one-line text entry, typed on the PC keyboard, whose text appears as the player's speech bubble. It is part of the game, unlike the on-screen keyboard, which LBPPC draws.
+_Avoid_: chat box, chat window
+
+**Chat key**:
+The PC keyboard key that opens the chat bar. With no chat key set, there is no chat bar.

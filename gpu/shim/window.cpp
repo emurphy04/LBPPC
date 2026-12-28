@@ -6,6 +6,7 @@
 #include <cstring>
 #include <ctime>
 #include <array>
+#include <deque>
 #include <SDL3/SDL.h>
 #include "common/assert.h"
 #include "common/logging/log.h"
@@ -14,6 +15,7 @@
 #include <vector>
 #include <sys/stat.h>
 #include "bbport_bug_report.h" // lbp3 (merge M-R8): F12 bug report
+#include "bbport_chat.h"
 #include "bbport_overlay.h"
 #include "bbport_invite.h"
 #include "bbport_settings.h"
@@ -42,7 +44,8 @@ void* NativeHandle(SDL_Window* window) {
 
 // lbp3 (merge M-R6; LittleBigPlanet 3 PC window.cpp PollMenuFile): LBPPC_MENU_FILE (LBP3_MENU_FILE) names a file of
 // menu commands, read again whenever it changes (tests and scripted launches; never on in a player's start):
-// "open" / "close" / "toggle" (the menu), "save" (write lbppc.ini), "tab=<page>", "key_press=<SDL key name>", their
+// "open" / "close" / "toggle" (the menu), "save" (write lbppc.ini), "tab=<page>", "key_press=<SDL key name>",
+// "type=<text>" (typed characters), their
 // teleport_* / freecam_* / mouse_* commands, or a lbppc.ini line "key=value" applied live as if chosen in the menu
 // (BbSettings::Apply; display_mode= and window_size= change the window). Each command is logged ("Menu file: ...").
 void PollMenuFile(SDL_Window* window) {
@@ -102,6 +105,14 @@ void PollMenuFile(SDL_Window* window) {
             return;
         } else if (text.rfind("tab=", 0) == 0) {
             BbOverlay::ShowTab(text.substr(4));
+        } else if (text.rfind("type=", 0) == 0) { // characters, as SDL_EVENT_TEXT_INPUT
+            static std::deque<std::string> typed; // the events point into it
+            typed.push_back(text.substr(5));
+            SDL_Event e{};
+            e.type = SDL_EVENT_TEXT_INPUT;
+            e.text.windowID = SDL_GetWindowID(window);
+            e.text.text = typed.back().c_str();
+            SDL_PushEvent(&e);
         } else if (text.rfind("key_press=", 0) == 0) {
             const SDL_Keycode key = SDL_GetKeyFromName(text.c_str() + 10);
             if (key == SDLK_UNKNOWN) {
@@ -540,7 +551,8 @@ bool WindowSDL::PollEvents() {
         // else gets a chance to consume the key event. Held-down repeats are ignored the same
         // way the menu's own Insert/Escape toggle already is (!event.key.repeat).
         // The on-screen keyboard on top types with every key that types (a hotkey bound to a letter included).
-        const bool keyboard_types = BbOverlay::KeyboardOnTop() && event.type == SDL_EVENT_KEY_DOWN &&
+        // The chat bar likewise.
+        const bool keyboard_types = (BbOverlay::KeyboardOnTop() || BbChat::Captures()) && event.type == SDL_EVENT_KEY_DOWN &&
                                     !(event.key.key & SDLK_SCANCODE_MASK) && event.key.key >= SDLK_SPACE &&
                                     event.key.key != SDLK_DELETE;
         if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && !keyboard_types) {
@@ -612,8 +624,9 @@ bool WindowSDL::PollEvents() {
         }
         // An invitation on screen (bbport_invite.h): Cross (A) or Enter joins, Circle (B) or Esc does not. While the
         // on-screen keyboard is up it waits, unseen.
+        // While the chat bar has the PC keyboard, Enter and Esc are the bar's: a controller still answers.
         if (BbInvite::BoxShown() && !BbOverlay::KeyboardUp() &&
-            ((event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat &&
+            ((event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && !BbChat::Captures() &&
               (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER || event.key.key == SDLK_ESCAPE)) ||
              (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
               (event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH || event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST)))) {
@@ -621,10 +634,19 @@ bool WindowSDL::PollEvents() {
                                                              : event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH);
             continue;
         }
-        if (!BbOverlay::KeyboardHasMouse(event)) {
+        // A click or wheel step while the chat bar has the mouse is nobody's, also not once the bar closes.
+        const bool chat_mouse = (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_WHEEL) &&
+                                BbChat::Captures();
+        if (!BbOverlay::KeyboardHasMouse(event) && !chat_mouse) {
             Lbp3Mouse::HandleEvent(window, event); // lbp3 (merge M-R6): observes only
         }
         if (BbOverlay::HandleEvent(event)) {
+            continue;
+        }
+        // lbppc: the chat key opens the game's chat bar, which then has the PC keyboard; not over an invitation or a
+        // menu, and not while the free camera is on (T teleports there).
+        if (BbChat::HandleEvent(event, !BbInvite::BoxShown() && !BbOverlay::CapturesInput() &&
+                                           !Lbp3Freecam::Get().active)) {
             continue;
         }
         // lbp3 (merge M-R6): LittleBigPlanet 3 PC's teleport (T, F2..F5) and free camera (F6, F7, F8 while it is on,
@@ -693,7 +715,7 @@ bool WindowSDL::WantsMouseCapture() const {
     // lbp3 (merge M-R6): the free camera, when flying, owns the mouse (right button looks).
     const auto& freecam = Lbp3Freecam::Get();
     return mouse_mode_on.load(std::memory_order_relaxed) && window_focused && !BbOverlay::CapturesInput() &&
-           !(freecam.active && !freecam.lock);
+           !BbChat::Captures() && !(freecam.active && !freecam.lock);
 }
 
 void WindowSDL::UpdateMouseCapture() {

@@ -803,5 +803,6 @@
  "Those language packs weren't installed on the PS4 when the copy was made. When the game is set to one of these languages, characters speak English instead.": "Näitä kielipaketteja ei ollut asennettu PS4:lle, kun kopio tehtiin. Kun pelin kieli on jokin näistä, hahmot puhuvat sen sijaan englantia.",
  "Share my shader list to help other players": "Jaa varjostinluetteloni muiden pelaajien avuksi",
  "Sends which game shaders this PC used and with which settings. No personal data, file paths or account name.": "Lähettää tiedon siitä, mitä pelin varjostimia tämä PC käytti ja millä asetuksilla. Ei henkilötietoja, tiedostopolkuja eikä tilin nimeä.",
- "Word suggestions": "Sanaehdotukset"
+ "Word suggestions": "Sanaehdotukset",
+ "Chat": "Keskustelu"
 }

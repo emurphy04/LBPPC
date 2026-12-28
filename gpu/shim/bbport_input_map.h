@@ -10,7 +10,7 @@
 
 namespace BbInputMap {
 
-/// The PS4 buttons the menu maps (input.ini output names) and their labels.
+/// What the menu maps (input.ini output names) and its labels: the PS4 buttons, and the chat key (keyboard only).
 struct Button {
     const char* output;
     const char* label;
@@ -20,6 +20,9 @@ const std::vector<Button>& Buttons();
 /// The single inputs of `kind` bound to `output` in `text` (input.ini syntax), in file order. keyboard: keys;
 /// otherwise controller buttons.
 std::vector<std::string> Bindings(const std::string& text, const char* output, bool keyboard);
+
+/// Whether a line this page doesn't change (a stick, a combo, a hotkey) uses `input`.
+bool UsedElsewhere(const std::string& text, const std::string& input);
 
 /// `text` with `output` bound to `input` (of `kind`) instead of its own inputs of that kind; a mapped button that had
 /// `input` gets `output`'s first old input of that kind (the swap). Other lines are kept.

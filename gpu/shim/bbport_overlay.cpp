@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "bbport_overlay.h"
+#include "bbport_chat.h"
 #include "bbport_invite.h"
 
 #include <algorithm>
@@ -1155,6 +1156,12 @@ void ButtonMappingRows() {
     const std::string text = M::Read(path);
     if (!remap_caught.empty() && remap_capture >= 0) {
         const auto& button = M::Buttons()[size_t(remap_capture)];
+        if (std::strcmp(button.output, "chat") == 0 && M::UsedElsewhere(text, remap_caught)) {
+            remap_status = "That key is a stick's or a hotkey's, so chat can't have it.";
+            remap_capture = -1;
+            remap_caught.clear();
+            return;
+        }
         ApplyMapping(M::Assign(text, button.output, remap_keyboard, remap_caught),
                      (std::string(button.output) + " = " + remap_caught).c_str());
         remap_capture = -1;
@@ -1181,11 +1188,14 @@ void ButtonMappingRows() {
                 ImGui::PushID(i * 2 + keyboard);
                 const bool trigger = !keyboard && (std::strcmp(buttons[i].output, "l2") == 0 ||
                                                    std::strcmp(buttons[i].output, "r2") == 0);
+                const bool keyboard_only = !keyboard && std::strcmp(buttons[i].output, "chat") == 0;
                 std::string label;
                 if (remap_capture == i && remap_keyboard == (keyboard != 0)) {
                     label = keyboard ? "Press a key..." : "Press a button...";
                 } else if (trigger) {
                     label = "Trigger";
+                } else if (keyboard_only) {
+                    label = "Keyboard only";
                 } else {
                     for (const std::string& source : M::Bindings(text, buttons[i].output, keyboard != 0)) {
                         label += (label.empty() ? "" : " / ") + ShownBinding(keyboard != 0, source);
@@ -1194,7 +1204,7 @@ void ButtonMappingRows() {
                         label = "(none)";
                     }
                 }
-                ImGui::BeginDisabled(trigger);
+                ImGui::BeginDisabled(trigger || keyboard_only);
                 if (ImGui::Button((label + "###bind").c_str(), ImVec2(-FLT_MIN, 0.0f))) {
                     remap_capture = i;
                     remap_keyboard = keyboard != 0;
@@ -3619,6 +3629,7 @@ void UpdateTextInput(SDL_Window* window) {
         std::scoped_lock lock{imgui_mutex};
         want = initialized && (menu_open ? ImGui::GetIO().WantTextInput : KeyboardUp());
     }
+    want = want || BbChat::Captures(); // the game's chat bar
     if (want != SDL_TextInputActive(window)) {
         if (want) {
             SDL_StartTextInput(window);

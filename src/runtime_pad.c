@@ -417,6 +417,21 @@ static void alt_enter_update(const bool *k) {
     if (!down) enter_hidden=0;
     was_down=down;
 }
+/* The PC keyboard as the game's controls see it (k: SDL_GetKeyboardState, or NULL): nothing while the game's chat bar
+ * has it, and then not the keys still held until they are released. Under `lock`. */
+static const bool *game_keys(const bool *k) {
+    static bool keys[SDL_SCANCODE_COUNT], hidden[SDL_SCANCODE_COUNT];
+    static int was_chat;
+    const int chat=lbp3gpu_chat_captures();
+    if (chat) was_chat=1;
+    if (chat || !k) return NULL;
+    for (int i=0;i<SDL_SCANCODE_COUNT;++i) {
+        hidden[i]=k[i] && (was_chat || hidden[i]);
+        keys[i]=k[i] && !hidden[i];
+    }
+    was_chat=0;
+    return keys;
+}
 static int input_held(const HostState *host, const InputBinding *b) {
     switch (b->kind) {
     case IN_KEY: return host->keys && host->keys[b->value] &&
@@ -1160,6 +1175,14 @@ static InputConfig default_config;
 static InputConfig *loaded_config; /* NULL until pad_open's first load; falls back to defaults */
 static int config_initialized;
 
+/* What the window thread needs of the configuration: the mouse mode, the hotkeys, the chat keys. */
+static void configure_gpu_input(const InputConfig *cfg) {
+    bbgpu_input_configure(cfg->mouse.stick!=0,cfg->toggle_scancode,cfg->reload_scancode);
+    int32_t chat[INPUT_MAX_BINDINGS_PER_OUTPUT];
+    const int count=cfg->table.binding_count[OUT_CHAT];
+    for (int i=0;i<count;++i) chat[i]=cfg->table.bindings[OUT_CHAT][i].value;
+    lbp3gpu_chat_keys(chat,count);
+}
 static void ensure_config_loaded(void) {
     if (config_initialized) return;
     config_initialized=1;
@@ -1174,9 +1197,7 @@ static void ensure_config_loaded(void) {
         free(fresh);
         puts("Input config: using built-in defaults");
     }
-    bbgpu_input_configure(loaded_config ? loaded_config->mouse.stick!=0 : 0,
-                          loaded_config ? loaded_config->toggle_scancode : default_config.toggle_scancode,
-                          loaded_config ? loaded_config->reload_scancode : default_config.reload_scancode);
+    configure_gpu_input(loaded_config ? loaded_config : &default_config);
 }
 /* CFG-008: called once per sample() (under `lock`), reloads if the window thread set the F8
  * flag. The read of the new file (input_config_load, I/O) happens before the critical section
@@ -1194,7 +1215,7 @@ static void reload_config_if_requested(void) {
         free(old);
         if (fresh->warnings) printf("Input config: %s reloaded, %u line(s) ignored (see above)\n",path,fresh->warnings);
         else printf("Input config: %s reloaded\n",path);
-        bbgpu_input_configure(loaded_config->mouse.stick!=0,loaded_config->toggle_scancode,loaded_config->reload_scancode);
+        configure_gpu_input(loaded_config);
     } else {
         free(fresh);
     }
@@ -1314,7 +1335,7 @@ static void sample_host(PadData *d) {
     /* Mouse as the touchpad: its left and middle buttons and wheel are the touchpad's, not their bindings'. */
     const int touch_mouse=mouse.captured && cfg->mouse.stick==3;
     /* For the text dialog only controllers count: the keyboard is typing (Space is often Cross), Enter/Esc end it. */
-    host=(HostState){SDL_WasInit(SDL_INIT_VIDEO) && !sampling_for_dialog && p1_keyboard ? SDL_GetKeyboardState(NULL) : NULL, g,
+    host=(HostState){SDL_WasInit(SDL_INIT_VIDEO) && !sampling_for_dialog && p1_keyboard ? game_keys(SDL_GetKeyboardState(NULL)) : NULL, g,
         mouse.captured && !sampling_for_dialog ? mouse.buttons & (touch_mouse ? ~(SDL_BUTTON_LMASK|SDL_BUTTON_MMASK) : ~0u) : 0,
         mouse.captured && !touch_mouse && !sampling_for_dialog ? mouse.wheel : 0, 0, 0, {0}, 0};
     /* The free camera (runtime_lbp3_60fps.c, LBP3_FREECAM) holds the keyboard (bit 1) and the controller (bit 2): the
@@ -1605,7 +1626,7 @@ static void sample_local(PadData *d, LocalPlayer *lp) {
     if (background_blocked()) return; /* merge M-R8: background input off, not focused */
     const InputConfig *cfg=active_config();
     static HostState host; /* under `lock`, as sample_host's */
-    host=(HostState){keyboard && !sampling_for_dialog && SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL,
+    host=(HostState){keyboard && !sampling_for_dialog && SDL_WasInit(SDL_INIT_VIDEO) ? game_keys(SDL_GetKeyboardState(NULL)) : NULL,
                      lp->pad,0,0,0,0,{0},0};
     host.back_combo=back_combo_wanted(lp->pad,cfg);
     host.back_down=host.back_combo && SDL_GetGamepadButton(lp->pad,SDL_GAMEPAD_BUTTON_BACK);
@@ -1712,7 +1733,7 @@ static void record_marker_check(PadData *d, int p) {
     int down=bit && (d->buttons & bit);
     const int sc=lbp3_record_marker_scancode();
     if (p==0 && sc>0 && sc<SDL_SCANCODE_COUNT && !bbgpu_overlay_captures_input()) { /* the keyboard is player 1's */
-        const bool *k=SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL;
+        const bool *k=game_keys(SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL);
         if (k && k[sc]) down=1;
     }
     if (down && !prev[p]) lbp3_record_marker(p+1);

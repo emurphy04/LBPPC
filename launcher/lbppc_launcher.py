@@ -4442,6 +4442,7 @@ class ControlsPage:
             if output in input_settings.STICK_OUTPUTS:
                 view.create_text(self.COLUMNS[2] + 6, cy, text=t('The stick itself'), anchor='w', font=HINT_FONT,
                                  fill=MUTED)
+            if output in input_settings.KEY_ONLY_OUTPUTS:
                 continue
             current = self.model.pad[output][0] if self.model.pad[output] else None
             var = tk.StringVar(value=pad_labels[pad_names.index(current)] if current in pad_names else current)

@@ -803,5 +803,6 @@
  "Those language packs weren't installed on the PS4 when the copy was made. When the game is set to one of these languages, characters speak English instead.": "De sprogpakker var ikke installeret på PS4'en, da kopien blev lavet. Når spillet er sat til et af disse sprog, taler figurerne engelsk i stedet.",
  "Share my shader list to help other players": "Del min shaderliste for at hjælpe andre spillere",
  "Sends which game shaders this PC used and with which settings. No personal data, file paths or account name.": "Sender, hvilke af spillets shaders denne pc har brugt og med hvilke indstillinger. Ingen personlige data, filstier eller kontonavn.",
- "Word suggestions": "Ordforslag"
+ "Word suggestions": "Ordforslag",
+ "Chat": "Chat"
 }

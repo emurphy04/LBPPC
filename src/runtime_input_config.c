@@ -121,6 +121,7 @@ static const NameValue kOutputNames[] = {
     {"leftjoystick_halfmode",OUT_LEFTJOYSTICK_HALFMODE},{"rightjoystick_halfmode",OUT_RIGHTJOYSTICK_HALFMODE},
     {"hotkey_toggle_mouse_to_joystick",OUT_HOTKEY_MOUSE_TOGGLE},{"hotkey_reload_inputs",OUT_HOTKEY_RELOAD},
     {"tilt_left",OUT_TILT_LEFT},{"tilt_right",OUT_TILT_RIGHT},{"tilt_forward",OUT_TILT_FORWARD},{"tilt_back",OUT_TILT_BACK},
+    {"chat",OUT_CHAT},
 };
 
 /* ---- Small string helpers ------------------------------------------------------------ */
@@ -229,6 +230,7 @@ static int IsReservedScancode(int32_t scancode, const InputConfig *cfg) {
 typedef struct {
     InputConfig *cfg;
     int hotkeys_pass; /* 1: only hotkey_, mouse_ and analog_deadzone lines; 0: everything else */
+    int chat_seen;    /* the file has a "chat" line, "unmapped" included */
 } ParseState;
 
 /* A duplicate line (same output, same input) has no extra effect and is not a warning
@@ -454,6 +456,8 @@ static void ParseLine(ParseState *state, char *line) {
         return;
     }
 
+    if (out == OUT_CHAT) state->chat_seen = 1;
+
     /* CFG-005: "a, b, c" is a combo, up to INPUT_MAX_COMBO inputs held together (shadPS4).
      * Checked only in the main pass (reached once per line, unlike the hotkey branch above). */
     InputBinding parts[INPUT_MAX_COMBO];
@@ -469,6 +473,8 @@ static void ParseLine(ParseState *state, char *line) {
         ++count;
     }
     if (count == 1 && parts[0].kind == IN_NONE) return; /* "unmapped": explicitly no binding, not a warning */
+
+    if (out == OUT_CHAT && (count > 1 || parts[0].kind != IN_KEY)) { ++cfg->warnings; return; } /* one keyboard key */
 
     InputBinding binding = parts[0];
     if (count > 1) {
@@ -513,6 +519,36 @@ static void ParseTextPass(ParseState *state, const char *text) {
     }
 }
 
+/* Whether a pad output has this key, alone or in a combo. */
+static int IsControlKey(const InputConfig *cfg, int32_t scancode) {
+    for (int o = 0; o < OUT_COUNT; ++o) {
+        if (o == OUT_CHAT) continue;
+        for (int i = 0; i < cfg->table.binding_count[o]; ++i) {
+            const InputBinding *b = &cfg->table.bindings[o][i];
+            if (b->kind == IN_KEY && b->value == scancode) return 1;
+            for (int j = 0; j < b->extra_count; ++j)
+                if (b->extra[j].kind == IN_KEY && b->extra[j].value == scancode) return 1;
+        }
+    }
+    return 0;
+}
+
+/* The chat key: T unless the file says otherwise. A key that is also a control stays the control's: T, for whoever
+ * had it bound before there was a chat key, without a word. */
+static void SettleChatKey(InputConfig *cfg, int chosen) {
+    if (!chosen) {
+        const InputBinding t = {.kind = IN_KEY, .value = (int32_t)SDL_GetScancodeFromKey(SDLK_T, NULL)};
+        if (!IsReservedScancode(t.value, cfg)) AddBinding(cfg, OUT_CHAT, t);
+    }
+    InputBinding *keys = cfg->table.bindings[OUT_CHAT];
+    uint8_t kept = 0;
+    for (uint8_t i = 0; i < cfg->table.binding_count[OUT_CHAT]; ++i) {
+        if (!IsControlKey(cfg, keys[i].value)) keys[kept++] = keys[i];
+        else if (chosen) ++cfg->warnings;
+    }
+    cfg->table.binding_count[OUT_CHAT] = kept;
+}
+
 void input_config_parse(InputConfig *out, const char *text) {
     memset(out, 0, sizeof(*out));
     out->mouse.deadzone_offset = 0.5f;
@@ -529,10 +565,11 @@ void input_config_parse(InputConfig *out, const char *text) {
     out->toggle_scancode = SDL_SCANCODE_F7;
     out->reload_scancode = SDL_SCANCODE_F8;
 
-    ParseState state = {out, 1};
+    ParseState state = {out, 1, 0};
     ParseTextPass(&state, text); /* pass 1: hotkeys + special lines, so reservation is known */
     state.hotkeys_pass = 0;
     ParseTextPass(&state, text); /* pass 2: button/axis/mode bindings */
+    SettleChatKey(out, state.chat_seen);
 }
 
 void input_config_defaults(InputConfig *out) {
@@ -585,6 +622,9 @@ void input_config_defaults(InputConfig *out) {
 "tilt_right = kp6\n" \
 "tilt_forward = kp8\n" \
 "tilt_back = kp2\n" \
+"\n" \
+"# Opens the game's chat bar (unmapped: no chat)\n" \
+"chat = t\n" \
 "\n"
 
 #define DEFAULT_HALFMODE \
@@ -669,6 +709,7 @@ int input_config_path(char *out, size_t out_size) {
 /* Whether any game output has a controller (1) or keyboard (0) binding. */
 static int HasBinding(const InputConfig *cfg, int controller) {
     for (int o = 0; o < OUT_COUNT; ++o) {
+        if (o == OUT_CHAT) continue; /* there without a line for it */
         for (int i = 0; i < cfg->table.binding_count[o]; ++i) {
             InputKind kind = cfg->table.bindings[o][i].kind;
             if (controller ? kind == IN_CBUTTON || kind == IN_AXIS || kind == IN_AXIS_HALF : kind == IN_KEY)

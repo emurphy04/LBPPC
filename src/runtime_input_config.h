@@ -22,6 +22,8 @@ typedef enum {
     /* Virtual tilt (runtime_motion.h), for pads without motion sensors: keys give a full tilt,
      * half sticks a proportional one. Forward lowers the pad's front edge, back raises it. */
     OUT_TILT_LEFT, OUT_TILT_RIGHT, OUT_TILT_FORWARD, OUT_TILT_BACK,
+    /* Not a pad output: the keys that open the game's chat bar (gpu/shim/bbport_chat.cpp). T without a "chat" line. */
+    OUT_CHAT,
     OUT_COUNT,
 } InputOutput;
 

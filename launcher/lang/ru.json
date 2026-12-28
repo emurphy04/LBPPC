@@ -803,5 +803,6 @@
  "Those language packs weren't installed on the PS4 when the copy was made. When the game is set to one of these languages, characters speak English instead.": "Когда создавалась копия, эти языковые пакеты не были установлены на PS4. Если в игре выбран один из этих языков, персонажи говорят по-английски.",
  "Share my shader list to help other players": "Делиться моим списком шейдеров, чтобы помочь другим игрокам",
  "Sends which game shaders this PC used and with which settings. No personal data, file paths or account name.": "Отправляет сведения о том, какие шейдеры игры использовал этот ПК и с какими настройками. Без личных данных, путей к файлам и имени аккаунта.",
- "Word suggestions": "Подсказки слов"
+ "Word suggestions": "Подсказки слов",
+ "Chat": "Чат"
 }
