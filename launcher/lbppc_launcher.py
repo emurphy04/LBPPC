@@ -4442,6 +4442,7 @@ class ControlsPage:
             if output in input_settings.STICK_OUTPUTS:
                 view.create_text(self.COLUMNS[2] + 6, cy, text=t('The stick itself'), anchor='w', font=HINT_FONT,
                                  fill=MUTED)
+            if output in input_settings.KEY_ONLY_OUTPUTS:
                 continue
             current = self.model.pad[output][0] if self.model.pad[output] else None
             var = tk.StringVar(value=pad_labels[pad_names.index(current)] if current in pad_names else current)
@@ -4543,6 +4544,10 @@ class ControlsPage:
         if name in input_settings.RESERVED_KEYS:
             self.set_status(t('{key} {what} in the game. Press another key, or Esc.', key=input_settings.key_label(name),
                               what=t(input_settings.RESERVED_KEYS[name])), ERROR)
+            return
+        if not self.model.can_bind(output, name):
+            self.set_status(t('Chat needs a keyboard key that no combo or hotkey uses. Press another key, or Esc.'),
+                            ERROR)
             return
         self.stop_capture()
         moved = self.model.bind_key(output, slot, name)

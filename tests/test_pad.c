@@ -18,6 +18,13 @@ void lbp3_record_marker(int player) { (void)player; }
 void bbgpu_input_note_read(void) {}
 void bbgpu_mouse_frame(BbMouseFrame *out) { memset(out,0,sizeof(*out)); }
 int bbgpu_overlay_captures_input(void) { return capture; }
+static int stub_chat; /* the game's chat bar has the keyboard */
+int lbp3gpu_chat_captures(void) { return stub_chat; }
+static int stub_chat_keys[4], stub_chat_key_count=-1;
+void lbp3gpu_chat_keys(const int32_t *scancodes, int count) {
+    stub_chat_key_count=count;
+    for (int i=0;i<count;++i) stub_chat_keys[i]=scancodes[i];
+}
 /* The menu's Players page (merge M-R8): LBPPC's defaults (every player "auto", keyboard player 1, background on). */
 int lbp3gpu_pad_background(void) { return 1; }
 static int stub_local_coop=1; /* the "Local co-op" switch */
@@ -117,6 +124,27 @@ static void test_binding_evaluation(void) {
     assert(!button_output_held(&host,&cfg,OUT_LEFTJOYSTICK_HALFMODE));
 
     puts("PASS: binding evaluation (remap OR, deadzone ramp and saturation, halfmode binding)");
+}
+
+/* The chat bar: the game's controls see no key while it has the keyboard, nor afterwards a key held since before it
+ * closed, until that key was released. */
+static void test_chat_keyboard(void) {
+    bool k[SDL_SCANCODE_COUNT]={0};
+    k[SDL_SCANCODE_D]=true;
+    assert(game_keys(k)[SDL_SCANCODE_D]);
+    stub_chat=1;
+    assert(!game_keys(k));
+    k[SDL_SCANCODE_ESCAPE]=true;
+    assert(!game_keys(k));
+    stub_chat=0; /* Esc closed the bar; it and D are still down */
+    assert(!game_keys(k)[SDL_SCANCODE_ESCAPE] && !game_keys(k)[SDL_SCANCODE_D]);
+    k[SDL_SCANCODE_W]=true;
+    assert(game_keys(k)[SDL_SCANCODE_W]);
+    k[SDL_SCANCODE_D]=false; game_keys(k);
+    k[SDL_SCANCODE_D]=true;
+    assert(game_keys(k)[SDL_SCANCODE_D] && !game_keys(k)[SDL_SCANCODE_ESCAPE]);
+    assert(!game_keys(NULL));
+    puts("PASS: chat bar: keyboard paused, held keys wait for their release");
 }
 
 /* Combos: all inputs held, and a held combo takes its inputs from the bindings on fewer of
@@ -497,7 +525,7 @@ static void test_custom_binding_config(void) {
     assert(fd>=0);
     FILE *f=fdopen(fd,"w");
     assert(f);
-    fputs("cross = j\n"
+    fputs("chat = y\ncross = j\n"
           "axis_left_x_minus = a\n"
           "axis_left_x_plus = d\n"
           "analog_deadzone = leftjoystick, 10, 100\n"
@@ -508,6 +536,7 @@ static void test_custom_binding_config(void) {
 
     PadData data;
     assert(pad_read_state(1,&data)==0);
+    assert(stub_chat_key_count==1 && stub_chat_keys[0]==SDL_SCANCODE_Y); /* the window gets the chat key */
     assert(!(data.buttons & BTN_CROSS));
     assert(data.left_x==128 && data.left_y==128);
 
@@ -1061,6 +1090,7 @@ static void test_console_joining(SDL_Joystick *p1_joystick) {
 
 int main(void) {
     test_binding_evaluation();
+    test_chat_keyboard();
     test_alt_enter_hidden();
     test_combos();
     test_socd_and_release_delay();

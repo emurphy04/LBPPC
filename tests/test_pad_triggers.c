@@ -5,6 +5,8 @@
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#expr); exit(1); } } while (0)
 int bbgpu_overlay_captures_input(void) { return 0; }
+int lbp3gpu_chat_captures(void) { return 0; }
+void lbp3gpu_chat_keys(const int32_t *scancodes, int count) { (void)scancodes; (void)count; }
 /* The menu's Players page (merge M-R8): LBPPC's defaults. */
 int lbp3gpu_pad_background(void) { return 1; }
 int lbp3gpu_local_coop(void) { return 1; }

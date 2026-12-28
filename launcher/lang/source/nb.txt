@@ -804,3 +804,5 @@
 802|Del shaderlisten min for å hjelpe andre spillere
 803|Sender hvilke av spillets shadere denne PC-en har brukt og med hvilke innstillinger. Ingen personopplysninger, filbaner eller kontonavn.
 804|Ordforslag
+805|Chat
+806|Chatten trenger en tast som ingen kombinasjon eller hurtigtast bruker. Trykk på en annen tast eller Esc.

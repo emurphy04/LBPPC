@@ -91,6 +91,29 @@ int main() {
         CHECK(Has(c, OUT_CROSS, IN_KEY, Scan(SDLK_KP_5)));
         CHECK(!Has(c, OUT_CROSS, IN_KEY, Scan(SDLK_SPACE)));
     }
+    // The chat key: shown and swapped like a button, also for a file from before it, where it is T without a line.
+    {
+        const std::string old = "cross = space\nsquare = e\naxis_left_y_minus = w\n";
+        CHECK(M::Bindings(old, "chat", true) == std::vector<std::string>{"t"});
+        CHECK(M::Bindings("square = t\n", "chat", true).empty());        // T is a control's
+        CHECK(M::Bindings("square = lctrl, t\n", "chat", true).empty()); // also in a combo
+        CHECK(M::Bindings("chat = unmapped\n", "chat", true).empty());
+        InputConfig c = Parse(M::Assign(old, "chat", true, "e")); // chat takes E, square gets chat's T
+        CHECK(Has(c, OUT_CHAT, IN_KEY, Scan(SDLK_E)) && Count(c, OUT_CHAT, IN_KEY) == 1);
+        CHECK(Has(c, OUT_SQUARE, IN_KEY, Scan(SDLK_T)) && c.warnings == 0);
+        c = Parse(M::Assign(old, "cross", true, "t")); // and the other way round
+        CHECK(Has(c, OUT_CROSS, IN_KEY, Scan(SDLK_T)) && Has(c, OUT_CHAT, IN_KEY, Scan(SDLK_SPACE)));
+        c = Parse(M::Assign("chat = unmapped\n", "chat", true, "y"));
+        CHECK(Has(c, OUT_CHAT, IN_KEY, Scan(SDLK_Y)) && Count(c, OUT_CHAT, IN_KEY) == 1);
+        // Chat without a key keeps none when the control that had it moves away.
+        c = Parse(M::Assign("square = t\n", "square", true, "e"));
+        CHECK(Count(c, OUT_CHAT, IN_KEY) == 0);
+        c = Parse(M::Assign("chat = y\n", "cross", true, "y"));
+        CHECK(Has(c, OUT_CROSS, IN_KEY, Scan(SDLK_Y)) && Count(c, OUT_CHAT, IN_KEY) == 0);
+        // A key of a line this page doesn't change (a stick, a combo) can't be chat's: it would stay the control's.
+        CHECK(M::UsedElsewhere(old, "w") && !M::UsedElsewhere(old, "e") && !M::UsedElsewhere(old, "y"));
+        CHECK(M::UsedElsewhere("square = lctrl, y\n", "y"));
+    }
     // Reset gives the defaults' bindings back for the mapped buttons (the copy in the menu matches the runtime's).
     {
         const std::string reset = M::Reset(M::Reset(swapped, true), false);

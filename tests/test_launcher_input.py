@@ -91,6 +91,20 @@ check('space' not in defaults.keys['circle'], 'a key can be cleared')
 defaults.set_pad('triangle', 'l1')
 check(defaults.pad['triangle'] == ['l1'], 'controller input changed')
 
+# The chat key: T for a file from before it, unless something else has T; cleared, it stays cleared.
+check(I.InputSettings('cross = space\n').keys['chat'] == ['t'], 'chat: T without a line for it')
+check(I.InputSettings('square = t\n').keys['chat'] == [] and I.InputSettings('square = lctrl, t\n').keys['chat'] == [],
+      'chat: a control that has T keeps it')
+quiet = I.InputSettings('chat = y\n')
+check(quiet.keys['chat'] == ['y'] and quiet.pad['chat'] == [], 'chat: another key')
+quiet.clear_key('chat', 0)
+check('chat = unmapped' in quiet.text() and I.InputSettings(quiet.text()).keys['chat'] == [] and
+      I.InputSettings(quiet.text()).text() == quiet.text(), 'chat: turned off, and still off when read again')
+
+fussy = I.InputSettings('cross = lctrl, y\nsquare = e\nchat = t\n')
+check([name for name in ('y', 'middlebutton', 'mousewheelup', 'e', 'g') if fussy.can_bind('chat', name)] == ['e', 'g'] and
+      fussy.can_bind('cross', 'middlebutton'), "chat: only a keyboard key, and not a combo's")
+
 # Combos and unknown lines are kept, not lost.
 odd = I.InputSettings('cross = lctrl, a\nstick_socd = neutral\ncross = space\n')
 check('cross = lctrl, a' in odd.other and 'stick_socd = neutral' in odd.other and odd.keys['cross'] == ['space'],

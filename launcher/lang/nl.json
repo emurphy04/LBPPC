@@ -803,5 +803,7 @@
  "Those language packs weren't installed on the PS4 when the copy was made. When the game is set to one of these languages, characters speak English instead.": "Die taalpakketten waren niet op de PS4 geïnstalleerd toen de kopie werd gemaakt. Als de game op een van deze talen staat, spreken personages Engels.",
  "Share my shader list to help other players": "Mijn shaderlijst delen om andere spelers te helpen",
  "Sends which game shaders this PC used and with which settings. No personal data, file paths or account name.": "Verstuurt welke shaders van de game deze pc heeft gebruikt en met welke instellingen. Geen persoonlijke gegevens, bestandspaden of accountnaam.",
- "Word suggestions": "Woordsuggesties"
+ "Word suggestions": "Woordsuggesties",
+ "Chat": "Chat",
+ "Chat needs a keyboard key that no combo or hotkey uses. Press another key, or Esc.": "Chat heeft een toets nodig die geen combinatie of sneltoets gebruikt. Druk op een andere toets of op Esc."
 }

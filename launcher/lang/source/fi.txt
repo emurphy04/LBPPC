@@ -804,3 +804,5 @@
 802|Jaa varjostinluetteloni muiden pelaajien avuksi
 803|Lähettää tiedon siitä, mitä pelin varjostimia tämä PC käytti ja millä asetuksilla. Ei henkilötietoja, tiedostopolkuja eikä tilin nimeä.
 804|Sanaehdotukset
+805|Keskustelu
+806|Keskustelu tarvitsee näppäimen, jota mikään yhdistelmä tai pikanäppäin ei käytä. Paina toista näppäintä tai Esc.

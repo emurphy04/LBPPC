@@ -76,6 +76,15 @@ int lbp3gpu_last_flip(int *handle, int *index, int64_t *arg);
 void lbp3gpu_discard_next_flip(int on); /* 1 before that flip, 0 after it (a flip that never came) */
 /* Present kind of the guest's next flip ('E' extra, 'R' real, 'S' single), printed by present dumps. */
 void lbp3gpu_mark_next_flip(int kind);
+/* lbppc: the PC keyboard for the game's own chat bar (gpu/shim/bbport_chat.cpp). One key event as the game's keyboard
+ * handler gets it: OrbisImeEventId, USB HID code, UTF-16 character (0: none). */
+typedef struct Lbp3ChatKey { uint32_t event; uint16_t key, ch; } Lbp3ChatKey;
+/* The chat keys (SDL scancodes, input.ini's "chat" lines); count 0: the game has no keyboard. */
+void lbp3gpu_chat_keys(const int32_t *scancodes, int count);
+/* The game's keyboard update (main game thread): bar_open = its chat bar is open; fills at most max events. */
+int lbp3gpu_chat_take(int bar_open, Lbp3ChatKey *out, int max);
+/* 1 while the PC keyboard and mouse belong to the chat bar and not to the game's controls. */
+int lbp3gpu_chat_captures(void);
 /* LittleBigPlanet 3 free camera (gpu/shim/lbp3_freecam.cpp, src/runtime_lbp3_60fps.c): the menu / F7
  * settings and the mouse input since the last poll (mouse deltas in pixels, consumed). Returns active. */
 typedef struct Lbp3FreecamInput {

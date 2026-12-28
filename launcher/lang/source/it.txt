@@ -804,3 +804,5 @@
 802|Condividi la mia lista di shader per aiutare gli altri giocatori
 803|Invia quali shader del gioco ha usato questo PC e con quali impostazioni. Nessun dato personale, percorso di file o nome dell'account.
 804|Suggerimenti di parole
+805|Chat
+806|La chat richiede un tasto della tastiera non usato da combinazioni o scorciatoie. Premi un altro tasto o Esc.

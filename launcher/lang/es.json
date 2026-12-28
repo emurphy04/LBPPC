@@ -803,5 +803,7 @@
  "Those language packs weren't installed on the PS4 when the copy was made. When the game is set to one of these languages, characters speak English instead.": "Esos paquetes de idioma no estaban instalados en la PS4 cuando se hizo la copia. Cuando el juego está en uno de estos idiomas, los personajes hablan en inglés.",
  "Share my shader list to help other players": "Compartir mi lista de shaders para ayudar a otros jugadores",
  "Sends which game shaders this PC used and with which settings. No personal data, file paths or account name.": "Envía qué shaders del juego usó este PC y con qué ajustes. Sin datos personales, rutas de archivos ni nombre de cuenta.",
- "Word suggestions": "Sugerencias de palabras"
+ "Word suggestions": "Sugerencias de palabras",
+ "Chat": "Chat",
+ "Chat needs a keyboard key that no combo or hotkey uses. Press another key, or Esc.": "El chat necesita una tecla del teclado que no use ninguna combinación ni atajo. Pulsa otra tecla o Esc."
 }

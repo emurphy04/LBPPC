@@ -64,7 +64,7 @@ const char* const DefaultKeyboard[][2] = {
     {"cross", "space"}, {"circle", "lshift"}, {"square", "e"}, {"triangle", "v"}, {"l1", "1"}, {"r1", "3"},
     {"l2", "r"}, {"r2", "f"}, {"l3", "z"}, {"r3", "q"}, {"r3", "c"}, {"options", "enter"},
     {"pad_up", "i"}, {"pad_down", "k"}, {"pad_left", "j"}, {"pad_right", "l"},
-    {"touchpad_left", "tab"}, {"touchpad_right", "backspace"},
+    {"touchpad_left", "tab"}, {"touchpad_right", "backspace"}, {"chat", "t"},
 };
 const char* const DefaultController[][2] = {
     {"cross", "cross"}, {"circle", "circle"}, {"square", "square"}, {"triangle", "triangle"}, {"l1", "l1"},
@@ -142,6 +142,24 @@ bool SingleOfKind(const std::string& line, bool keyboard, std::string& output, s
     return keyboard ? IsKey(input) : IsPadButton(input);
 }
 
+// Whether a line has `input` on its right side, alone or in a combo.
+bool HasInput(const std::string& line, const std::string& input) {
+    const std::string compact = Compact(line);
+    const size_t eq = compact.find('=');
+    return eq != std::string::npos && ("," + compact.substr(eq + 1) + ",").find("," + input + ",") != std::string::npos;
+}
+
+// `text` with the chat key's line: the runtime takes T when the file has none and nothing else has T
+// (runtime_input_config.c SettleChatKey).
+std::string WithChatKey(const std::string& text) {
+    for (const std::string& line : Lines(text)) {
+        if (Compact(line).rfind("chat=", 0) == 0 || HasInput(line, "t")) {
+            return text;
+        }
+    }
+    return text + (text.empty() || text.back() == '\n' ? "" : "\n") + "chat = t\n";
+}
+
 std::string Join(const std::vector<std::string>& lines) {
     std::string out;
     for (const std::string& line : lines) {
@@ -161,6 +179,7 @@ const std::vector<Button>& Buttons() {
         {"r3", "R3"},             {"options", "Options"},      {"touchpad_left", "Touchpad (left)"},
         {"touchpad_right", "Touchpad (right)"}, {"pad_up", "D-pad up"}, {"pad_down", "D-pad down"},
         {"pad_left", "D-pad left"}, {"pad_right", "D-pad right"},
+        {"chat", "Chat"},
     };
     return buttons;
 }
@@ -217,7 +236,7 @@ std::string PadButtonName(int sdl_gamepad_button) {
 
 std::vector<std::string> Bindings(const std::string& text, const char* output, bool keyboard) {
     std::vector<std::string> found;
-    for (const std::string& line : Lines(text)) {
+    for (const std::string& line : Lines(WithChatKey(text))) {
         std::string out, in;
         if (SingleOfKind(line, keyboard, out, in) && out == output &&
             std::find(found.begin(), found.end(), in) == found.end()) {
@@ -227,13 +246,23 @@ std::vector<std::string> Bindings(const std::string& text, const char* output, b
     return found;
 }
 
+bool UsedElsewhere(const std::string& text, const std::string& input) {
+    for (const std::string& line : Lines(text)) {
+        std::string out, in;
+        if (HasInput(line, input) && !SingleOfKind(line, true, out, in)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::string Assign(const std::string& text, const char* output, bool keyboard, const std::string& input) {
     const std::string target{output};
     const std::string source = Lower(input);
     const std::vector<std::string> old = Bindings(text, output, keyboard);
     std::vector<std::string> kept;
     std::vector<std::pair<std::string, std::string>> moved; // other buttons that gave `source` up
-    for (const std::string& line : Lines(text)) {
+    for (const std::string& line : Lines(WithChatKey(text))) {
         std::string out, in;
         if (!SingleOfKind(line, keyboard, out, in)) {
             kept.push_back(line);
@@ -257,6 +286,10 @@ std::string Assign(const std::string& text, const char* output, bool keyboard, c
     lines.push_back(target + " = " + source);
     for (const auto& [out, in] : moved) {
         lines.push_back(out + " = " + in);
+    }
+    if (std::none_of(lines.begin(), lines.end(),
+                     [](const std::string& line) { return Compact(line).rfind("chat=", 0) == 0; })) {
+        lines.push_back("chat = unmapped"); // without a line it would be T again once T is free
     }
     return Join(lines);
 }

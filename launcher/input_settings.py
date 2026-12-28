@@ -51,12 +51,14 @@ ACTIONS = [
     ('axis_right_x_minus', N_('Right stick left'), ''), ('axis_right_x_plus', N_('Right stick right'), ''),
     ('tilt_left', N_('Tilt left'), N_('head')), ('tilt_right', N_('Tilt right'), N_('head')),
     ('tilt_forward', N_('Tilt forward'), N_('head')), ('tilt_back', N_('Tilt back'), N_('head')),
-    ('leftjoystick_halfmode', N_('Walk (half left stick)'), ''),
+    ('leftjoystick_halfmode', N_('Walk (half left stick)'), ''), ('chat', N_('Chat'), ''),
 ]
 ACTION_OUTPUTS = {output for output, _label, _hint in ACTIONS}
 # Stick directions take their controller binding from the whole stick (axis_left_x = axis_left_x and so on), so the
 # page edits only their keys.
 STICK_OUTPUTS = {output for output in ACTION_OUTPUTS if output.startswith('axis_')}
+# Actions with no controller binding of their own: the sticks, and chat, which is typed on the PC keyboard.
+KEY_ONLY_OUTPUTS = STICK_OUTPUTS | {'chat'}
 
 MOUSE_MODES = [('off', N_('Off')), ('right', N_('Look around (right stick)')), ('left', N_('Move (left stick)')),
                ('touchpad', N_('Touchpad (Create Mode)'))]
@@ -104,6 +106,9 @@ tilt_left = kp4
 tilt_right = kp6
 tilt_forward = kp8
 tilt_back = kp2
+
+# Opens the game's chat bar (unmapped: no chat)
+chat = t
 
 # Hold to halve the left stick (walk): uncomment and pick a key
 # leftjoystick_halfmode = lalt
@@ -223,12 +228,18 @@ class InputSettings:
                     self.vertical = float(value)
                 except ValueError:
                     self.other.append(line.strip())
+            elif (output, value) == ('chat', 'unmapped'):
+                pass  # no chat: text() writes it again
             elif output in ACTION_OUTPUTS and ',' not in value and value in KEY_NAMES + MOUSE_NAMES:
                 self.keys[output].append(value)
-            elif output in ACTION_OUTPUTS and ',' not in value and value in PAD_NAMES and output not in STICK_OUTPUTS:
+            elif output in ACTION_OUTPUTS and ',' not in value and value in PAD_NAMES and output not in KEY_ONLY_OUTPUTS:
                 self.pad[output].append(value)
             else:
                 self.other.append(line.strip())
+        # The game's own rule (runtime_input_config.c SettleChatKey): T when the file has no chat line and nothing has T.
+        lines = [parsed for parsed in map(_split, text.splitlines()) if parsed]
+        if not any(output == 'chat' or 't' in value.replace(' ', '').split(',') for output, value in lines):
+            self.keys['chat'] = ['t']
         if not MOUSE_SUPPORTED:
             self.mouse_mode = 'off'
             self.keys = {output: [key for key in keys if key not in MOUSE_NAMES] for output, keys in self.keys.items()}
@@ -251,6 +262,11 @@ class InputSettings:
     def owner(self, name):
         """The action a keyboard/mouse input is bound to, or None."""
         return next((output for output, names in self.keys.items() if name in names), None)
+
+    def can_bind(self, output, name):
+        """Whether the action can have this input: chat only a keyboard key that no kept line (a combo, a hotkey) uses."""
+        return output != 'chat' or (name in KEY_NAMES and not any(
+            name in parsed[1].replace(' ', '').split(',') for parsed in map(_split, self.other) if parsed))
 
     def bind_key(self, output, slot, name):
         """`name` as the action's key in `slot` (0 first, 1 second), taken from any action that had it. Returns that
@@ -289,6 +305,8 @@ class InputSettings:
                  '# Keyboard and mouse']
         for output, _label, _hint in ACTIONS:
             lines += [f'{output} = {name}' for name in self.keys[output]]
+        if not self.keys['chat']:
+            lines.append('chat = unmapped')  # without a line it would be T
         lines += ['', '# Mouse']
         lines.append(f'mouse_to_joystick = {self.mouse_mode}' if self.mouse_mode != 'off' else
                      '# mouse_to_joystick = right')

@@ -10,6 +10,7 @@
 #include <mutex>
 #include <SDL3/SDL.h>
 #include "../lbp3gpu.h"
+#include "bbport_chat.h"
 #include "lbp3_freecam.h"
 #include "lbp3_overlay.h"
 #include "lbp3_settings.h"
@@ -118,7 +119,7 @@ void Tick(SDL_Window* window) {
         relative = false;
         return;
     }
-    const bool want = want_relative.load() && !Lbp3Overlay::CapturesInput() && focus;
+    const bool want = want_relative.load() && !Lbp3Overlay::CapturesInput() && !BbChat::Captures() && focus;
     if (want != relative) {
         SDL_SetWindowRelativeMouseMode(window, want);
         relative = want;
@@ -205,7 +206,7 @@ extern "C" int lbp3gpu_mouse_poll(Lbp3MouseInput* out) {
     out->enabled = s.mouse_create;
     out->buttons_enabled = s.mouse_create_buttons;
     out->menus_enabled = s.mouse_create_menus;
-    out->captured = Lbp3Overlay::CapturesInput() || (fc.active && !fc.lock);
+    out->captured = Lbp3Overlay::CapturesInput() || BbChat::Captures() || (fc.active && !fc.lock);
     out->inside = Lbp3Mouse::inside && Lbp3Mouse::known;
     out->focus = Lbp3Mouse::focus;
     out->u = Lbp3Mouse::pos_u;

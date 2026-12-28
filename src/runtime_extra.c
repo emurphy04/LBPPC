@@ -6,7 +6,7 @@
  * Every entry here is an explicit contract; unknown functions still stop. */
 #define _GNU_SOURCE
 #include "runtime.h"
-#include "gpu/bbgpu.h"
+#include "gpu/lbp3gpu.h"
 #include "runtime_jpeg_codec.h"
 #include <errno.h>
 #include <pthread.h>
@@ -229,8 +229,38 @@ static ABI int32_t entitlement_key(uint32_t service,const char *label,void *key)
     return ORBIS_OK;
 }
 
-/* IME: no hardware keyboard. */
+/* IME: no hardware keyboard, but for LBP3's chat bar (gpu/shim/bbport_chat.cpp): it gets the PC keyboard's keys while
+ * the bar is open, through the handler the game passes to sceImeUpdate. */
 static ABI int32_t keyboard_open(int32_t user,const void *param) { (void)user; (void)param; return IME_NOT_CONNECTED; }
+/* 1 while the game's chat bar is open, 0 while it isn't, -1 when this isn't the game version whose bar is known. */
+static int chat_bar_open(void) {
+    extern uintptr_t lbppc_image_base;
+    enum { UI=0x119a588, UPDATE_BAR=0x52d868, BAR=0x450, BAR_SHOWN=0x14 }; /* the game's UI object, and the bar in it */
+    /* lea rdi,[rbx+0x450]; call the bar's update */
+    static const uint8_t update_bar[12]={0x48,0x8d,0xbb,0x50,0x04,0x00,0x00,0xe8,0x2c,0x02,0x03,0x00};
+    static int known=-1;
+    if (known<0) known=lbppc_image_base && !memcmp((const void *)(lbppc_image_base+UPDATE_BAR),update_bar,sizeof(update_bar));
+    if (!known) return -1;
+    const uintptr_t *holder=*(const uintptr_t *const *)(lbppc_image_base+UI);
+    if (!holder || !*holder) return 0;
+    float shown;
+    memcpy(&shown,(const void *)(*holder+BAR+BAR_SHOWN),sizeof(shown));
+    return shown==1.0f;
+}
+/* OrbisImeEvent with a keycode (OrbisImeKeycode) in it, as far as the game reads it. */
+typedef struct { uint32_t id, pad; uint16_t keycode, character; uint8_t rest[84]; } KeyboardEvent;
+typedef ABI void (*KeyboardHandler)(void *arg,const KeyboardEvent *event);
+static ABI int32_t ime_update(KeyboardHandler handler) {
+    const int open=chat_bar_open();
+    if (open<0 || !handler) return ORBIS_OK;
+    Lbp3ChatKey keys[16];
+    const int count=lbp3gpu_chat_take(open,keys,16);
+    for (int i=0;i<count;++i) {
+        const KeyboardEvent event={.id=keys[i].event,.keycode=keys[i].key,.character=keys[i].ch};
+        handler(NULL,&event);
+    }
+    return ORBIS_OK;
+}
 
 /* Kernel event flags: a 64-bit pattern that threads wait on (all or any bits, clearing all or the waited
  * bits when the wait ends). */
@@ -1153,7 +1183,7 @@ static const RuntimeExport exports[]={
     {"sceAppContentTemporaryDataMount2",temp_mount}, {"sceAppContentTemporaryDataFormat",temp_format},
     {"sceAppContentTemporaryDataGetAvailableSpaceKb",temp_space}, {"sceAppContentGetEntitlementKey",entitlement_key},
     {"sceCoredumpRegisterCoredumpHandler",ok_void}, {"sceCoredumpUnregisterCoredumpHandler",ok_void},
-    {"sceImeKeyboardOpen",keyboard_open}, {"sceImeKeyboardClose",ok_void}, {"sceImeUpdate",ok_void},
+    {"sceImeKeyboardOpen",keyboard_open}, {"sceImeKeyboardClose",ok_void}, {"sceImeUpdate",ime_update},
     {"sceKernelCreateEventFlag",flag_create}, {"sceKernelSetEventFlag",flag_set},
     {"sceKernelWaitEventFlag",flag_wait}, {"sceKernelSleep",kernel_sleep},
     {"sem_init",sem_init_guest}, {"sem_destroy",sem_destroy_guest}, {"sem_post",sem_post_guest},

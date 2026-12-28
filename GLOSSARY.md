@@ -39,7 +39,7 @@ The PS4-style text-entry panel LBPPC draws over the game whenever the game asks 
 _Avoid_: OSK (in prose), IME, text box, keyboard (alone: in LBPPC that means the PC keyboard)
 
 **PC keyboard**:
-The physical keyboard. Its keys type into the on-screen keyboard's text field while that is up; otherwise they are the game's (or the menu's) keys.
+The physical keyboard. Its keys type into the on-screen keyboard's text field while that is up, or into the open chat bar; otherwise they are the game's (or the menu's) keys.
 _Avoid_: keyboard (alone, where the on-screen keyboard could be meant)
 
 **Typing player**:
@@ -62,3 +62,12 @@ _Avoid_: dictionary
 **Learned word**:
 A word the player has used, kept between game runs with the number of times they used it. A word is used when it appears in text the player confirms and was not already in the text the keyboard opened with; cancelled text teaches nothing.
 _Avoid_: user dictionary, history
+
+## Chat
+
+**Chat bar**:
+The game's own one-line text entry, typed on the PC keyboard, whose text appears as the player's speech bubble. It is part of the game, unlike the on-screen keyboard, which LBPPC draws.
+_Avoid_: chat box, chat window
+
+**Chat key**:
+The PC keyboard key that opens the chat bar. With no chat key set, there is no chat bar.

@@ -64,6 +64,27 @@ static void TestReservedF9CannotBecomeHotkey(void) {
     assert(cfg.reload_scancode == SDL_SCANCODE_F8); /* default kept */
 }
 
+/* The chat key (the game's chat bar): T without a line for it, unless a control has T: that one keeps it. */
+static void TestChatKey(void) {
+    InputConfig cfg;
+    input_config_parse(&cfg, "cross = space\n"); /* a file from before the chat key */
+    assert(BindingCountFor(&cfg, OUT_CHAT) == 1 && HasKeyBinding(&cfg, OUT_CHAT, SDL_SCANCODE_T));
+    input_config_parse(&cfg, "chat = y\n");
+    assert(BindingCountFor(&cfg, OUT_CHAT) == 1 && HasKeyBinding(&cfg, OUT_CHAT, SDL_SCANCODE_Y));
+    input_config_parse(&cfg, "chat = unmapped\n"); /* no chat */
+    assert(BindingCountFor(&cfg, OUT_CHAT) == 0 && cfg.warnings == 0);
+    input_config_parse(&cfg, "square = t\n");
+    assert(BindingCountFor(&cfg, OUT_CHAT) == 0 && HasKeyBinding(&cfg, OUT_SQUARE, SDL_SCANCODE_T) && cfg.warnings == 0);
+    input_config_parse(&cfg, "square = lctrl, t\n"); /* part of a combo */
+    assert(BindingCountFor(&cfg, OUT_CHAT) == 0 && BindingCountFor(&cfg, OUT_SQUARE) == 1);
+    input_config_parse(&cfg, "hotkey_reload_inputs = t\n");
+    assert(BindingCountFor(&cfg, OUT_CHAT) == 0 && cfg.reload_scancode == SDL_SCANCODE_T);
+    input_config_parse(&cfg, "chat = e\nsquare = e\nchat = y\n"); /* chosen, but a control's: said, the other key stays */
+    assert(BindingCountFor(&cfg, OUT_CHAT) == 1 && HasKeyBinding(&cfg, OUT_CHAT, SDL_SCANCODE_Y) && cfg.warnings == 1);
+    input_config_parse(&cfg, "chat = cross\nchat = lctrl, y\n"); /* one keyboard key only */
+    assert(BindingCountFor(&cfg, OUT_CHAT) == 0 && cfg.warnings == 2);
+}
+
 /* HOT-002: remapping the toggle hotkey frees its old key for ordinary bindings. */
 static void TestHotkeyRemapFreesDefaultKey(void) {
     InputConfig cfg;
@@ -401,6 +422,7 @@ int main(void) {
     TestReservedKeyRejected();
     TestReservedF9CannotBecomeHotkey();
     TestHotkeyRemapFreesDefaultKey();
+    TestChatKey();
     TestDefaultHotkeyKeyReserved();
     TestWhitespaceCommentsAndCase();
     TestColonSuffixDiscarded();
