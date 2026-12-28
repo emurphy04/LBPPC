@@ -805,3 +805,4 @@
 803|Wysyła informację, których shaderów gry użył ten PC i z jakimi ustawieniami. Bez danych osobowych, ścieżek plików i nazwy konta.
 804|Podpowiedzi słów
 805|Czat
+806|Czat potrzebuje klawisza, którego nie używa żadna kombinacja ani skrót. Naciśnij inny klawisz lub Esc.

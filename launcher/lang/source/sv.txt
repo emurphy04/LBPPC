@@ -805,3 +805,4 @@
 803|Skickar vilka av spelets shaders den här datorn har använt och med vilka inställningar. Inga personuppgifter, sökvägar eller kontonamn.
 804|Ordförslag
 805|Chatt
+806|Chatten behöver en tangent som ingen kombination eller snabbtangent använder. Tryck på en annan tangent eller Esc.

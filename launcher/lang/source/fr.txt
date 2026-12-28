@@ -805,3 +805,4 @@
 803|Envoie quels shaders du jeu ce PC a utilisés et avec quels réglages. Aucune donnée personnelle, aucun chemin de fichier ni nom de compte.
 804|Suggestions de mots
 805|Discussion
+806|La discussion a besoin d'une touche du clavier qu'aucune combinaison ni aucun raccourci n'utilise. Appuyez sur une autre touche, ou sur Échap.

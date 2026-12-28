@@ -136,6 +136,20 @@ int main() {
         CHECK(!bar.Captures(2100));
         CHECK(!bar.Event(Key(SDL_SCANCODE_W), true, 2110));
     }
+    { // A stall right after the chat key: the bar doesn't open by itself later, without the keyboard.
+        Bar bar;
+        bar.SetKeys({SDL_SCANCODE_T});
+        Update(bar, false, 1000);
+        bar.Event(Key(SDL_SCANCODE_T), true, 1010);
+        CHECK(Update(bar, false, 2500).empty());
+        CHECK(!bar.Captures(2500));
+        // A shorter one: the bar gets its full time to open from the key the game was given.
+        bar.Event(Key(SDL_SCANCODE_T, false, false), true, 2510);
+        bar.Event(Key(SDL_SCANCODE_T), true, 2520);
+        CHECK(Update(bar, false, 3500) == "<23>");
+        CHECK(Update(bar, false, 3533).empty() && bar.Captures(3533));
+        CHECK(Update(bar, true, 3566).empty() && bar.Captures(3566));
+    }
     { // The game stops reading the keyboard (a loading screen): the controls are never locked.
         Bar bar = Opened();
         CHECK(bar.Captures(1100));

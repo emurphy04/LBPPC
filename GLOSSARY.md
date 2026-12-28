@@ -39,7 +39,7 @@ The PS4-style text-entry panel LBPPC draws over the game whenever the game asks 
 _Avoid_: OSK (in prose), IME, text box, keyboard (alone: in LBPPC that means the PC keyboard)
 
 **PC keyboard**:
-The physical keyboard. Its keys type into the on-screen keyboard's text field while that is up; otherwise they are the game's (or the menu's) keys.
+The physical keyboard. Its keys type into the on-screen keyboard's text field while that is up, or into the open chat bar; otherwise they are the game's (or the menu's) keys.
 _Avoid_: keyboard (alone, where the on-screen keyboard could be meant)
 
 **Typing player**:

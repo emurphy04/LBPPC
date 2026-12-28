@@ -804,5 +804,6 @@
  "Share my shader list to help other players": "Dela min shaderlista för att hjälpa andra spelare",
  "Sends which game shaders this PC used and with which settings. No personal data, file paths or account name.": "Skickar vilka av spelets shaders den här datorn har använt och med vilka inställningar. Inga personuppgifter, sökvägar eller kontonamn.",
  "Word suggestions": "Ordförslag",
- "Chat": "Chatt"
+ "Chat": "Chatt",
+ "Chat needs a keyboard key that no combo or hotkey uses. Press another key, or Esc.": "Chatten behöver en tangent som ingen kombination eller snabbtangent använder. Tryck på en annan tangent eller Esc."
 }

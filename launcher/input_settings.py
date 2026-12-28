@@ -263,6 +263,11 @@ class InputSettings:
         """The action a keyboard/mouse input is bound to, or None."""
         return next((output for output, names in self.keys.items() if name in names), None)
 
+    def can_bind(self, output, name):
+        """Whether the action can have this input: chat only a keyboard key that no kept line (a combo, a hotkey) uses."""
+        return output != 'chat' or (name in KEY_NAMES and not any(
+            name in parsed[1].replace(' ', '').split(',') for parsed in map(_split, self.other) if parsed))
+
     def bind_key(self, output, slot, name):
         """`name` as the action's key in `slot` (0 first, 1 second), taken from any action that had it. Returns that
         action, or None."""

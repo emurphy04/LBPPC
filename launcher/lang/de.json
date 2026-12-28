@@ -804,5 +804,6 @@
  "Share my shader list to help other players": "Meine Shader-Liste teilen, um anderen Spielern zu helfen",
  "Sends which game shaders this PC used and with which settings. No personal data, file paths or account name.": "Sendet, welche Shader des Spiels dieser PC verwendet hat und mit welchen Einstellungen. Keine persönlichen Daten, Dateipfade oder Kontonamen.",
  "Word suggestions": "Wortvorschläge",
- "Chat": "Chat"
+ "Chat": "Chat",
+ "Chat needs a keyboard key that no combo or hotkey uses. Press another key, or Esc.": "Der Chat braucht eine Tastaturtaste, die keine Kombination und kein Hotkey verwendet. Drücke eine andere Taste oder Esc."
 }

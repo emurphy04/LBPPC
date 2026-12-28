@@ -1157,7 +1157,7 @@ void ButtonMappingRows() {
     if (!remap_caught.empty() && remap_capture >= 0) {
         const auto& button = M::Buttons()[size_t(remap_capture)];
         if (std::strcmp(button.output, "chat") == 0 && M::UsedElsewhere(text, remap_caught)) {
-            remap_status = "That key is a stick's or a hotkey's, so chat can't have it.";
+            remap_status = "A stick, a combo or a hotkey uses that key, so chat can't have it.";
             remap_capture = -1;
             remap_caught.clear();
             return;

@@ -804,5 +804,6 @@
  "Share my shader list to help other players",
  "Sends which game shaders this PC used and with which settings. No personal data, file paths or account name.",
  "Word suggestions",
- "Chat"
+ "Chat",
+ "Chat needs a keyboard key that no combo or hotkey uses. Press another key, or Esc."
 ]

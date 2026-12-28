@@ -105,6 +105,11 @@ int main() {
         CHECK(Has(c, OUT_CROSS, IN_KEY, Scan(SDLK_T)) && Has(c, OUT_CHAT, IN_KEY, Scan(SDLK_SPACE)));
         c = Parse(M::Assign("chat = unmapped\n", "chat", true, "y"));
         CHECK(Has(c, OUT_CHAT, IN_KEY, Scan(SDLK_Y)) && Count(c, OUT_CHAT, IN_KEY) == 1);
+        // Chat without a key keeps none when the control that had it moves away.
+        c = Parse(M::Assign("square = t\n", "square", true, "e"));
+        CHECK(Count(c, OUT_CHAT, IN_KEY) == 0);
+        c = Parse(M::Assign("chat = y\n", "cross", true, "y"));
+        CHECK(Has(c, OUT_CROSS, IN_KEY, Scan(SDLK_Y)) && Count(c, OUT_CHAT, IN_KEY) == 0);
         // A key of a line this page doesn't change (a stick, a combo) can't be chat's: it would stay the control's.
         CHECK(M::UsedElsewhere(old, "w") && !M::UsedElsewhere(old, "e") && !M::UsedElsewhere(old, "y"));
         CHECK(M::UsedElsewhere("square = lctrl, y\n", "y"));

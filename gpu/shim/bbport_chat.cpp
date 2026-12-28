@@ -112,8 +112,13 @@ int Bar::Take(bool open, uint64_t now, Lbp3ChatKey* out, int max) {
     }
     if (state == State::Opening) {
         if (!open_sent) {
+            if (now >= opening_since + OpenTimeoutMs) {
+                Close(); // the game stalled since the key: it must not open a bar later by itself
+                return count;
+            }
             // Any key opens the bar, with the character it brings: T without one.
             open_sent = true;
+            opening_since = now;
             out[count++] = {KeyDown, SDL_SCANCODE_T, 0};
             return count;
         }

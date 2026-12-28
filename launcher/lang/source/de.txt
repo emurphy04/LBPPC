@@ -805,3 +805,4 @@
 803|Sendet, welche Shader des Spiels dieser PC verwendet hat und mit welchen Einstellungen. Keine persönlichen Daten, Dateipfade oder Kontonamen.
 804|Wortvorschläge
 805|Chat
+806|Der Chat braucht eine Tastaturtaste, die keine Kombination und kein Hotkey verwendet. Drücke eine andere Taste oder Esc.

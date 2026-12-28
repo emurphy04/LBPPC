@@ -804,5 +804,6 @@
  "Share my shader list to help other players": "Jaa varjostinluetteloni muiden pelaajien avuksi",
  "Sends which game shaders this PC used and with which settings. No personal data, file paths or account name.": "Lähettää tiedon siitä, mitä pelin varjostimia tämä PC käytti ja millä asetuksilla. Ei henkilötietoja, tiedostopolkuja eikä tilin nimeä.",
  "Word suggestions": "Sanaehdotukset",
- "Chat": "Keskustelu"
+ "Chat": "Keskustelu",
+ "Chat needs a keyboard key that no combo or hotkey uses. Press another key, or Esc.": "Keskustelu tarvitsee näppäimen, jota mikään yhdistelmä tai pikanäppäin ei käytä. Paina toista näppäintä tai Esc."
 }

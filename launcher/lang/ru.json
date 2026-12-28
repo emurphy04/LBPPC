@@ -804,5 +804,6 @@
  "Share my shader list to help other players": "Делиться моим списком шейдеров, чтобы помочь другим игрокам",
  "Sends which game shaders this PC used and with which settings. No personal data, file paths or account name.": "Отправляет сведения о том, какие шейдеры игры использовал этот ПК и с какими настройками. Без личных данных, путей к файлам и имени аккаунта.",
  "Word suggestions": "Подсказки слов",
- "Chat": "Чат"
+ "Chat": "Чат",
+ "Chat needs a keyboard key that no combo or hotkey uses. Press another key, or Esc.": "Для чата нужна клавиша клавиатуры, не занятая комбинацией или горячей клавишей. Нажмите другую клавишу или Esc."
 }

@@ -287,6 +287,10 @@ std::string Assign(const std::string& text, const char* output, bool keyboard, c
     for (const auto& [out, in] : moved) {
         lines.push_back(out + " = " + in);
     }
+    if (std::none_of(lines.begin(), lines.end(),
+                     [](const std::string& line) { return Compact(line).rfind("chat=", 0) == 0; })) {
+        lines.push_back("chat = unmapped"); // without a line it would be T again once T is free
+    }
     return Join(lines);
 }
 

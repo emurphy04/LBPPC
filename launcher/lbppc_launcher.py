@@ -4545,6 +4545,10 @@ class ControlsPage:
             self.set_status(t('{key} {what} in the game. Press another key, or Esc.', key=input_settings.key_label(name),
                               what=t(input_settings.RESERVED_KEYS[name])), ERROR)
             return
+        if not self.model.can_bind(output, name):
+            self.set_status(t('Chat needs a keyboard key that no combo or hotkey uses. Press another key, or Esc.'),
+                            ERROR)
+            return
         self.stop_capture()
         moved = self.model.bind_key(output, slot, name)
         self.draw_list_row(output)
