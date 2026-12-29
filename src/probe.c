@@ -11,6 +11,7 @@
 #include <time.h>
 #include <pthread.h>
 #include "runtime.h"
+#include "fault_word.h"
 #include "gpu/bbgpu.h"
 #include "gpu/lbp3gpu.h" /* lbp3gpu_set_runtime (merge M-R7) */
 #include "p31d_sort_guard.h" /* the draw-list sort guard's rule (render pipeline P3.1d) */
@@ -2767,6 +2768,53 @@ static void describe_address(char *out, size_t size, uintptr_t address) {
     }
     snprintf(out,size,"%p",(void *)address);
 }
+/* One line of the fault report's memory dumps; a word that is text prints as "text" (see fault_word.h). */
+static void fault_words(const char *label, uintptr_t at, const uint64_t *words, size_t count) {
+    fprintf(stderr,"  %s %016llx:",label,(unsigned long long)at);
+    for (size_t i=0; i<count; ++i)
+        if (fault_word_is_text(words[i])) fprintf(stderr," text"); else fprintf(stderr," %llx",(unsigned long long)words[i]);
+    fputc('\n',stderr);
+}
+/* A guest object the stack dump found: its first 0x80 bytes and, if the game freed it lately, who did. Each address
+ * once. Returns 1 when `words` was read. */
+static int fault_object(const char *label, uint64_t value, uint64_t words[16]) {
+    static uintptr_t seen[256];
+    static size_t seen_count;
+    const uintptr_t at=(uintptr_t)value&~(uintptr_t)7;
+    if (at<0x1000000000ull || at>=0xfc00000000ull || seen_count==256) return 0;
+    for (size_t i=0; i<seen_count; ++i) if (seen[i]==at) return 0;
+    seen[seen_count++]=at;
+    SIZE_T got=0;
+    if (!ReadProcessMemory(GetCurrentProcess(),(void *)at,words,16*sizeof(*words),&got) || got!=16*sizeof(*words)) return 0;
+    fault_words(label,at,words,16);
+    char line[512];
+    if (runtime_lbp3_free_lookup(at,line,sizeof(line))>0) fprintf(stderr,"    %s\n",line);
+    return 1;
+}
+/* The top 0x600 bytes of the stack, then the guest objects it points to and the ones their first two words point to:
+ * a caller's saved registers and list entries are there, and the stale object can be one step behind them (ticket #138:
+ * a contact pair saved at rsp+0x320, its first word the shape whose memory held floats). */
+static void fault_stack(uintptr_t rsp) {
+    static uint64_t stack[0x600/8];
+    size_t count=0;
+    for (SIZE_T got=0; count<sizeof(stack)/8; ++count)
+        if (!ReadProcessMemory(GetCurrentProcess(),(void *)(rsp+count*8),&stack[count],8,&got) || got!=8) break;
+    fprintf(stderr,"Stack: %zu words from rsp, then the objects they point to\n",count);
+    char label[48];
+    for (size_t i=0; i<count; i+=8) {
+        snprintf(label,sizeof(label),"[rsp+0x%zx]",i*8);
+        fault_words(label,rsp+i*8,stack+i,count-i<8 ? count-i : 8);
+    }
+    for (size_t i=0; i<count; ++i) {
+        uint64_t object[16], next[16];
+        snprintf(label,sizeof(label),"*[rsp+0x%zx]",i*8);
+        if (!fault_object(label,stack[i],object)) continue;
+        for (int word=0; word<2; ++word) {
+            snprintf(label,sizeof(label),"  *[rsp+0x%zx] word %d ->",i*8,word);
+            fault_object(label,object[word],next);
+        }
+    }
+}
 static int fatal_reported;
 static LONG fatal_exception(EXCEPTION_POINTERS *info) {
     if (__atomic_exchange_n(&fatal_reported,1,__ATOMIC_ACQ_REL)) { Sleep(INFINITE); }
@@ -2846,6 +2894,7 @@ static LONG fatal_exception(EXCEPTION_POINTERS *info) {
         }
         if (ring_on && !any_freed) fprintf(stderr,"  FREERING: no register points into a block among the game's last frees\n");
     }
+    fault_stack((uintptr_t)c->Rsp);
     if (gpu_enabled) bbgpu_dump_guest_writes(info);
     if (gpu_enabled) bbgpu_report_compiles(); /* a crash in the driver's shader compiler (igc64.dll) */
     /* Return addresses near the top of the stack: system libraries (the C runtime's memcpy)

@@ -120,6 +120,8 @@ if [[ ${1:-} == --test ]]; then
     out/jpeg-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -Isrc tests/test_mouse_touch.c src/runtime_mouse_touch.c -lm -o out/mouse-touch-test
     out/mouse-touch-test
+    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -Isrc tests/test_fault_word.c -o out/fault-word-test
+    out/fault-word-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_env_compat.c src/runtime_env_compat.c -o out/env-compat-test
     out/env-compat-test
     # MP3 in Ajm and libSceVideodec (from LittleBigPlanet 3 PC, merge step L3): FFmpeg decodes both.
