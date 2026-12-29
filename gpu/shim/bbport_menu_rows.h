@@ -84,6 +84,7 @@ struct Values {
 enum Id : int {
     FrameRate, CustomLimit, FrameGen, Multiplier, FitDisplay,
     DisplayMode, WindowSize, Monitor, ExclusiveMode, VSync, DrawnAt, Bloom,
+    FireTuning, FireSpeed, FireWind, FireRise, FireCooling, FireLength, FireAmount, FireBrightness,
     LocalCoop, PlayerController, KeyboardPlayer, PadBackground, MotionSensitivity, ButtonMapping, ResetMapping,
     MouseCreate, MouseCreateButtons, MouseCreateMenus, MouseCreateSpeed, WordSuggestions,
     ShowFps, ShowFrameTimes, ShowLatency, ShowVram, ShowGpu, ShowCpu, ShowRam, ShowGraph, ShowUpscaler,

@@ -387,6 +387,8 @@ static int fptrap_report(EXCEPTION_POINTERS *info) {
 static uint64_t watch_address;
 /* lbppc diagnostics (#43): the GPU side moves the watch (BB_WATCH_ADDR=0) to an address it learns at run time. */
 void lbppc_watch_set(uint64_t address) { watch_address=address; }
+/* The game's image in memory (0: not loaded yet), for the GPU side's fire settings (lbppc_fluid_cpu.cpp). */
+uint64_t lbppc_game_base(void) { extern uintptr_t lbppc_image_base; return lbppc_image_base; }
 #ifdef _WIN32
 /* ...and a page trap: the range is made inaccessible; vectored_fault names the first access and opens it again. */
 static volatile uintptr_t read_trap_lo, read_trap_hi;

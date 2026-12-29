@@ -74,6 +74,8 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
                 stale_readbacks ? "; CPU reads use the previous frame's copy" : "");
     std::printf("GPU: F111 photo/thumbnail capture readback %s (LBP3_F111_CAPTURE)\n",
                 capture_readbacks && !readback_linear_images ? "on" : "off");
+    std::printf("GPU: fire and smoke wind field readback %s (LBPPC_WIND_READBACK)\n",
+                volume_readbacks || readback_linear_images ? "on" : "off");
 
     u32 max_samplers = instance.GetMaxSamplerAllocationCount();
     trigger_gc_samplers = max_samplers * 3 / 4;
@@ -2795,7 +2797,13 @@ ImageView& TextureCache::FindTexture(ImageId image_id, const ImageDesc& desc, Vi
         image.flags |= ImageFlagBits::GpuModified;
         image.MarkGpuWritten();
         F111NoteLinear(image, 'S');
-        if (readback_linear_images && (!image.info.props.is_tiled || image.info.size.width <= 8) &&
+        // lbppc (#43, fire and smoke blown sideways): a linear volume a compute shader writes is there for the CPU:
+        // LBP3's fluid simulation takes its wind field (64x32x16) from one every step. It comes back also with
+        // linear readbacks off (run.py: BB_READBACK_LINEAR=0); without it the simulation read whatever bytes the
+        // memory held before, as a strong wind that never changed.
+        const bool cpu_volume = volume_readbacks && image.info.props.is_volume && !image.info.props.is_tiled;
+        if ((cpu_volume ||
+             (readback_linear_images && (!image.info.props.is_tiled || image.info.size.width <= 8))) &&
             ReadbackSizeOk(image.info) &&
             image.info.guest_address != 0) {
             std::unique_lock lk{download_images_mutex};

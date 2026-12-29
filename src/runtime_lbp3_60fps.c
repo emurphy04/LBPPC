@@ -6006,10 +6006,15 @@ B5S(0) B5S(1) B5S(2) B5S(3) B5S(4) B5S(5)
 #undef B5S
 static void *const b5_site_fns[B5_NSITES] = {(void *)b5_site_0, (void *)b5_site_1, (void *)b5_site_2,
                                              (void *)b5_site_3, (void *)b5_site_4, (void *)b5_site_5};
+/* lbppc-linux: the burning paint's copy of the list */
+static int rel32_target(uint64_t site, uint64_t *target);
+static int retarget_call(uint64_t site, const unsigned char *stub);
+#include "runtime_lbp3_paint_list.h"
 static void b5_gate(int i, int after) { /* around every extra-pass call (CALL); #7 is the culling */
     if (!b5_scene) return;
     volatile uint32_t *cnt = (volatile uint32_t *)(uintptr_t)GADDR(0x130a8c0);
-    if (i == 7) { if (after) b5_n = *cnt; return; }
+    if (i == 7 && after) b5_n = *cnt;
+    if (after) paint_after_call(i, b5_n);
     if (i > 7 && i <= 16 && !after) *cnt = 0;
 }
 static void run_mid(uint64_t game, float alpha, int objects, double t_start) {
@@ -6018,6 +6023,7 @@ static void run_mid(uint64_t game, float alpha, int objects, double t_start) {
      * the held clocks (T) bracket it even when it does not run. */
 #define CALL(i, id, ...) do { b5_gate(i, 0); probe_at(i, 0); held_before(i); ui_hold_before(i); if (m & (1u << (id))) { __VA_ARGS__; } b5_gate(i, 1); \
                              ui_hold_after(i); held_after(i); probe_at(i, 1); } while (0)
+    paint_begin();
     reveal_extra_begin(); /* F40: animated mesh times halfway (restored below) */
     b3m_hold_begin(); /* lbp3: B3-MANGLE diagnostics */
     wobble_set(1); /* F55: no new sketch-wobble offset in the extra frame */
@@ -12146,6 +12152,7 @@ void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
         else b5_scene = 0; /* B3's CULL as before */
         printf("LBP3 60fps: B5-CULL SCENELIST: %s (LBP3_B5CULL_SCENELIST=0 off)%c", ok ? "extra frames cull again; only the scene draw's list readers see the list (burning paint drawn, look-driven icons at the pass pace)" : "hook sites not as expected: off (B3 CULL only)", 10);
     }
+    paint_install(blk);
     /* TV fix (see lbp3_tv_bind_hook): the real-frame path of the decode-start stub notes the
      * video; the four plane binds of 0x4cf20 go through mov [rip+tv_player], r15; jmp [rip+slot]. */
     tv_fix = skip_calls && !((v = getenv("LBP3_TVFIX")) && *v == '0');

@@ -41,6 +41,7 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -49,6 +50,7 @@
 #include <string_view>
 #include <vector>
 
+#include "lbp3_settings.h"
 #include "shader_recompiler/info.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/renderer_vulkan/lbppc_fluid_cpu.h"
@@ -60,6 +62,8 @@
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #endif
+
+extern "C" uint64_t lbppc_game_base(void); // src/probe.c
 
 namespace Vulkan::FluidCpu {
 
@@ -799,6 +803,95 @@ float ShaderMin(float a, float b) {
 //   b[i] = k2 a[i] + (k1 + b[i]),   a[i] = a[i] - min(a[i], 2.92 a[i]^4)
 // (a decay that grows with the fourth power; a negative a goes to 0). Bindings: 0 the header (dwords
 // 0-2: count, k1, k2 as floats), 1 a, 2 b; flat user data dwords 6 and 10: b's and a's limits.
+//
+// The menu's fire sliders (Display > Fire and wind; bbport_settings.h fire_*) apply here, before the step, once per
+// simulation step. Four are the game's own fluid settings (RFluidSettings, pointer 0x132d9e8; the names are the
+// game's): FlipDT, FireLife, FireDensity, FireAlpha, each the game's value times the slider. Flame rise and cooling
+// multiply k2 and the 2.92 below. The wind is a sideways push on the fire simulation's u grid, in this step because
+// here the CPU jobs wait for it, and it counts like the buoyancy on the v grid. All at 1 (wind 0): nothing changes.
+struct FireTune {
+    float rise = 1.0f, cooling = 1.0f, wind = 0.0f;
+};
+template <typename T>
+T GuestRead(u64 address) {
+    T value;
+    std::memcpy(&value, reinterpret_cast<const void*>(address), sizeof(T));
+    return value;
+}
+FireTune ApplyFireSettings() {
+    const auto& s = Lbp3Settings::Get();
+    const bool on = s.fire_tuning;
+    const auto pick = [on](const std::atomic<float>& v, float off) { return on ? v.load() : off; };
+    const FireTune tune{pick(s.fire_rise, 1.0f), pick(s.fire_cooling, 1.0f), pick(s.fire_wind, 0.0f)};
+    enum { Dt, Life, Density, Alpha, Fields };
+    constexpr u32 offsets[Fields] = {0x4ac, 0x2f0, 0x2f4, 0x304}; // Life is an integer
+    const float scale[Fields] = {pick(s.fire_speed, 1.0f), pick(s.fire_length, 1.0f), pick(s.fire_amount, 1.0f),
+                                 pick(s.fire_brightness, 1.0f)};
+    static u64 object = 0;
+    static u32 original[Fields]{}, written[Fields]{};
+    static bool usable = false;
+    const u64 base = lbppc_game_base();
+    const u64 now = base ? GuestRead<u64>(base + 0x132d9e8) : 0;
+    if (now < 0x10000) {
+        return tune;
+    }
+    if (now != object) { // the first step, or the game loaded the settings again
+        object = now;
+        for (u32 i = 0; i < Fields; ++i) {
+            original[i] = written[i] = GuestRead<u32>(now + offsets[i]);
+        }
+        const float dt = std::bit_cast<float>(original[Dt]);
+        const float density = std::bit_cast<float>(original[Density]), alpha = std::bit_cast<float>(original[Alpha]);
+        const s32 life = s32(original[Life]);
+        usable = dt > 0.0005f && dt < 0.1f && life > 0 && life < 10000 && density > 0.0f && density < 1e6f &&
+                 alpha > 0.0f && alpha < 1e6f;
+        if (!usable) {
+            std::printf("Fire settings: the game's values are not as expected (FlipDT %.6f FireLife %d FireDensity %.4f "
+                        "FireAlpha %.4f): speed, length, amount and brightness left alone\n", dt, life, density, alpha);
+        }
+    }
+    if (usable) {
+        for (u32 i = 0; i < Fields; ++i) {
+            const u32 current = GuestRead<u32>(now + offsets[i]);
+            if (current != written[i]) { // the game changed it: its new value counts
+                original[i] = current;
+            }
+            u32 value = original[i];
+            if (scale[i] != 1.0f) {
+                // The game puts twice the life in 8 bits of a particle, so it stops at 127.
+                value = i == Life ? u32(std::clamp(s32(float(s32(original[i])) * scale[i] + 0.5f), 1,
+                                                   std::max(127, s32(original[i]))))
+                                  : std::bit_cast<u32>(std::bit_cast<float>(original[i]) * scale[i]);
+            }
+            if (value != current) {
+                std::memcpy(reinterpret_cast<void*>(now + offsets[i]), &value, sizeof(value));
+            }
+            written[i] = value;
+        }
+    }
+    return tune;
+}
+// The fire simulation's u grid (0x133b460[0]: +0x54 cells, +0x60 u, +0xa0 v), when `v` is its v grid.
+void PushFire(Rasterizer& rasterizer, VAddr v, float push) {
+    const u64 base = lbppc_game_base();
+    const u64 sims = base ? GuestRead<u64>(base + 0x133b460) : 0;
+    const u64 sim = sims >= 0x10000 ? GuestRead<u64>(sims) : 0;
+    if (sim < 0x10000 || GuestRead<u64>(sim + 0xa0) != v) {
+        return;
+    }
+    const u64 u = GuestRead<u64>(sim + 0x60);
+    const u32 cells = GuestRead<u32>(sim + 0x54);
+    if (u < 0x10000 || cells == 0 || cells > 0x10000) {
+        return;
+    }
+    EnsureCurrent(rasterizer, u, u64{cells} * 4);
+    PrepareWrite(rasterizer, u, u64{cells} * 4);
+    auto* grid = reinterpret_cast<float*>(u);
+    for (u32 i = 0; i < cells; ++i) {
+        grid[i] += push;
+    }
+}
+
 bool RunGridUpdate(const Shader::Info& cs, const AmdGpu::ComputeProgram& program,
                    Rasterizer& rasterizer, Mode mode) {
     std::array<View, 3> b{};
@@ -809,12 +902,16 @@ bool RunGridUpdate(const Shader::Info& cs, const AmdGpu::ComputeProgram& program
     const double copy0 = g_window.copy_us;
     EnsureCurrent(rasterizer, b[0].addr, std::min<u64>(b[0].size, 3 * 4));
     const u32 count = b[0].Ld(0);
-    const float k1 = b[0].LdF(1), k2 = b[0].LdF(2);
+    const FireTune tune = mode == Mode::On ? ApplyFireSettings() : FireTune{};
+    const float k1 = b[0].LdF(1), k2 = b[0].LdF(2) * tune.rise;
     const u32 limit_b = cs.FlatUserData()[6], limit_a = cs.FlatUserData()[10];
     const u32 n = std::min<u64>(count, u64{MaxThreadIndex(program)} + 1);
     const View& ga = b[1];
     const View& gb = b[2];
-    const float decay = std::bit_cast<float>(0x403AE148u); // 2.92f
+    const float decay = std::bit_cast<float>(0x403AE148u) * tune.cooling; // 2.92f
+    if (tune.wind != 0.0f) {
+        PushFire(rasterizer, gb.addr, tune.wind * std::abs(k1)); // k1: one step of gravity
+    }
 
     for (const u32 slot : {1u, 2u}) {
         const u64 bytes = std::min<u64>(b[slot].size, u64{n} * 4);

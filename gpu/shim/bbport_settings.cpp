@@ -69,6 +69,7 @@ constexpr Readout Switches[] = {
     {"mouse_create_buttons", &Values::mouse_create_buttons},
     {"mouse_create_menus", &Values::mouse_create_menus},
     {"trophies", &Values::trophies},
+    {"fire_tuning", &Values::fire_tuning}, // lbppc: the fire sliders on
     {"recording", &Values::recording}, // merge M-R7: their video recording, off by default
     // merge M-R8 (defaults in bbport_settings.h):
     {"discord_in_game", &Values::discord_in_game},
@@ -86,6 +87,21 @@ struct IntKey {
     const char* key;
     std::atomic<int> Values::*member;
     int lo, hi;
+};
+/// lbppc: the menu's fire sliders: lowest and highest value.
+struct FloatKey {
+    const char* key;
+    std::atomic<float> Values::*member;
+    float lo, hi;
+};
+constexpr FloatKey FloatKeys[] = {
+    {"fire_speed", &Values::fire_speed, 0.25f, 2.0f},
+    {"fire_wind", &Values::fire_wind, -2.0f, 2.0f},
+    {"fire_rise", &Values::fire_rise, 0.0f, 2.0f},
+    {"fire_cooling", &Values::fire_cooling, 0.25f, 4.0f},
+    {"fire_length", &Values::fire_length, 0.1f, 2.0f},
+    {"fire_amount", &Values::fire_amount, 0.1f, 2.0f},
+    {"fire_brightness", &Values::fire_brightness, 0.0f, 2.0f},
 };
 constexpr IntKey IntKeys[] = {
     {"menu_style", &Values::menu_style, 0, MenuStyleCount - 1},
@@ -134,6 +150,14 @@ bool Set(Values& v, const std::string& key, const std::string& value) {
     if (key == "osk_place_x" || key == "osk_place_y") { // lbppc: the on-screen keyboard's last place
         (key == "osk_place_x" ? v.osk_place_x : v.osk_place_y) = std::isfinite(f) && f >= 0.0f ? std::min(f, 1.0f) : -1.0f;
         return true;
+    }
+    for (const FloatKey& entry : FloatKeys) { // lbppc: the fire sliders
+        if (key == entry.key) {
+            if (std::isfinite(f)) {
+                v.*entry.member = std::clamp(f, entry.lo, entry.hi);
+            }
+            return true;
+        }
     }
     for (const IntKey& entry : IntKeys) { // merge M-R8
         if (key == entry.key) {
@@ -814,6 +838,9 @@ void SaveOwn() {
     std::fprintf(file, "mouse_create_speed=%.2f\nmenu_tab=%d\n", v.mouse_create_speed.load(), v.menu_tab.load());
     if (v.osk_place_x >= 0.0f && v.osk_place_y >= 0.0f) { // lbppc: the on-screen keyboard was moved once
         std::fprintf(file, "osk_place_x=%.4f\nosk_place_y=%.4f\n", v.osk_place_x.load(), v.osk_place_y.load());
+    }
+    for (const FloatKey& entry : FloatKeys) { // lbppc: the fire sliders
+        std::fprintf(file, "%s=%.2f\n", entry.key, (v.*entry.member).load());
     }
     for (const IntKey& entry : IntKeys) { // merge M-R8
         std::fprintf(file, "%s=%d\n", entry.key, (v.*entry.member).load());
