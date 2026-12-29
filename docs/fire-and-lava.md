@@ -1,4 +1,4 @@
-# Fire, smoke and lava: two fixes and the fire sliders
+# Fire, gas and lava: the fixes and the fire sliders
 
 For players: open the in-game menu (Insert, or L3 + R3 on a controller), page **Display**, section **Fire and wind**.
 The rest of this page is for developers.
@@ -22,7 +22,9 @@ They apply at once, are saved in `lbppc.ini`, and change only how fire and smoke
 - **Use my fire settings** (`fire_tuning`) off shows the game's own values, to compare; the sliders keep theirs.
 - After a change, give a fire about ten seconds to settle.
 
-The defaults were tuned by eye. With the game's own values, flames here grow taller than on the PS4; why is not known.
+The defaults were tuned by eye, because with the game's own values flames here grew taller than on the PS4. That was
+before all three of the simulation's grids came back (see below), so the game's own values may look right now. Not
+checked yet.
 The sliders need the simulation steps on the CPU (`LBPPC_FLUID_CPU`, on by default). Code: `ApplyFireSettings` and
 `PushFire` in `gpu/shadps4/video_core/renderer_vulkan/lbppc_fluid_cpu.cpp`; defaults: `FireDefaults` in
 `gpu/shim/bbport_settings.h`.
@@ -36,12 +38,20 @@ the main thread draws, so a job that started a little later found the list empty
 Now that job gets its own copy of the list, made right after the frame's culling (Fire Pit: missing from 0 of 3,535
 extra frames). Code: `src/runtime_lbp3_paint_list.h`. `LBPPC_LAVA_FIX=0` turns it off.
 
-## Fire and smoke blown sideways (#43)
+## Fire and gas blown about at random (#43)
 
-The fire and smoke simulation reads a wind field (64 x 32 x 16 cells) that a compute shader writes on the graphics
-card. `run.py` turns linear image readbacks off for speed (`BB_READBACK_LINEAR=0`), and the wind field was one of those
-images, so it never came back. The simulation read whatever bytes the memory held before, as a strong wind that never
-changed: about 25,900 of the 32,768 cells were set where nothing blew.
+The fire and gas simulation reads three small grids that the graphics card writes: a 64 x 32 x 16 volume with the wind,
+and two 64 x 512 images. `run.py` turns linear image readbacks off for speed (`BB_READBACK_LINEAR=0`), so they never came
+back, and the simulation read whatever bytes the memory held before. The wind alone had about 25,900 of its 32,768
+cells set where nothing blew.
 
-Now a linear volume written by a compute shader always comes back; the field is all 0 where nothing blows. Code:
-`volume_readbacks` in `gpu/shadps4/video_core/texture_cache/texture_cache.h`. `LBPPC_WIND_READBACK=0` turns it off.
+Now all three come back while the simulation runs, until a second after its last step. In other levels they stay off,
+because each copy there would make the game wait. This is rexyness's fix from
+[emurphy04/LBPPC#120](https://github.com/emurphy04/LBPPC/pull/120). Code: `IsLiveFluidGrid` in
+`gpu/shadps4/video_core/texture_cache/texture_cache.cpp`.
+
+## Gas floats
+
+Also from #120: the game's own `GasTemperature` (0.12 a step) lifts gas a little less than gravity pulls it down (0.125),
+so gas sank. It is now 0.15, and gas stays around its material. This is a choice, not the original look, and has no
+switch; the menu's **The game's own fire** does not change it. Code: `gas_float_thread` in `src/probe.c`.
