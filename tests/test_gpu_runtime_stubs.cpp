@@ -31,7 +31,6 @@ void lbppc_running_report() {}
 // Diagnostics of src/probe.c the texture cache calls (LBPPC_VOLUME_WATCH, read traps): nothing to watch here.
 void lbppc_watch_set(uint64_t) {}
 void lbppc_read_trap_set(uint64_t, uint64_t) {}
-uint64_t lbppc_game_base() { return 0; }
 #ifdef _WIN32
 int bb_setjmp(unsigned long long*) { std::abort(); }
 #endif

@@ -18,8 +18,7 @@ OVERLAY = (ROOT / 'gpu' / 'shim' / 'bbport_overlay.cpp').read_text(encoding='utf
 OTHER_MERGED = {'local_coop', 'gyro_sensitivity', 'mouse_create_speed', 'menu_tab', 'player1_pad', 'player2_pad', 'player3_pad',
                 'player4_pad', 'frame_rate_limit', 'bloom', 'async_shaders', 'dlss_model', 'mute_unfocused',
                 'osk_place_x', 'osk_place_y',
-                'create_limit', 'fire_speed', 'fire_wind', 'fire_rise', 'fire_cooling', 'fire_length', 'fire_amount',
-                'fire_brightness'}
+                'create_limit'}
 
 
 def table(name):

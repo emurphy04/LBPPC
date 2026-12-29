@@ -223,19 +223,6 @@ struct Values {
     std::atomic<bool> mouse_create_buttons{true};
     std::atomic<bool> mouse_create_menus{true};
     std::atomic<float> mouse_create_speed{1.0f};
-    /// lbppc: the menu's "Fire and wind" sliders (lbppc.ini fire_*; read by lbppc_fluid_cpu.cpp, which writes them into
-    /// the game's own fluid settings). Each multiplies the game's value, 1 = as the game has it; fire_wind is a push
-    /// to the right (+) or left (-), 1 = as strong as gravity. fire_tuning off: all as the game has them.
-    /// The defaults (FireDefaults) are not the game's 1: with those, flames here grow to three times a burning ball's
-    /// height and more. They were tuned by eye in the game.
-    struct FireDefaults {
-        static constexpr float speed = 0.60f, wind = 0.0f, rise = 0.40f, cooling = 1.01f, length = 0.90f,
-                               amount = 0.60f, brightness = 1.0f;
-    };
-    std::atomic<bool> fire_tuning{true};
-    std::atomic<float> fire_speed{FireDefaults::speed}, fire_wind{FireDefaults::wind}, fire_rise{FireDefaults::rise},
-        fire_cooling{FireDefaults::cooling}, fire_length{FireDefaults::length}, fire_amount{FireDefaults::amount},
-        fire_brightness{FireDefaults::brightness};
     /// lbppc (rexyness/LBPPC#11): the on-screen keyboard's word suggestions (osk_overlay.h), from the English word list
     /// and the words the player has used (lbppc.ini word_suggestions; on by default). Its last place, as fractions of
     /// the room it has to move in (lbppc.ini osk_place_x, osk_place_y; -1: never moved, centred), written when a moved

@@ -15,4 +15,3 @@ __attribute__((weak)) void *runtime_hook_memory(size_t bytes) { (void)bytes; ret
 // The texture cache's #43 diagnostics (LBPPC_VOLUME_WATCH / read trap) call these probe.c functions.
 __attribute__((weak)) void lbppc_watch_set(uint64_t address) { (void)address; }
 __attribute__((weak)) void lbppc_read_trap_set(uint64_t address, uint64_t size) { (void)address; (void)size; }
-__attribute__((weak)) uint64_t lbppc_game_base(void) { return 0; }

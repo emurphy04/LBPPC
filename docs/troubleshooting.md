@@ -241,5 +241,3 @@ Save files and other writable paths still use their exact names.
   controller's sensors: turn Steam Input off for it (or close Steam) and start the game again.
 - **The first time you see something new** the game may hitch briefly while its shaders are built;
   the next time they come from the cache.
-- **Fire looks too strong, too weak or too fast:** open the in-game menu (Insert, or L3 + R3 on a controller), page
-  **Display**, section **Fire and wind**. The sliders apply at once; **LBPPC's fire** brings the defaults back.

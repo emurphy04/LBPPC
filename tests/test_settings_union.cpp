@@ -243,11 +243,6 @@ int main() {
     assert(Read(path).find("window_size=") == std::string::npos);
     assert(S::Apply("mouse_create", "1") && v.mouse_create && S::Apply("mouse_create_speed", "9") &&
            v.mouse_create_speed == 4.0f);
-    // lbppc: the fire sliders (lbppc.ini fire_*): LBPPC's own values by default, held to the sliders' ends.
-    assert(v.fire_tuning && v.fire_speed == 0.60f && v.fire_wind == 0.0f && v.fire_rise == 0.40f &&
-           v.fire_cooling == 1.01f && v.fire_length == 0.90f && v.fire_amount == 0.60f && v.fire_brightness == 1.0f);
-    assert(S::Apply("fire_wind", "-9") && v.fire_wind == -2.0f && S::Apply("fire_length", "0.5") &&
-           v.fire_length == 0.5f && S::Apply("fire_rise", "nan") && v.fire_rise == 0.40f);
 
     { // From LittleBigPlanet 3 PC's test_graphics_settings.cpp (PT3-GFX), unchanged: the choices both menus share.
         namespace O = Lbp3Options;

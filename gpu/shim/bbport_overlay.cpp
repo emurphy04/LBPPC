@@ -20,7 +20,6 @@
 #include <cwchar>
 #include <map>
 #include <thread>
-#include <type_traits>
 #include <vector>
 #else
 #include <unistd.h> // sysconf (merge M-R7: the PC's total RAM)
@@ -962,47 +961,6 @@ void DisplayRows() {
     }
     ImGui::TextDisabled("Now: %s, shown at %u x %u", modes[std::clamp(s.display_applied.load(), 0, 2)], output_width,
                         output_height);
-}
-
-// lbppc: the fire sliders (lbppc.ini fire_*; lbppc_fluid_cpu.cpp applies them on the simulation's next step).
-void FireRow(MenuRows::Id id, std::atomic<float>& value, float lo, float hi, const char* format) {
-    float v = value;
-    if (ImGui::SliderFloat(MenuRows::Get(id).label, &v, lo, hi, format, ImGuiSliderFlags_AlwaysClamp)) {
-        Store(value, v, true);
-    }
-    Describe(id);
-}
-void FireRows() {
-    auto& s = BbSettings::Get();
-    PageSection("Fire and wind");
-    RowCheckbox(MenuRows::FireTuning, s.fire_tuning);
-    ImGui::BeginDisabled(!s.fire_tuning);
-    FireRow(MenuRows::FireSpeed, s.fire_speed, 0.25f, 2.0f, "%.2fx");
-    FireRow(MenuRows::FireWind, s.fire_wind, -2.0f, 2.0f, "%.2f");
-    FireRow(MenuRows::FireRise, s.fire_rise, 0.0f, 2.0f, "%.2fx");
-    FireRow(MenuRows::FireCooling, s.fire_cooling, 0.25f, 4.0f, "%.2fx");
-    FireRow(MenuRows::FireLength, s.fire_length, 0.1f, 2.0f, "%.2fx");
-    FireRow(MenuRows::FireAmount, s.fire_amount, 0.1f, 2.0f, "%.2fx");
-    FireRow(MenuRows::FireBrightness, s.fire_brightness, 0.0f, 2.0f, "%.2fx");
-    if (ImGui::Button("LBPPC's fire")) { // the defaults
-        using D = std::remove_reference_t<decltype(s)>::FireDefaults;
-        Store(s.fire_speed, D::speed, true);
-        Store(s.fire_wind, D::wind, true);
-        Store(s.fire_rise, D::rise, true);
-        Store(s.fire_cooling, D::cooling, true);
-        Store(s.fire_length, D::length, true);
-        Store(s.fire_amount, D::amount, true);
-        Store(s.fire_brightness, D::brightness, true);
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("The game's own fire")) {
-        for (auto* v : {&s.fire_speed, &s.fire_rise, &s.fire_cooling, &s.fire_length, &s.fire_amount,
-                        &s.fire_brightness}) {
-            Store(*v, 1.0f, true);
-        }
-        Store(s.fire_wind, 0.0f, true);
-    }
-    ImGui::EndDisabled();
 }
 
 // lbp3 (merge M-R6; their FreecamRows, lbp3_freecam.h): needs their runtime hooks (LBPPC_FREECAM=1 or 60 fps).
@@ -2569,7 +2527,6 @@ void Menu() {
     Checkbox("Bloom", s.bloom);
     Hint("The game's glow around bright parts of the picture. Off: no glow; the rest of the picture is unchanged. "
          "Applies at once.");
-    FireRows();
     if (upscaler_menu) {
     PageSection("Temporal upscaling");
     static const char* upscalers[] = {"Off", "FSR 3.1", "FSR 4 (INT8)", "FSR 4.1.1 (experimental)",

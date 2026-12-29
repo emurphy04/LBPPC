@@ -47,8 +47,6 @@ shut down.
 - **An in-game menu** (Insert, L3 + R3 on a controller, or PC Settings in the pause menu): frame rate, display,
   controls, stats, trophies and capture, without leaving the game.
 - **Alt+Enter** switches between a window and fullscreen while you play.
-- **Fire sliders** (in-game menu, Display > Fire and wind): set how tall, fast, thick and bright flames are. See
-  [docs/fire-and-lava.md](docs/fire-and-lava.md).
 
 ## Getting started
 
