@@ -79,6 +79,8 @@ jobs:
           out/videodec-test.exe tests/data/tiny.h264
           clang -std=c11 -O2 -g -Wall -Wextra -Werror -I. -Isrc tests/test_env_compat.c src/runtime_env_compat.c -o out/env-compat-test.exe
           out/env-compat-test.exe
+          clang -std=c11 -O2 -g -Wall -Wextra -Werror -Isrc tests/test_fault_word.c -o out/fault-word-test.exe
+          out/fault-word-test.exe
           clang -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_trophies.c src/compat_win.c -lbcrypt -lws2_32 -o out/trophies-test.exe
           out/trophies-test.exe
 
