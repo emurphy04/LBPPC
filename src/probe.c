@@ -1548,6 +1548,8 @@ static void stub_pool_report(void) {
         printf("Patches: no code memory reserved near the image (%d places tried, error %lu); the image at %p\n",
                stub_pool_tries,stub_pool_error,(void *)image);
 }
+#else /* Linux: no pool; the 60 fps hooks' alloc_near (runtime_lbp3_60fps.c) searches with mmap */
+void *runtime_hook_memory(size_t bytes) { (void)bytes; return NULL; }
 #endif
 /* Security: patch code is written once, while the game is set up, and is then made read-only and executable
  * (stub_memory_seal), so nothing can write code there later. A block whose stub keeps data it changes while the
@@ -1722,7 +1724,19 @@ static void fluid_a_zero_install(void) {
     memcpy(image+SITE,zero,sizeof(zero));
     printf("Fluid a zero: on\n");
 }
+/* Gas floats around its material: the game's own GasTemperature and GasFarTemperature (0.12) are below gravity's pull a
+ * step (0.125), so gas sinks. Not the original look, chosen on purpose. Written again and again: the settings
+ * (RFluidSettings, *0x132d9e8) are loaded after the start. */
+static DWORD WINAPI gas_float_thread(void *unused) {
+    (void)unused;
+    for (;;Sleep(250)) {
+        unsigned char *settings=*(unsigned char *volatile *)(image+0x132d9e8);
+        if (settings) *(volatile float *)(settings+0x328)=*(volatile float *)(settings+0x32c)=0.15f;
+    }
+    return 0; /* never reached; GCC asks for it */
+}
 static void guards_install(void) {
+    CloseHandle(CreateThread(NULL,0,gas_float_thread,NULL,0,NULL));
     spu_nan_guard_install();
     wind_zero_stores_install();
     fluid_a_zero_install();
@@ -2159,11 +2173,14 @@ static void frame_skip_install(void) {
     if (!net_hook_call(s,FRAME_SKIP_SITE,FRAME_KEEP,(void *)frame_skip_hook))
         printf("Online: frames skipped during a load are not decoded (unexpected game code)\n");
 }
-/* lbppc: online play runs both players' worlds in lockstep and compares them ("The game diverged"). rcpps and rsqrtps
- * are approximations whose results differ between CPU makers, harmless on a console where every machine is alike:
- * online, each site in the game and its spu.prx (exact_math_sites.inc, CUSA00473 1.28; checked first, else nothing
- * changes) jumps to a stub computing 1/x or 1/sqrt(x) exactly. dpps goes the same way, as a fixed sequence of additions.
- * LBPPC_EXACT_MATH=0 leaves them, =1 applies them offline too. */
+/* lbppc: rcpps and rsqrtps are approximations whose results differ between CPU makers and generations, harmless on a
+ * console where every machine is alike. Each site in the game and its spu.prx (exact_math_sites.inc, CUSA00473 1.28;
+ * checked first, else nothing changes) jumps to a stub computing 1/x or 1/sqrt(x) exactly. dpps goes the same way, as a
+ * fixed sequence of additions. Online play needs them (both players' worlds step in lockstep and are compared, "The
+ * game diverged"), and offline the game's scripts need them too: with the CPU's own approximations a cutscene can wait
+ * forever for a step that never comes. On Intel the story's intro cutscene (c01_intro) stopped after Newton's line
+ * cs01_100; on an AMD Ryzen 7 7800X3D short cutscenes in Stitchem Manor stopped the same way until the player signed
+ * in online, which turned these on. So they are on everywhere; LBPPC_EXACT_MATH=0 leaves the game's own instructions. */
 static const struct { uint32_t offset; uint8_t site_length, moved, rip_at, rip_next; } exact_math_sites[]={
 #include "exact_math_sites.inc"
 };
@@ -2202,8 +2219,8 @@ static unsigned char *exact_dpps(unsigned char *o,const unsigned char *site) {
     return o;
 }
 static void exact_math_install(void) {
-    const char *setting=getenv("LBPPC_EXACT_MATH"), *online=getenv("BB_ONLINE");
-    if (setting ? setting[0]=='0' : !(online && online[0]=='1')) return;
+    const char *setting=getenv("LBPPC_EXACT_MATH");
+    if (setting && setting[0]=='0') { printf("Exact math: off (LBPPC_EXACT_MATH=0)\n"); return; }
     const size_t count=sizeof(exact_math_sites)/sizeof(*exact_math_sites);
     for (size_t i=0;i<count;++i) {
         const unsigned char *site=image+exact_math_sites[i].offset;
@@ -2291,7 +2308,7 @@ static void exact_math_install(void) {
         for (unsigned k=5;k<moved;++k) site[k]=0x90;
         VirtualProtect(site,moved,old,&old);
     }
-    printf("Online: exact math at %zu sites, %zu blocks of stubs\n",count,chunks);
+    printf("Exact math: at %zu sites, %zu blocks of stubs (LBPPC_EXACT_MATH=0 off)\n",count,chunks);
 }
 static void hooks_install(const char *spec) {
     if (!spec || !*spec) return;

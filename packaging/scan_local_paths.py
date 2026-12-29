@@ -44,6 +44,19 @@ def runner_blobs(exe):
                 yield f'{exe.name} file {name}', data
 
 
+def _inside_url(data, start):
+    """True when the match at `start` is part of an http(s) URL (ASCII or UTF-16LE): a third-party
+    source link (e.g. PyInstaller's loader quoting MetPy's GitHub URL) is not this PC's path, even
+    when the checkout sits at a short path such as /src."""
+    window = data[max(0, start - 800):start]
+    ascii_url = re.search(rb'https?://[^\s\'"<>()]*$', window, re.IGNORECASE)
+    if ascii_url:
+        return True
+    wide_url = re.search(rb'h\x00t\x00t\x00p\x00(?:s\x00)?:\x00/\x00/\x00(?:[^\x00\s]\x00)*$', window,
+                         re.IGNORECASE)
+    return bool(wide_url)
+
+
 def scan(label, data, patterns, allow=()):
     hits = {}
     for pattern in patterns:
@@ -51,6 +64,8 @@ def scan(label, data, patterns, allow=()):
             # Known third-party build-machine prefixes (e.g. MSYS2's own package builder, D:/W/B/src/
             # in the mingw-w64 CRT that every CLANG64 program links): not this PC's paths.
             if any(data.startswith(prefix, match.start()) for prefix in allow):
+                continue
+            if _inside_url(data, match.start()):
                 continue
             start = max(0, match.start() - 40)
             text = data[start:match.end() + 60]

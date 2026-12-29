@@ -57,6 +57,12 @@ DRIVERS = r'(?:nvoglv64|nvgpucomp64|nvwgf2umx|nvlddmkm|amdvlk64|amdxc64|amdxx64|
           r'igxe\w*|ig\d+icd64|libnvidia-\w+|libvulkan_radeon|libvulkan_intel)'
 OVERLAYS = r'(?:RTSSHooks64|GameOverlayRenderer64|DiscordHook64|graphics-hook64|obs-vulkan64|OWClient|ow-graphics-' \
            r'vulkan|MSIAfterburner\w*|NvCamera\w*|ReShade64)'
+LINUX_OVERLAYS = r'(?:libMangoHud\w*|libvkbasalt|libobs_vkcapture\w*|gameoverlayrenderer)'
+# lbppc-linux: the Linux fault handler (src/probe.c, posix_fault) writes "Guest fault (signal 11) at guest offset ...",
+# "Host fault (signal 11) in /usr/lib/<library>+0x... (<symbol>)" or "Fault (signal 11) at RIP ..." and exits with
+# 128 + the signal: 0x8B SIGSEGV, 0x87 SIGBUS, 0x84 SIGILL, 0x86 SIGABRT, 0x88 SIGFPE.
+LINUX_FAULT = r'(?:Guest |Host )?[Ff]ault \(signal \d+\) '
+LINUX_FAULT_CODES = (0x8B, 0x87, 0x84, 0x86, 0x88)
 
 # code, key, where to look ('session': the last session's lines; 'log': the whole log), pattern or None, exit codes
 # (any of which also matches), reason, step. First match wins: the specific causes come before the general ones. The
@@ -93,10 +99,10 @@ CAUSES = (
     ('GC-08', 'start_memory', 'session', r"stopped at start: no memory for the game's patches", (),
      N_("The game couldn't set itself up in memory as it started."),
      N_('Start it again. If it keeps happening, restart the PC.')),
-    ('GC-09', 'driver_crash', 'session', r'^Fault: .* at (' + DRIVERS + r')\.(?:dll|so)', (),
+    ('GC-09', 'driver_crash', 'session', r'^(?:Fault: .* at |Host fault \(signal \d+\) in (?:\S*/)?)(' + DRIVERS + r')\.(?:dll|so)', (),
      N_('The game crashed inside the graphics driver ({detail}).'),
      N_('Update your graphics driver and restart the PC.')),
-    ('GC-10', 'overlay', 'session', r'^Fault: .* at (' + OVERLAYS + r')\.dll', (),
+    ('GC-10', 'overlay', 'session', r'^(?:Fault: .* at (' + OVERLAYS + r')\.dll|Host fault \(signal \d+\) in (?:\S*/)?(' + LINUX_OVERLAYS + r')\.so)', (),
      N_("The game crashed inside another program's overlay ({detail})."),
      N_('Turn off overlays (such as RivaTuner, Discord or recording tools) for LBPPC and start the game again.')),
     ('GC-11', 'freeze', 'session', r'^CP watchdog: a wait has lasted', (),
@@ -108,7 +114,8 @@ CAUSES = (
     ('GC-13', 'unsupported', 'session', r'^STOP: first unsupported PS4 import', (),
      N_("The game used a PS4 feature LBPPC doesn't support yet."),
      N_('Click Create report and send it to us, with what you were doing.')),
-    ('GC-14', 'crash', 'session', r'^Fault: ', (0xC0000005, 0xC00000FD, 0xC0000374, 0xC0000409, 0xC000001D),
+    ('GC-14', 'crash', 'session', r'^(?:Fault: |' + LINUX_FAULT + ')',
+     (0xC0000005, 0xC00000FD, 0xC0000374, 0xC0000409, 0xC000001D) + LINUX_FAULT_CODES,
      N_('The game crashed.'),
      N_('Start it again. If it happens again in the same place, click Create report and send it to us.')),
 )
@@ -116,7 +123,7 @@ CLEARED = {'freeze': re.compile(r'^CP watchdog: the wait reported ended', re.M)}
 UNKNOWN = ('GC-99', 'unknown', N_("The log doesn't show a known cause."),
            N_('Click Create report and send it to us so we can look at it.'))
 # Lines worth quoting in Copy details when no cause matched.
-NOTABLE = re.compile(r'^(?:Fault: |STOP: |ERROR: |GPUFAULT: |LBPPC: stopped)', re.M)
+NOTABLE = re.compile(r'^(?:Fault: |' + LINUX_FAULT + '|STOP: |ERROR: |GPUFAULT: |LBPPC: stopped)', re.M)
 
 
 class Diagnosis:
@@ -180,7 +187,7 @@ def diagnose(text):
             match = None
         if match or (number is not None and number in codes):
             evidence = where[where.rfind('\n', 0, match.start()) + 1:].split('\n', 1)[0].strip() if match else ''
-            detail = match.group(1) if match and match.groups() else ''
+            detail = next((part for part in match.groups() if part), '') if match else ''
             return Diagnosis(code, key, reason, step, evidence, exit_text, detail)
     if number == TASK_MANAGER_CODE and not NOTABLE.search(session):
         return None  # ended with 1 and nothing said: closed from outside (Task Manager's End task)

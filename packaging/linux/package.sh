@@ -4,30 +4,60 @@
 # scripts with --script), the game (bin/LBPPC-Game, bin/gpu/libbbgpu.so), the libraries it needs that a desktop or
 # SteamOS may not have (lib/), the scripts, tools and documents. No game files: players point the launcher at their
 # own copy. The player's files live in ~/.local/share/LBPPC (packaging/linux/AppRun).
+# The launcher is the Qt one (launcher/lbppc_qt.py): a native Wayland window on a Wayland desktop, X11 otherwise.
 # Made on Ubuntu 24.04 (.github/workflows/linux-appimage.yml): the oldest system it runs on has that glibc (2.39).
-# Needs: python3 with venv and tkinter (python3-venv python3-tk), patchelf, file, and appimagetool (APPIMAGETOOL, or
-# on PATH).
+# Needs: python3 with venv (python3-venv), Pillow for the icon, patchelf, file, and appimagetool (APPIMAGETOOL, or
+# on PATH). The Linux launcher is Qt; it does not import the Tk launcher or bundle Tk.
 set -euo pipefail
 cd -- "$(dirname -- "$0")/../.."
 [[ -f out/LBPPC-Game && -f out/gpu/libbbgpu.so ]] || { echo 'Build first: bash build.sh' >&2; exit 1; }
-version=$(sed -n "s/^VERSION = '\(.*\)'$/\1/p" launcher/lbppc_launcher.py)
+version=$(sed -n "s/^VERSION = '\(.*\)'$/\1/p" launcher/lbppc_core.py)
 appimagetool=${APPIMAGETOOL:-$(command -v appimagetool || true)}
 [[ -n $appimagetool ]] || { echo 'Need appimagetool (APPIMAGETOOL=path)' >&2; exit 1; }
 
 # The launcher, frozen.
 python=${PYTHON:-python3}
+# A venv made on another machine (a build folder shared with the host, or a different Python) cannot be used here:
+# its packages are for that Python. Make it again when they are not found.
+# Also reject a venv whose Python/extensions need a newer glibc than the AppImage target: building the launcher on a
+# rolling distro (new glibc) would bundle .so files that fail to load on older systems (e.g. "GLIBC_2.44 not found").
+glibc_max=${LBPPC_MAX_GLIBC:-2.39}
+if [[ -x out/pyenv-linux/bin/python ]]; then
+    bad=0
+    if ! out/pyenv-linux/bin/python -c \
+            'import importlib.util as u; raise SystemExit(not all(u.find_spec(m) for m in ("pip", "PyInstaller", "PIL", "PySide6")))' \
+            >/dev/null 2>&1; then
+        bad=1
+    else
+        need=$( (objdump -T out/pyenv-linux/bin/python out/pyenv-linux/lib/python*/lib-dynload/*.so 2>/dev/null || true) |
+                grep -o 'GLIBC_2\.[0-9]*' | sort -t. -k2 -n -u | tail -1)
+        if [[ -n $need ]]; then
+            need_minor=${need##*.}
+            max_minor=${glibc_max##*.}
+            if (( need_minor > max_minor )); then
+                echo "out/pyenv-linux Python needs $need (> GLIBC_${glibc_max} target): making it again." >&2
+                bad=1
+            fi
+        fi
+    fi
+    if (( bad )); then
+        echo 'out/pyenv-linux holds another Python environment: making it again.' >&2
+        rm -rf out/pyenv-linux
+    fi
+fi
 [[ -x out/pyenv-linux/bin/python ]] || "$python" -m venv out/pyenv-linux
-out/pyenv-linux/bin/python -m pip install -q --disable-pip-version-check pyinstaller pillow
+out/pyenv-linux/bin/python -m pip install --disable-pip-version-check pyinstaller pillow PySide6-Essentials
 hidden=()
 for module in argparse base64 bisect collections contextlib ctypes hashlib importlib.util json platform re runpy \
-              secrets shutil signal socket struct subprocess tempfile time urllib.request urllib.error zlib; do
+              secrets shutil signal socket struct subprocess tempfile time urllib.request urllib.error zlib \
+              launcher_options upscaling_choice upscaling_env frame_rate_env local_players_env trophies; do
     hidden+=(--hidden-import "$module")
 done
-out/pyenv-linux/bin/python -m PyInstaller --noconfirm --clean --log-level WARN --windowed --name LBPPC \
+out/pyenv-linux/bin/python -m PyInstaller --noconfirm --clean --log-level INFO --windowed --name LBPPC \
     --distpath out/pyi-dist-linux --workpath out/pyi-work-linux --specpath out/pyi-work-linux \
-    --paths "$PWD/scripts" "${hidden[@]}" \
+    --paths "$PWD/scripts" --paths "$PWD/launcher" "${hidden[@]}" \
     --add-data "$PWD/launcher/fonts:fonts" --add-data "$PWD/launcher/assets:assets" \
-    --add-data "$PWD/launcher/lang:lang" "$PWD/launcher/lbppc_launcher.py"
+    --add-data "$PWD/launcher/lang:lang" "$PWD/launcher/lbppc_qt.py"
 
 appdir=out/AppDir
 rm -rf -- "$appdir"
@@ -57,6 +87,7 @@ bundled=()
 for elf in out/LBPPC-Game out/gpu/libbbgpu.so; do
     while read -r name path; do
         [[ -n $path && -f $path ]] || continue
+        [[ $name == */* ]] && continue  # ldd can name the loader by path (/lib64/ld-linux-x86-64.so.2)
         [[ $name =~ $system ]] && continue
         [[ $name == libbbgpu.so ]] && continue  # bin/gpu/libbbgpu.so, found through the game's $ORIGIN/gpu
         [[ -f $dest/lib/$name ]] && continue
@@ -77,9 +108,20 @@ cp -L "$(g++ -print-file-name=libstdc++.so.6)" "$dest/lib/compat/libstdc++.so.6"
 cp -L "$(gcc -print-file-name=libgcc_s.so.1)" "$dest/lib/compat/libgcc_s.so.1"
 echo "$needs" > "$dest/lib/compat/NEEDS"
 echo "C++ library needed: ${needs:-none}"
-glibc=$(objdump -T out/LBPPC-Game out/gpu/libbbgpu.so "$dest"/lib/*.so* 2>/dev/null |
+glibc=$( (objdump -T out/LBPPC-Game out/gpu/libbbgpu.so "$dest"/lib/*.so* 2>/dev/null;           find "$dest" -type f \( -name '*.so' -o -name '*.so.*' -o -name 'python3*' \) -print0 2>/dev/null | xargs -0 -r objdump -T 2>/dev/null) |
         grep -o 'GLIBC_2\.[0-9]*' | sort -t. -k2 -n -u | tail -1)
 echo "Needs glibc: $glibc"
+glibc_max=${LBPPC_MAX_GLIBC:-2.39}
+if [[ -n $glibc ]]; then
+    glibc_minor=${glibc##*.}
+    max_minor=${glibc_max##*.}
+    if (( glibc_minor > max_minor )); then
+        echo "ERROR: packaged binaries need $glibc, but the AppImage target is GLIBC_${glibc_max} max." >&2
+        echo "This usually means the launcher was frozen with a host Python newer than the Docker image (PyInstaller bundles its extensions)." >&2
+        echo "Build/package inside the Ubuntu 24.04 Docker image (packaging/linux/README.md), or set LBPPC_MAX_GLIBC intentionally." >&2
+        exit 1
+    fi
+fi
 
 # The shader list (tools/shader_list.py): recorded pipelines and where their shaders are, no game code. Only one
 # recorded with this game's shader build (the 16 characters after the header; the game refuses another build's).

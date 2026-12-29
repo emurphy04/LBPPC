@@ -29,6 +29,7 @@ struct DatagramBinding {
     std::optional<std::pair<Endpoint, u16>> peer; // set by SetPeer
     std::deque<Packet> queue;
     size_t bytes = 0;
+    u64 arrivals = 0; // lbppc: packets queued so far
 };
 
 struct Connection {
@@ -545,6 +546,7 @@ void Transport::HandleDatagram(Codec::Decoded& decoded, const Endpoint& from) {
     }
     binding.bytes += decoded.payload.size();
     binding.queue.push_back({std::move(decoded.payload), from, decoded.src_vport});
+    ++binding.arrivals;
     binding.readiness->readable.Set(true);
 }
 
@@ -749,6 +751,11 @@ IoResult DatagramSocket::RecvFrom(std::span<u8> out, bool peek, Endpoint* from, 
 u32 DatagramSocket::Events() const {
     std::scoped_lock lock{transport_->mutex_};
     return Host::EvOut | (binding_ && !binding_->queue.empty() ? static_cast<u32>(Host::EvIn) : 0u);
+}
+
+u64 DatagramSocket::Arrivals() const {
+    std::scoped_lock lock{transport_->mutex_};
+    return binding_ ? binding_->arrivals : 0;
 }
 
 u16 DatagramSocket::BoundVport() const {

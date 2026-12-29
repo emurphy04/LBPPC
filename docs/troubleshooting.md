@@ -85,6 +85,16 @@ A single long frame when a level starts is normal: the level's textures are uplo
 | `Clear: target ... dropped (blended: check this one)` | Only appears with the image sync switched off for testing. If effects build up or leave trails, send a report. |
 | `Clear warning: shader ...` | The same: only worth a look if something draws wrongly. |
 
+Two graphics messages need no action in the normal case:
+
+- `Window mode margins top = ..., bottom = ...` means the game set the margins for the PS4's
+  windowed output mode. The port records them but always presents the picture full-screen, so this
+  does not change the image. A negative margin is rejected and logged as invalid.
+- `Coercing copy source layers ... and destination layers ... to minimum` means an image copy had
+  different layer counts. A destination with more layers is normal when an image grows a layer at a
+  time; only the source's layers are copied, and this is now logged at debug level. A warning means
+  the source had more layers than the destination, so those extra source layers were dropped.
+
 ## Game file check codes
 
 Set up, the launcher and every game start check the game's files against a list made from a complete, untouched
@@ -163,11 +173,11 @@ The first cause in this order that the log shows is the one given:
 | GC-07 | Some of the game's files are missing or damaged (FC-..). | The log's `Game files:` line has a can't-play or may-crash FC code (FC-02 to FC-16; see the file check codes above). Check files in Set up; re-copy from their own PS4 or disc. |
 | GC-08 | The game couldn't set itself up in memory as it started. | `LBPPC: stopped at start: no memory for the game's patches` (exit 6). Start again; restart the PC if it repeats. |
 | GC-09 | The game crashed inside the graphics driver (nvoglv64). | `Fault: ... at <driver>.dll+0x...` (NVIDIA nvoglv64/nvgpucomp64, AMD amdvlk64/amdxc64, Intel igvk64/igc64, or a Linux driver library). Driver update; a report if it repeats. |
-| GC-10 | The game crashed inside another program's overlay (RTSSHooks64). | `Fault: ... at <overlay>.dll` (RivaTuner, Steam, Discord, OBS, Overwolf, MSI Afterburner, NVIDIA's camera, ReShade). Turn that overlay off for LBPPC. |
+| GC-10 | The game crashed inside another program's overlay (RTSSHooks64). | `Fault: ... at <overlay>.dll`, or on Linux `Host fault (signal N) in .../<overlay>.so` (MangoHud, vkBasalt, OBS's Vulkan capture; RivaTuner, Steam, Discord, OBS, Overwolf, MSI Afterburner, NVIDIA's camera, ReShade). Turn that overlay off for LBPPC. |
 | GC-11 | The game froze before it closed. | `CP watchdog: a wait has lasted N s` with no `the wait reported ended` after it: the GPU command processor waited for something that never came. Ask for the report: the watchdog's lines say which wait. |
 | GC-12 | The game's graphics hit an error they couldn't recover from. | `STOP: GPU library assertion failed` (exit 0x17) with none of the causes above. The `<Critical>` line above it says which; driver update, then a report. |
 | GC-13 | The game used a PS4 feature LBPPC doesn't support yet. | `STOP: first unsupported PS4 import` (exit 0x14). Always a report: the line names the function. |
-| GC-14 | The game crashed. | `Fault: ...` in the game or the port (exit 3; the registers and stack follow; `non-canonical pointer` under it is the kind in tickets #122/#137), or exit 0xC0000005, 0xC00000FD, 0xC0000374, 0xC0000409 or 0xC000001D. A report with the level and what they were doing. |
+| GC-14 | The game crashed. | `Fault: ...` in the game or the port (exit 3; the registers and stack follow; `non-canonical pointer` under it is the kind in tickets #122/#137), or exit 0xC0000005, 0xC00000FD, 0xC0000374, 0xC0000409 or 0xC000001D. On Linux: `Guest fault (signal N) ...`, `Host fault (signal N) in <library>...` or `Fault (signal N) ...`, exit 0x8B (SIGSEGV), 0x87, 0x84, 0x86 or 0x88 (128 + the signal). A report with the level and what they were doing. |
 | GC-99 | The log doesn't show a known cause. | None of the above. Copy details quotes the last `Fault:`/`STOP:`/`ERROR:`/`GPUFAULT:` line if there is one. Ask for a report. |
 
 ## Debug page switches
@@ -183,6 +193,43 @@ larger.
 | Skip GPU readbacks (on) | Not a log: faster busy levels. Turn it off if something flickers or draws wrongly. |
 | Optimization switches | Reads `user/toggles.txt` while the game runs; each bit turns an optimization off. |
 | Friends menu log | `Friends (menu):` lines while online: what the game's Friends page holds. |
+
+## Tracing file access
+
+To see which files the game opens or checks, and where they are on this PC, start the game with
+`LBPPC_FILE_TRACE` set. The launcher passes the environment through, so on Linux:
+
+```
+LBPPC_FILE_TRACE=1 ./LBPPC-*.AppImage
+```
+
+| Value | Adds |
+|---|---|
+| `1` or `paths` | A `Runtime: file trace:` line for every open, stat and access check. |
+| `reads` or `all` | The same, plus every read and pread with its offset, size and result. |
+| unset or `0` | Nothing. |
+
+Each line shows the PS4 path the game used, the file on this PC, and the folder holding it:
+
+```
+Runtime: file trace: open /app0/data/.../base_001.farc -> /home/me/Games/LBPPC/base_001.farc [game folder /home/me/Games/LBPPC]
+Runtime: file trace: open /app0/craftworld.ini -> /home/me/Games/LBPPC/craftworld.ini [game folder /home/me/Games/LBPPC] (No such file or directory)
+Runtime: file trace: read /app0/data/.../base_001.farc -> /home/me/Games/LBPPC/base_001.farc offset 4096 size 65536 -> 65536
+```
+
+`[update folder ...]` means the file came from the update folder instead of the game's folder.
+`reads` makes the log large quickly, so use it for short runs.
+
+Game files are matched ignoring case when the exact spelling is missing, because the PS4 mounts are
+case-insensitive and a dump may not preserve the spelling (LBP3 asks for `Chunk1_001.farc` while an
+extracted copy is `chunk1_001.farc`). The trace then shows the match with a `(case differs)` note:
+
+```
+Runtime: file trace: /app0/Chunk1_001.farc matched /home/me/Games/LBP3/chunk1_001.farc (case differs)
+Runtime: file trace: open /app0/Chunk1_001.farc -> /home/me/Games/LBP3/chunk1_001.farc [game folder /home/me/Games/LBP3]
+```
+
+Save files and other writable paths still use their exact names.
 
 ## Tips
 

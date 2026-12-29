@@ -12,7 +12,8 @@ shut down.
 1.28. You need your own copy and its 1.28 update, extracted to folders on your PC.
 
 [Download and guide](https://lbppc.com/download) · [Discord](https://discord.gg/YqfBQCU4vc) ·
-[Release notes](docs/releases/0.2.1.md)
+[Release notes](docs/releases/0.2.1.md) ·
+[Linux release notes](docs/releases/0.2.1-linux.md)
 
 ## What you get
 
@@ -132,8 +133,10 @@ don't post game files in issues or pull requests, and don't ask for them.
 Windows, with MSYS2 CLANG64: `./build.sh`. The packages it needs are listed in
 [packaging/windows/README.md](packaging/windows/README.md). Linux: `bash build.sh`, then
 `bash packaging/linux/package.sh` for the AppImage; [.github/workflows/linux-appimage.yml](.github/workflows/linux-appimage.yml)
-lists the packages and builds it on Ubuntu 24.04. The launcher is Python; `run.py` starts the game from a
-checkout.
+lists the packages and builds it on Ubuntu 24.04. [packaging/linux/README.md](packaging/linux/README.md) has an
+Ubuntu 24.04 Docker environment and a one-shot command that runs both steps on any Linux machine; build progress
+streams to stdout and Ninja's output is also saved in `out/gpu-build.log`. The launcher is Python; `run.py` starts
+the game from a checkout.
 
 | Folder | What's there |
 |---|---|

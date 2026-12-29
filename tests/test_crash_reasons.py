@@ -91,6 +91,20 @@ class CrashReasonsTest(unittest.TestCase):
         self.assertIn('Game exited with 0x00000003', text)
         self.assertIn('LBPPC 0.2.1', text)
 
+    def test_linux(self):
+        """lbppc-linux: the Linux fault handler's lines (src/probe.c) and its exit, 128 + the signal."""
+        found = C.diagnose(log('Guest fault (signal 11) at guest offset 0x4010000, address 0x89c4000',
+                               '  #2 0x89c4000', 'Game exited with 0x0000008B'))
+        self.assertEqual((found.code, found.evidence[:12]), ('GC-14', 'Guest fault '))
+        found = C.diagnose(log('Host fault (signal 11) in /usr/lib/libnvidia-glcore.so.620.85.02+0x1a2b3c (?), '
+                               'address 0x10', 'Game exited with 0x0000008B'))
+        self.assertEqual((found.code, found.detail), ('GC-09', 'libnvidia-glcore'))
+        found = C.diagnose(log('Host fault (signal 11) in /usr/lib/mangohud/libMangoHud.so+0x5123 (?), address 0x0',
+                               'Game exited with 0x0000008B'))
+        self.assertEqual((found.code, found.detail), ('GC-10', 'libMangoHud'))
+        self.assertEqual(C.diagnose(log('Game exited with 0x0000008B')).code, 'GC-14')
+        self.assertIsNone(C.diagnose(log('Game exited with SIGTERM')))
+
     def test_exit_codes_alone(self):
         self.assertEqual(C.diagnose(log('Game exited with 0xC0000005')).code, 'GC-14')
         self.assertEqual(C.diagnose(log('Game exited with 0xC0000017')).code, 'GC-03')

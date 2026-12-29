@@ -891,13 +891,23 @@ const u64* FindStep(u64 pgm_hash) {
     return it == kStepHashes.end() ? nullptr : &*it;
 }
 
+std::atomic<std::chrono::steady_clock::rep> g_last_step{0};
+
 } // namespace
+
+bool Active() {
+    const std::chrono::steady_clock::duration last{g_last_step.load(std::memory_order_relaxed)};
+    return last.count() != 0 &&
+           std::chrono::steady_clock::now().time_since_epoch() - last < std::chrono::seconds(1);
+}
 
 bool Run(const Shader::Info& cs, const AmdGpu::ComputeProgram& program, Rasterizer& rasterizer) {
     const u64* found = FindStep(cs.pgm_hash);
     if (!found) {
         return false;
     }
+    g_last_step.store(std::chrono::steady_clock::now().time_since_epoch().count(),
+                      std::memory_order_relaxed);
     const Mode mode = GetMode();
     const Step step = static_cast<Step>(found - kStepHashes.data());
     if (mode == Mode::Off || !StepEnabled(step)) {

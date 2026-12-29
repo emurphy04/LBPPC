@@ -153,7 +153,12 @@ static void trophy_log(int id) {
 int runtime_trophy_count(char *title, uint64_t title_size) {
     pthread_mutex_lock(&trophy_lock);
     trophy_load();
-    if (title && title_size) snprintf(title,title_size,"%s",trophies.title);
+    if (title && title_size) {
+        size_t length=strlen(trophies.title);
+        if (length>=title_size) length=title_size-1;
+        memcpy(title,trophies.title,length);
+        title[length]='\0';
+    }
     const int count=trophies.count;
     pthread_mutex_unlock(&trophy_lock);
     return count;

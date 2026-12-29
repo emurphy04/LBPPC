@@ -8,7 +8,9 @@
 #include <errno.h>
 #include <time.h>
 typedef struct { int type; } GuestAttr;
-typedef struct { pthread_mutex_t native; } GuestMutex;
+/* Track lock depth as well as the host mutex: pthread_mutex_trylock succeeds for a recursive mutex
+ * already owned by this thread, so it alone cannot tell scePthreadMutexDestroy that the mutex is busy. */
+typedef struct { pthread_mutex_t native; uint32_t depth; } GuestMutex;
 static size_t created, locks, unlocks;
 /* Mutexes come from one pool, so a handle can be checked before use: the PS4 kernel rejects a handle
  * that is not a mutex with EINVAL, where following it crashed inside winpthreads (LBP3 times out on a
@@ -81,6 +83,7 @@ static ABI int32_t mutex_init(GuestMutex **out, GuestAttr **attr, const char *na
     if (!e) e = pthread_mutex_init(&mutex->native, &native_attr);
     pthread_mutexattr_destroy(&native_attr);
     if (e) return orbis_error(e);
+    mutex->depth = 0;
     *out = mutex; ++created; return 0;
 }
 static pthread_mutex_t static_init = PTHREAD_MUTEX_INITIALIZER;
@@ -112,14 +115,14 @@ static ABI int32_t mutex_lock(GuestMutex **mutex) {
     int32_t e = ensure_mutex(mutex, __builtin_return_address(0));
     if (e) { note_failure("lock", mutex, e); return e; }
     e = orbis_error(pthread_mutex_lock(&(*mutex)->native));
-    if (!e) ++locks; else note_failure("lock", mutex, e);
+    if (!e) { ++(*mutex)->depth; ++locks; } else note_failure("lock", mutex, e);
     return e;
 }
 static ABI int32_t mutex_trylock(GuestMutex **mutex) {
     int32_t e = ensure_mutex(mutex, __builtin_return_address(0));
     if (e) return e;
     e = orbis_error(pthread_mutex_trylock(&(*mutex)->native));
-    if (!e) ++locks;
+    if (!e) { ++(*mutex)->depth; ++locks; }
     return e;
 }
 static ABI int32_t mutex_unlock(GuestMutex **mutex) {
@@ -127,7 +130,7 @@ static ABI int32_t mutex_unlock(GuestMutex **mutex) {
     if ((uintptr_t)*mutex < 2) { note_failure("unlock of an uninitialized handle", mutex, orbis_error(EPERM)); return orbis_error(EPERM); }
     if (!mutex_valid(*mutex)) return invalid_handle("unlock", mutex, __builtin_return_address(0));
     int32_t e = orbis_error(pthread_mutex_unlock(&(*mutex)->native));
-    if (!e) ++unlocks; else note_failure("unlock", mutex, e);
+    if (!e) { if ((*mutex)->depth) --(*mutex)->depth; ++unlocks; } else note_failure("unlock", mutex, e);
     return e;
 }
 static ABI int32_t mutex_destroy(GuestMutex **mutex) {
@@ -138,6 +141,7 @@ static ABI int32_t mutex_destroy(GuestMutex **mutex) {
      * since another thread may already hold the old pointer and be about to lock it (freeing it made
      * LBP3's timed locks crash inside winpthreads now and then). Games destroy few mutexes. */
     GuestMutex *native = *mutex;
+    if (native->depth) return orbis_error(EBUSY);
     int e = pthread_mutex_trylock(&native->native);
     if (e) return orbis_error(EBUSY);
     pthread_mutex_unlock(&native->native);
@@ -158,7 +162,7 @@ static ABI int32_t mutex_timedlock(GuestMutex **mutex, uint32_t usec) {
     struct timespec end;
     if (deadline_after(&end, usec)) return orbis_error(EINVAL);
     e = timed_error(pthread_mutex_timedlock(&(*mutex)->native, &end));
-    if (!e) ++locks;
+    if (!e) { ++(*mutex)->depth; ++locks; }
     return e;
 }
 /* Condition variables: opaque handles over host pthread_cond (CLOCK_REALTIME,

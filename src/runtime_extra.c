@@ -29,6 +29,7 @@ typedef SOCKET HostSocket;
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <ucontext.h>
 typedef int HostSocket;
 #define socket_error(s) ((s)<0)
 #define closesocket close
@@ -640,7 +641,8 @@ static ABI int32_t jpeg_encode(void *handle,const JpegEncodeParam *param,JpegOut
 /* Small numbers, as on PS4: games index fd_set bit arrays (1024 bits) with them. LBP3's set a bit 2 KiB past its
    set with 0x4000, on another function's stack canary. Files take 3-959 (runtime_file.c). */
 enum { SOCKET_BASE=960, MAX_SOCKETS=64 };
-static struct { HostSocket host; int used, type; } sockets[MAX_SOCKETS];
+/* lbppc: port: the bound port (network order); arrivals: packets sent to it from here (epoll_wait's note). */
+static struct { HostSocket host; int used, type; uint16_t port; unsigned arrivals; } sockets[MAX_SOCKETS];
 static pthread_mutex_t socket_lock=PTHREAD_MUTEX_INITIALIZER;
 static int socket_slot(int32_t fd) {
     int i=fd-SOCKET_BASE;
@@ -715,7 +717,7 @@ static ABI int32_t socket_open(int32_t family,int32_t type,int32_t protocol) {
     pthread_mutex_lock(&socket_lock);
     int i=0;
     while (i<MAX_SOCKETS && sockets[i].used) ++i;
-    if (i<MAX_SOCKETS) { sockets[i].host=s; sockets[i].used=1; sockets[i].type=type; }
+    if (i<MAX_SOCKETS) { sockets[i].host=s; sockets[i].used=1; sockets[i].type=type; sockets[i].port=0; sockets[i].arrivals=0; }
     pthread_mutex_unlock(&socket_lock);
     if (i==MAX_SOCKETS) { closesocket(s); return socket_fail(EMFILE); }
     return SOCKET_BASE+i;
@@ -736,6 +738,8 @@ static ABI int32_t socket_bind(int32_t fd,const GuestAddr *addr,uint32_t size) {
     host.sin_port=addr->port;
     host.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
     if (bind(sockets[i].host,(struct sockaddr *)&host,sizeof(host))) return socket_fail(EADDRINUSE);
+    socklen_t bound_size=sizeof(host);
+    if (!getsockname(sockets[i].host,(struct sockaddr *)&host,&bound_size)) sockets[i].port=host.sin_port;
     return 0;
 }
 static ABI int64_t socket_send(int32_t fd,const void *data,uint64_t size,int32_t flags,const GuestAddr *to,uint32_t to_size) {
@@ -762,7 +766,10 @@ static ABI int64_t socket_send(int32_t fd,const void *data,uint64_t size,int32_t
     host.sin_port=to->port;
     host.sin_addr.s_addr=to->addr;
     int64_t n=sendto(sockets[i].host,data,(int)size,0,(struct sockaddr *)&host,sizeof(host));
-    return n<0 ? socket_host_fail() : n;
+    if (n<0) return socket_host_fail();
+    for (int j=0;j<MAX_SOCKETS;++j) /* lbppc: epoll_wait's note */
+        if (sockets[j].used && sockets[j].port && sockets[j].port==to->port) __atomic_add_fetch(&sockets[j].arrivals,1,__ATOMIC_RELEASE);
+    return n;
 }
 static ABI int64_t socket_receive_from(int32_t fd,void *data,uint64_t size,int32_t flags,GuestAddr *from,uint32_t *from_size) {
     if (net_socket(fd)) {
@@ -837,10 +844,40 @@ static ABI int32_t epoll_control(int32_t epoll,int32_t op,int32_t fd,const Epoll
     pthread_mutex_unlock(&socket_lock);
     return result;
 }
+/* lbppc: sceNetEpollDestroy (runtime_services.c) forgets the id's sockets. LittleBigPlanet 3 makes a new epoll for
+ * every wait, adds its socket, waits and destroys it: the main loop every pass, its network thread ("game host
+ * thread") every turn. The table above was never emptied, so it was full a few seconds after the start; from then on
+ * every add failed, the network thread's 33 ms waits found nothing to watch and slept the whole 33 ms, and the input
+ * frame the main loop sends it through 127.0.0.1 waited for the end of that sleep. Its clock drifts against the 30 Hz
+ * main loop: now and then the frame came too late for its step, the game ran none in that pass and two about 2 s
+ * later (a stop and a jump every few seconds). LBPPC_EPOLL_DESTROY=0: as before (the table keeps them). */
+void runtime_epoll_destroyed(int32_t epoll) {
+    static int keep=-1;
+    if (keep<0) { const char *v=getenv("LBPPC_EPOLL_DESTROY"); keep=v && v[0]=='0'; }
+    if (keep || !epoll) return;
+    pthread_mutex_lock(&socket_lock);
+    for (int i=0;i<MAX_WATCHES;++i)
+        if (watches[i].epoll==epoll) watches[i].epoll=0;
+    pthread_mutex_unlock(&socket_lock);
+}
+/* lbppc: a packet that came while this thread was not waiting wakes its next wait, even when another thread has read it
+ * in between. LittleBigPlanet 3's main loop and its network thread read the same socket, and whichever reads a packet
+ * passes it on inside the game; the network thread learns of it by being woken, as it is when it is waiting already.
+ * When its 33 ms wait had just ended as the main loop sent this PC's input frame, the main loop read the frame first
+ * and the network thread went back to sleep on an empty socket for another 33 ms: the frame missed its step (a stop,
+ * then two steps later). The waits drift slowly against the 30 Hz main loop, so this came in bunches.
+ * LBPPC_EPOLL_WAKE=0: off. */
+static __thread unsigned epoll_seen[MAX_SOCKETS];
+static int epoll_wake(void) {
+    static int on=-1;
+    if (on<0) { const char *v=getenv("LBPPC_EPOLL_WAKE"); on=!(v && v[0]=='0'); }
+    return on;
+}
 static ABI int32_t epoll_wait(int32_t epoll,EpollEvent *events,int32_t max,int32_t timeout_us) {
-    fd_set read;
+    fd_set read, missed;
     FD_ZERO(&read);
-    int watched=0;
+    FD_ZERO(&missed);
+    int watched=0, any_missed=0;
     HostSocket highest=0;
     pthread_mutex_lock(&socket_lock);
     for (int i=0;i<MAX_WATCHES;++i) {
@@ -849,6 +886,9 @@ static ABI int32_t epoll_wait(int32_t epoll,EpollEvent *events,int32_t max,int32
         FD_SET(sockets[s].host,&read);
         ++watched;
         if (sockets[s].host>highest) highest=sockets[s].host;
+        const unsigned arrivals=__atomic_load_n(&sockets[s].arrivals,__ATOMIC_ACQUIRE);
+        if (timeout_us && epoll_wake() && epoll_seen[s]!=arrivals) { FD_SET(sockets[s].host,&missed); any_missed=1; }
+        epoll_seen[s]=arrivals;
     }
     pthread_mutex_unlock(&socket_lock);
     struct timeval wait={timeout_us<0 ? 1 : timeout_us/1000000, timeout_us<0 ? 0 : timeout_us%1000000};
@@ -860,7 +900,15 @@ static ABI int32_t epoll_wait(int32_t epoll,EpollEvent *events,int32_t max,int32
 #endif
         return 0;
     }
-    if (select((int)highest+1,&read,NULL,NULL,&wait)<=0) return 0;
+    if (any_missed) read=missed;
+    else {
+        const int ready=select((int)highest+1,&read,NULL,NULL,&wait);
+        pthread_mutex_lock(&socket_lock); /* what woke it (or came meanwhile) is not news at the next wait */
+        for (int s=0;s<MAX_SOCKETS;++s)
+            if (sockets[s].used && FD_ISSET(sockets[s].host,&read)) epoll_seen[s]=__atomic_load_n(&sockets[s].arrivals,__ATOMIC_ACQUIRE);
+        pthread_mutex_unlock(&socket_lock);
+        if (ready<=0) return 0;
+    }
     int32_t count=0;
     pthread_mutex_lock(&socket_lock);
     for (int i=0;i<MAX_WATCHES && count<max;++i) {
@@ -879,9 +927,12 @@ static ABI int32_t epoll_wait(int32_t epoll,EpollEvent *events,int32_t max,int32
 /* Fibers (libSceFiber): guest code switching between its own execution contexts on one thread. On Windows
  * each guest fiber is a Win32 fiber: SwitchToFiber keeps the thread's stack bounds in its TEB right, which
  * exception dispatch needs (the GPU layer's page tracking faults on every thread; a stack outside those
- * bounds ends the process without a word). The fiber runs on a stack of its own with room for host code,
- * not on the game's context memory, which is only recorded. The game's OrbisFiber (256 bytes) keeps
- * upstream shadPS4's layout, with the host fiber where shadPS4 keeps its context pointer. */
+ * bounds ends the process without a word). On Linux each guest fiber is a POSIX ucontext: swapcontext
+ * saves and restores the registers and the stack pointer, and the fiber keeps running on the same thread,
+ * so its TLS, signal state and the GPU layer's page tracking stay as they are. The fiber runs on a stack
+ * of its own with room for host code, not on the game's context memory, which is only recorded. The
+ * game's OrbisFiber (256 bytes) keeps upstream shadPS4's layout, with the host fiber where shadPS4 keeps
+ * its context pointer. */
 #define FIBER_NULL ((int32_t)0x80590001)
 #define FIBER_ALIGNMENT ((int32_t)0x80590002)
 #define FIBER_RANGE ((int32_t)0x80590003)
@@ -916,11 +967,19 @@ typedef struct {
 } FiberInfo;
 struct HostFiber {
     GuestFiber *guest;
+#ifdef _WIN32
     void *native;      /* the Win32 fiber */
     void *return_to;   /* the thread's own fiber that ran it, for sceFiberReturnToThread */
+#else
+    ucontext_t context; /* where the fiber is when it is not running */
+    void *stack;        /* its stack (the game's context memory is only recorded) */
+#endif
     uint64_t arg_on_run, arg_on_return;
 };
 static __thread HostFiber *current_fiber;
+#ifndef _WIN32
+static __thread ucontext_t fiber_thread_context; /* where the thread is when its fiber runs */
+#endif
 static int fiber_valid(const GuestFiber *f) {
     return f->magic_start==FIBER_SIGNATURE0 && f->magic_end==FIBER_SIGNATURE1 && f->host;
 }
@@ -939,6 +998,40 @@ static void WINAPI fiber_start(void *param) {
     fflush(stderr);
     _Exit(23);
 }
+#else
+/* The thread that runs it has set current_fiber just before the first swapcontext. */
+static void fiber_start(void) {
+    HostFiber *f=current_fiber;
+    f->guest->entry(f->guest->arg_on_initialize,f->arg_on_run);
+    /* An entry must end with sceFiberReturnToThread or a switch; returning has nowhere to go. */
+    fprintf(stderr,"STOP: fiber '%s' returned from its entry function\n",f->guest->name);
+    fflush(stderr);
+    _Exit(23);
+}
+#endif
+#ifndef _WIN32
+/* GCC's -Wclobbered calls the locals around a returns-twice getcontext clobbered, although control
+ * comes back to the same point and none of them is written between the two returns. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wclobbered"
+static int fiber_prepare(HostFiber *host,uint64_t size_context) {
+    /* The game's context size plus room for host code (the runtime, the GPU layer, glibc). The stack
+     * grows down from the top of this block; malloc's 16-byte alignment is what makecontext wants. */
+    const size_t stack_size=((size_t)size_context+2*1024*1024+15)&~(size_t)15;
+    host->stack=malloc(stack_size);
+    if (!host->stack) return 0;
+    if (getcontext(&host->context)) {
+        free(host->stack);
+        host->stack=NULL;
+        return 0;
+    }
+    host->context.uc_stack.ss_sp=host->stack;
+    host->context.uc_stack.ss_size=stack_size;
+    host->context.uc_link=NULL; /* the entry never returns: fiber_start stops the process */
+    makecontext(&host->context,fiber_start,0);
+    return 1;
+}
+#pragma GCC diagnostic pop
 #endif
 static ABI int32_t fiber_init(GuestFiber *fiber,const char *name,FiberEntry entry,uint64_t arg_on_initialize,
                               void *addr_context,uint64_t size_context,const uint32_t *opt,uint32_t build_version) {
@@ -947,13 +1040,16 @@ static ABI int32_t fiber_init(GuestFiber *fiber,const char *name,FiberEntry entr
     if ((uintptr_t)fiber&7 || (uintptr_t)addr_context&15) return FIBER_ALIGNMENT;
     if (opt && *opt!=FIBER_OPT_SIGNATURE) return FIBER_INVALID;
     if (addr_context && size_context<512) return FIBER_RANGE;
-#ifdef _WIN32
     HostFiber *host=calloc(1,sizeof(*host));
     if (!host) return FIBER_RANGE;
     host->guest=fiber;
+#ifdef _WIN32
     /* The game's context size plus room for host code (the runtime, the GPU layer, Windows). */
     host->native=CreateFiberEx(0,(SIZE_T)size_context+2*1024*1024,FIBER_FLAG_FLOAT_SWITCH,fiber_start,host);
     if (!host->native) { free(host); return FIBER_RANGE; }
+#else
+    if (!fiber_prepare(host,size_context)) { free(host); return FIBER_RANGE; }
+#endif
     memset(fiber,0,sizeof(*fiber));
     fiber->magic_start=FIBER_SIGNATURE0;
     fiber->magic_end=FIBER_SIGNATURE1;
@@ -967,11 +1063,6 @@ static ABI int32_t fiber_init(GuestFiber *fiber,const char *name,FiberEntry entr
     fiber->context_start=addr_context;
     fiber->context_end=addr_context ? (uint8_t *)addr_context+size_context : NULL;
     return ORBIS_OK;
-#else
-    (void)arg_on_initialize;
-    fputs("STOP: fibers are implemented on Windows only\n",stderr);
-    exit(21);
-#endif
 }
 static ABI int32_t fiber_finalize(GuestFiber *fiber) {
     if (!fiber) return FIBER_NULL;
@@ -980,6 +1071,8 @@ static ABI int32_t fiber_finalize(GuestFiber *fiber) {
     if (fiber->state!=FIBER_IDLE) return FIBER_STATE;
 #ifdef _WIN32
     DeleteFiber(fiber->host->native);
+#else
+    free(fiber->host->stack);
 #endif
     free(fiber->host);
     fiber->host=NULL;
@@ -1009,8 +1102,21 @@ static ABI int32_t fiber_run(GuestFiber *fiber,uint64_t arg_on_run_to,uint64_t *
     if (arg_on_return) *arg_on_return=f->arg_on_return;
     return ORBIS_OK;
 #else
-    (void)arg_on_run_to; (void)arg_on_return;
-    return FIBER_PERMISSION;
+    HostFiber *f=fiber->host;
+    f->arg_on_run=arg_on_run_to;
+    fiber->state=FIBER_RUN;
+    current_fiber=f;
+    if (getcontext(&fiber_thread_context)) {
+        current_fiber=NULL;
+        fiber->state=FIBER_IDLE;
+        return FIBER_PERMISSION;
+    }
+    swapcontext(&fiber_thread_context,&f->context);
+    /* Back from sceFiberReturnToThread. */
+    current_fiber=NULL;
+    fiber->state=FIBER_IDLE;
+    if (arg_on_return) *arg_on_return=f->arg_on_return;
+    return ORBIS_OK;
 #endif
 }
 /* From a fiber: back to the thread that ran it; returns when a thread runs the fiber again. */
@@ -1024,8 +1130,11 @@ static ABI int32_t fiber_return_to_thread(uint64_t arg_on_return,uint64_t *arg_o
     if (arg_on_run) *arg_on_run=f->arg_on_run;
     return ORBIS_OK;
 #else
-    (void)arg_on_return; (void)arg_on_run;
-    return FIBER_PERMISSION;
+    f->arg_on_return=arg_on_return;
+    swapcontext(&f->context,&fiber_thread_context);
+    /* Run again (fiber_run set current_fiber and the argument on that thread). */
+    if (arg_on_run) *arg_on_run=f->arg_on_run;
+    return ORBIS_OK;
 #endif
 }
 static ABI int32_t fiber_get_self(GuestFiber **fiber) {

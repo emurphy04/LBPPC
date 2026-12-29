@@ -40,7 +40,8 @@ TEST_SWITCHES = ('LBPPC_GPU_CLOCK_MHZ', 'LBPPC_MOTION_SENSORS', 'LBPPC_PIPELINE_
                  'LBPPC_PRESENT_PACE', 'LBPPC_FLIP_NOW', 'LBPPC_SIGNIN_FAIL_OFFLINE', 'LBPPC_60FPS_ONLINE',
                  'LBPPC_MOUSE_FREECAM_OFFLINE_ONLY', 'LBPPC_MOUSE_ONLINE', 'LBPPC_TELEPORT_ONLINE', 'LBPPC_GAME_SETTINGS',
                  'LBPPC_SHADER_LIST', 'LBPPC_TEST_RELAY_ONLY', 'LBPPC_TEST_P2P_LOSS', 'LBPPC_FLUID_CPU',
-                 'LBPPC_60FPS_FLUID')
+                 'LBPPC_60FPS_FLUID', 'LBPPC_LAVA_FIX', 'LBPPC_EPOLL_DESTROY', 'LBPPC_EPOLL_WAKE',
+                 'LBPPC_INPUT_WAIT', 'LBPPC_INPUT_WAIT_MS', 'LBPPC_HTTP_BACKOFF', 'LBPPC_HTTP_REUSE')
 
 
 def secret_switch(name):
@@ -421,13 +422,6 @@ def main(argv):
         except OSError as error:
             print(f'Settings: lbp3.ini not imported: {error}', flush=True)
     env = dict(os.environ)
-    # rcpps/rsqrtps/dpps computed exactly offline too (LBPPC_EXACT_MATH, probe.c), as online, on CPUs other than
-    # AMD's: their approximations differ between CPU makers, and the game was made on the PS4's AMD one. On an Intel
-    # CPU the story's intro cutscene (c01_intro) stopped for good after Newton's line cs01_100: a scripted step that
-    # never came. LBPPC_EXACT_MATH=0 turns it off, =1 on whatever the CPU.
-    cpu = f"{os.environ.get('PROCESSOR_IDENTIFIER', '')} {platform.processor()} {cpu_info().get('vendor_id', '')}"
-    if 'AuthenticAMD' not in cpu and 'AMD' not in cpu.split():
-        env.setdefault('LBPPC_EXACT_MATH', '1')
     # Where link_modules.py put spu.prx (out/link.json): the 60 fps code from LittleBigPlanet 3 PC names spu.prx addresses
     # of its own link order, made module-relative with this (runtime_lbp3_60fps.c SPUADDR, docs/merge/CLASH.md).
     try:
@@ -514,7 +508,8 @@ def main(argv):
     # for LBP3 for speed: the game rewrites the few small linear images it reads back (64x32 and 64x512 targets) every
     # frame, so each write waited for the GPU's copy (about 200 ms a second of the game's main thread in Needlepoint
     # Peaks). Photos, Pod thumbnails and icons keep their own readback (LBP3_F111_CAPTURE), which is on only without
-    # this one. BB_READBACK_LINEAR=1 brings linear readbacks back, for images of every size.
+    # this one, and the fire and gas simulation's grids are read back while it runs (IsLiveFluidGrid).
+    # BB_READBACK_LINEAR=1 brings linear readbacks back, for images of every size.
     env.setdefault('BB_READBACK_LINEAR', '0')
     # LBPPC_TOGGLES=1 (Debug page: "Optimization switches", off by default): optimizations switched off while the
     # game runs, by writing their mask (gpu/shim/bbport_toggles.h, src/runtime_memory.c) to user/toggles.txt; read 4
