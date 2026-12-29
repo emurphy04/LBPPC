@@ -596,7 +596,7 @@ void PipelineCache::CreateDriverCache() {
     }};
 }
 
-void PipelineCache::SaveDriverCache() {
+void PipelineCache::SaveDriverCache() try {
     std::scoped_lock lock{driver_cache_mutex};
     const u32 changes = driver_cache_changes.exchange(0);
     auto [result, data] = instance.GetDevice().getPipelineCacheData(*pipeline_cache);
@@ -625,6 +625,10 @@ void PipelineCache::SaveDriverCache() {
         return;
     }
     LOG_INFO(Render_Vulkan, "Driver pipeline cache saved ({} KiB)", data.size() >> 10);
+} catch (const std::bad_alloc&) {
+    // lbppc (#115): Windows is out of memory. The cache only saves time at the next start: the saver tries again.
+    ++driver_cache_changes;
+    std::printf("Driver pipeline cache: not saved, out of memory\n");
 }
 
 // bbport: shader/pipeline compile time on the GPU thread, reported by BB_FRAME_STATS.
