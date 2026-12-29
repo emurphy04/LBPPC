@@ -2159,6 +2159,34 @@ static void frame_skip_install(void) {
     if (!net_hook_call(s,FRAME_SKIP_SITE,FRAME_KEEP,(void *)frame_skip_hook))
         printf("Online: frames skipped during a load are not decoded (unexpected game code)\n");
 }
+/* lbppc: online co-op, the friend who loads into the host's Pod but never gets a Sackboy (#112). Before a local player
+ * may enter an online game the game asks sceNpCheckPlus about them, one question at a time (players object: +0x148
+ * waiting, +0x14c the user), and only the step that asked reads the answer (0x354770). After a co-op game it also asks
+ * about user 0, a player slot with nobody in it. A join begun before that answer is read never reads it, and the
+ * joining player waits behind it for ever. A question about nobody who is entering is finished here first. */
+enum { PLAYERS_ENTER_SITE=0x35591e, PLAYERS_ENTER=0x3532c0, PLUS_CHECK=0x354770, PLAYER_SLOTS=7 };
+static ABI uint64_t (*players_enter)(uint64_t,uint64_t,uint64_t,uint64_t);
+static ABI uint64_t (*plus_check)(uint64_t,uint64_t);
+static ABI uint64_t players_enter_hook(uint64_t players,uint64_t wanted,uint64_t present,uint64_t entered) {
+    const unsigned char *p=(const unsigned char *)(uintptr_t)players;
+    if (p[0x148]) {
+        const uint32_t user=*(const uint32_t *)(p+0x14c);
+        int entering=0;
+        for (int i=0;i<PLAYER_SLOTS;++i) entering|=((wanted&~present)>>i&1) && *(const uint32_t *)(p+0xb0+i*0x18)==user;
+        if (!entering) plus_check(players,user);
+    }
+    return players_enter(players,wanted,present,entered);
+}
+static void players_enter_install(void) {
+    const char *online=getenv("BB_ONLINE");
+    if (!online || online[0]!='1') return;
+    unsigned char *s=near_image_alloc();
+    if (!s) return;
+    players_enter=(ABI uint64_t (*)(uint64_t,uint64_t,uint64_t,uint64_t))(uintptr_t)(image+PLAYERS_ENTER);
+    plus_check=(ABI uint64_t (*)(uint64_t,uint64_t))(uintptr_t)(image+PLUS_CHECK);
+    if (!net_hook_call(s,PLAYERS_ENTER_SITE,PLAYERS_ENTER,(void *)players_enter_hook))
+        printf("Online: a join can wait for ever for its player (unexpected game code)\n");
+}
 /* lbppc: online play runs both players' worlds in lockstep and compares them ("The game diverged"). rcpps and rsqrtps
  * are approximations whose results differ between CPU makers, harmless on a console where every machine is alike:
  * online, each site in the game and its spu.prx (exact_math_sites.inc, CUSA00473 1.28; checked first, else nothing
@@ -3884,6 +3912,7 @@ int main(int argc, char **argv) {
     friend_log_install();
     net_log_install();
     frame_skip_install();
+    players_enter_install();
     level_limits_install();
     lbp2_log_install();
     guards_install();

@@ -559,12 +559,13 @@ bool DropPeerNetInfoResultLocked(OrbisNpSignalingContextId ctx_id, s32 req_or_co
 }
 
 static void StageBasicCallbackLocked(const NpSignalingContext& ctx, s32 ctx_id, s32 conn_id,
-                                     s32 event_type, s32 event_data) {
+                                     s32 event_type, s32 event_data,
+                                     std::chrono::steady_clock::time_point not_before = {}) {
     if (!ctx.callback) {
         return;
     }
     QueuedDispatch dispatch;
-    dispatch.fire_at = std::chrono::steady_clock::now();
+    dispatch.fire_at = std::max(std::chrono::steady_clock::now(), not_before);
     dispatch.delay_ms = 0;
     dispatch.ctx_id = ctx_id;
     dispatch.conn_id = conn_id;
@@ -594,7 +595,8 @@ void DispatchConnectionEvent(s32 conn_id, s32 event_type, s32 event_data) {
     const auto ctx_it = NpHandler::GetInstance().GetSignalingState().contexts.find(owner_ctx);
     if (ctx_it != NpHandler::GetInstance().GetSignalingState().contexts.end() &&
         ctx_it->second.active) {
-        StageBasicCallbackLocked(ctx_it->second, owner_ctx, conn_id, event_type, event_data);
+        StageBasicCallbackLocked(ctx_it->second, owner_ctx, conn_id, event_type, event_data,
+                                 conn_it->second.events_from);
     }
 }
 

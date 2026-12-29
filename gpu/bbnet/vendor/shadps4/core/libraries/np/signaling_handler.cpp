@@ -1608,6 +1608,13 @@ s32 ActivateSig1(NpSignaling::OrbisNpSignalingContextId ctx_id, const OrbisNpId&
             queue_activation = !was_locally_activated;
         }
 
+        // lbppc: LBP3 marks the peer "activating" after sceNpSignalingActivateConnection returns (0x377b20), and its
+        // event callback marks it "established" (0x3778d0). With the peer already connected, ESTABLISHED could get in
+        // first and be overwritten: the host then dropped everything the joining player sent.
+        // shortcut: 100 ms, too short if the calling thread stalls longer; then hold until its next signaling call.
+        NpHandler::GetInstance().GetSignalingState().connections[conn_id].events_from =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+
         NpHandler::GetInstance().GetSignalingState().npid_to_conn[lookup_key] = conn_id;
         if (created_new) {
             queue_activation = true;

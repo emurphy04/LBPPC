@@ -177,6 +177,9 @@ struct ConnectionInfo {
     bool peer_activated_fired = false;
     bool mutual_fired = false;
     bool dead_fired = false;
+
+    // lbppc: no event of this connection reaches the game before this time (ActivateSig1).
+    std::chrono::steady_clock::time_point events_from{};
 };
 
 struct NpSignalingContext {
