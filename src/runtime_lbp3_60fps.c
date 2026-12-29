@@ -1845,7 +1845,7 @@ enum { FL_SYS_CALL = 0x42de1d, FL_SYS_FN = 0x451f60, FL_COUNT = 0x133d1bc, FL_OF
        FL_OFF_PREV = 0x133d1c8, FL_TABLE = 0x133b470, FL_TABLE_PREV = 0x133b4c0, FL_TABLE_N = 5, FL_TABLE_STRIDE = 0xa0000,
        FL_GAS_ALLOC = 0x200000, FL_LABEL_INDEX = 0x133d1b8, FL_LABELS = 0x1202ba0, FL_LABEL_FIRST = 0x4e, FL_ALLOC_FN = 0x414b00,
        FL_TLS_SEL = 0x10cc078, FL_TLS_RING = 0x10cc1f0, FL_ALLOCATORS = 0x10cc200, FL_ALLOC_RESERVE = 0xbb800,
-       FL_MAX_COUNT = 0x4000 };
+       FL_MAX_COUNT = 0x4000, FL_PARTICLE_CALL = 0x362e9, FL_PARTICLE_FN = 0x99d30 };
 static int fl_on;
 static uint32_t fl_last_ret;
 static int fl_have_ret;
@@ -1950,6 +1950,13 @@ static ABI uint32_t fl_system_call(void) {
     if (fl_copied) fl_rehome();               /* the 2nd and later extra frames */
     return fl_last_ret;
 }
+/* The game's GPU particles (the emitters at 0x1192720), whose compute job the fluid system also issues (0x451da8 -> 0x99450).
+ * Their frame counter ([+0x3b4], stepped at 0x362e9 by every scene draw) is what the job writes to its label, and the draw makes
+ * the GPU wait for the label to reach it (0x99c50). An extra frame issues no job, so it leaves the counter alone and draws
+ * the last real frame's particles; stepping it made the GPU wait for ever (the freeze at the Ziggurat, #137). */
+static ABI void fl_particle_tick(uint64_t emitters) {
+    if (!(call_phase && *call_phase == 1)) ((ABI void (*)(uint64_t))GADDR(FL_PARTICLE_FN))(emitters);
+}
 /* After an extra frame's pass. */
 static void fl_after_extra(void) {
     if (fl_on && fl_noted) fl_take_copy();
@@ -1958,6 +1965,7 @@ static void fl_after_extra(void) {
 static int fl_code_ok(void) {
     static const struct { uint32_t at; uint8_t n; uint8_t b[7]; } want[] = {
         {0x42de1d, 5, {0xe8, 0x3e, 0x41, 0x02, 0x00}},              /* call 0x451f60 */
+        {0x0362e9, 5, {0xe8, 0x42, 0x3a, 0x06, 0x00}},              /* call 0x99d30 */
         {0x451d5c, 7, {0x48, 0x8d, 0x05, 0x55, 0xb4, 0xee, 0x00}},  /* lea rax, [0x133d1b8] */
         {0x451d68, 5, {0xe8, 0xa3, 0xba, 0xc0, 0xff}},              /* call 0x5d810 */
         {0x451d74, 5, {0xbf, 0x01, 0x00, 0x00, 0x00}},              /* mov edi, 1 */
@@ -12114,7 +12122,8 @@ void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
         unsigned char *c = blk + 0xec00;
         c[0] = 0xff; c[1] = 0x25; const int32_t r0 = 0; memcpy(c + 2, &r0, 4);
         const uint64_t w = (uint64_t)(uintptr_t)fl_system_call; memcpy(c + 6, &w, 8);
-        fl_on = fl_code_ok() && retarget_call(FL_SYS_CALL, c);
+        memcpy(c + 16, c, 6); const uint64_t pw = (uint64_t)(uintptr_t)fl_particle_tick; memcpy(c + 22, &pw, 8);
+        fl_on = fl_code_ok() && retarget_call(FL_PARTICLE_CALL, c + 16) && retarget_call(FL_SYS_CALL, c);
         printf("LBP3 60fps: FLUID60: %s%c", fl_on ? "the fire, gas and smoke step once per pass; extra frames draw a copy of the last real frame's (LBPPC_60FPS_FLUID=0 off)"
                                                     : "code not as expected: off", 10);
     }
