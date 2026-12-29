@@ -40,6 +40,7 @@
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/lbppc_async_downloads.h"
+#include "video_core/renderer_vulkan/lbppc_fluid_cpu.h"
 #include "video_core/renderer_vulkan/vk_wait_diagnostics.h"
 #include "video_core/texture_cache/aliasing.h"
 #include "video_core/texture_cache/host_compatibility.h"
@@ -74,8 +75,6 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
                 stale_readbacks ? "; CPU reads use the previous frame's copy" : "");
     std::printf("GPU: F111 photo/thumbnail capture readback %s (LBP3_F111_CAPTURE)\n",
                 capture_readbacks && !readback_linear_images ? "on" : "off");
-    std::printf("GPU: fire and smoke wind field readback %s (LBPPC_WIND_READBACK)\n",
-                volume_readbacks || readback_linear_images ? "on" : "off");
 
     u32 max_samplers = instance.GetMaxSamplerAllocationCount();
     trigger_gc_samplers = max_samplers * 3 / 4;
@@ -2743,6 +2742,20 @@ static bool F111NoteTexture(const VideoCore::Image& image) {
     return true;
 }
 
+/// lbppc: the 64x32x16 grids LBP3's fire and gas simulation reads on the CPU every step: the velocity volume it adds
+/// to the fluid (spu.prx +0xc7c0) and two 8-bit grids drawn as 64x512. Copied back also with BB_READBACK_LINEAR=0:
+/// without it the simulation reads old bytes there and the fire and gas blow about at random. Only while it runs
+/// (FluidCpu::Active): the game also draws and rewrites them in levels without it, and each write waits for the copy.
+static bool IsLiveFluidGrid(const ImageInfo& info) {
+    if (info.props.is_tiled || info.size.width != 64) {
+        return false;
+    }
+    const bool grid = info.props.is_volume
+                          ? info.size.height == 32 && info.size.depth == 16 && info.num_bits == 32
+                          : info.size.height == 512 && info.num_bits == 8;
+    return grid && Vulkan::FluidCpu::Active();
+}
+
 ImageView& TextureCache::FindTexture(ImageId image_id, const ImageDesc& desc, ViewMemo* memo,
                                      bool refresh) {
     Image& image = slot_images[image_id];
@@ -2797,14 +2810,9 @@ ImageView& TextureCache::FindTexture(ImageId image_id, const ImageDesc& desc, Vi
         image.flags |= ImageFlagBits::GpuModified;
         image.MarkGpuWritten();
         F111NoteLinear(image, 'S');
-        // lbppc (#43, fire and smoke blown sideways): a linear volume a compute shader writes is there for the CPU:
-        // LBP3's fluid simulation takes its wind field (64x32x16) from one every step. It comes back also with
-        // linear readbacks off (run.py: BB_READBACK_LINEAR=0); without it the simulation read whatever bytes the
-        // memory held before, as a strong wind that never changed.
-        const bool cpu_volume = volume_readbacks && image.info.props.is_volume && !image.info.props.is_tiled;
-        if ((cpu_volume ||
-             (readback_linear_images && (!image.info.props.is_tiled || image.info.size.width <= 8))) &&
-            ReadbackSizeOk(image.info) &&
+        if ((IsLiveFluidGrid(image.info) ||
+             (readback_linear_images && (!image.info.props.is_tiled || image.info.size.width <= 8) &&
+              ReadbackSizeOk(image.info))) &&
             image.info.guest_address != 0) {
             std::unique_lock lk{download_images_mutex};
             download_images.emplace(image_id);
@@ -3047,8 +3055,9 @@ ImageView& TextureCache::FindRenderTarget(ImageId image_id, const ImageDesc& des
         const bool capture = !image.info.props.is_tiled && image.info.size.width >= 128 && image.info.size.height >= 64;
         f111_trace_textures.store(capture ? 4 : 0, std::memory_order_relaxed);
     }
-    if (readback_linear_images && (!image.info.props.is_tiled || image.info.size.width <= 8) &&
-        ReadbackSizeOk(image.info)) {
+    if (IsLiveFluidGrid(image.info) ||
+        (readback_linear_images && (!image.info.props.is_tiled || image.info.size.width <= 8) &&
+         ReadbackSizeOk(image.info))) {
         std::unique_lock lk{download_images_mutex};
         download_images.emplace(image_id);
     } else if (capture_readbacks && !image.info.props.is_tiled && !image.info.props.is_depth &&

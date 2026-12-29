@@ -644,12 +644,6 @@ private:
         const char* value = std::getenv("LBP3_F111_CAPTURE");
         return !value || value[0] != '0';
     }();
-    /// lbppc (#43): linear volumes written by compute (the fluid simulation's wind field) go back to guest memory
-    /// also when linear image readbacks are off. LBPPC_WIND_READBACK=0: off.
-    const bool volume_readbacks = [] {
-        const char* value = std::getenv("LBPPC_WIND_READBACK");
-        return !value || value[0] != '0';
-    }();
     u64 capture_downloads = 0;
 public:
     /// lbp3 F111 THUMBWAIT: the image the last capture copy sampled (the game's picture source).
