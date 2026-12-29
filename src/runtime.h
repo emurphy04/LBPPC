@@ -122,6 +122,8 @@ int runtime_lbp3_fault_context(char *out, size_t size);
 /* Fault report: game blocks freed lately (FREERING) that contain addr, with their guest callers; 0 = none, -1 = the ring is off. */
 int runtime_lbp3_free_lookup(uint64_t addr, char *out, size_t size);
 const char *runtime_thread_name(void);
+/* lbppc: sceNetEpollDestroy: the epoll's sockets are no longer watched (runtime_extra.c). */
+void runtime_epoll_destroyed(int32_t epoll);
 /* LBP3_60FPS_PROBE: which memory the extra frame writes and who writes it (runtime_lbp3_probe.c). */
 void lbp3_probe_init(unsigned char *image, uint64_t size);
 int lbp3_probe_before_mid(void);

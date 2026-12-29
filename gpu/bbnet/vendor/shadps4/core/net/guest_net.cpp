@@ -6,6 +6,7 @@
 #include <atomic>
 #include <bit>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -1462,6 +1463,20 @@ NetResult EpollControl(s32 eid, EpollOp op, s32 socket_id, u32 events, u32 flags
     return EpollControlOn(g_objects.Get<GuestEpoll>(eid), op, socket_id, events, flags, data);
 }
 
+// lbppc: a datagram that came while this thread was not waiting wakes its next wait, and one that came during the
+// wait wakes it even when another thread has read it first (both ways it reports EPOLLIN; a read then finds nothing).
+// LittleBigPlanet 3's main loop and its network thread read the same P2P socket, and whichever reads a packet passes
+// it on inside the game; the network thread learns of it only by being woken. Without this, the input frame the main
+// loop sends itself could wait for the end of the network thread's 33 ms wait and miss its step (a stop, then two
+// steps later; runtime_extra.c has the same for offline). LBPPC_EPOLL_WAKE=0: off.
+static bool EpollWakeOn() {
+    static const bool on = [] {
+        const char* v = std::getenv("LBPPC_EPOLL_WAKE");
+        return !(v && v[0] == '0');
+    }();
+    return on;
+}
+
 // Also used by SocketSelect.
 static NetResult EpollWaitOn(const std::shared_ptr<GuestEpoll>& ep, std::span<GuestEpollEvent> out,
                              s64 timeout_us) {
@@ -1500,6 +1515,40 @@ static NetResult EpollWaitOn(const std::shared_ptr<GuestEpoll>& ep, std::span<Gu
             }
         }
     } unregister{*ep, me};
+    // lbppc: EpollWakeOn's note. seen: per thread, the arrivals of each P2P datagram socket at its last wait.
+    struct Watched {
+        s32 id;
+        u32 generation;
+        u64 arrivals;
+    };
+    std::vector<Watched> watched;
+    thread_local std::unordered_map<u64, u64> seen;
+    const auto seen_key = [](s32 id, u32 generation) {
+        return (static_cast<u64>(generation) << 32) | static_cast<u32>(id);
+    };
+    if (timeout_us != 0 && EpollWakeOn()) {
+        size_t n = 0;
+        std::scoped_lock lock{ep->mutex};
+        for (const auto& [id, reg] : ep->regs) {
+            if (!reg.p2p || reg.external || (reg.events & Host::EvIn) == 0) {
+                continue;
+            }
+            const auto s = g_objects.Get<GuestSocket>(id);
+            if (!s || s->generation != reg.generation || !s->p2p_dgram) {
+                continue;
+            }
+            const u64 arrivals = s->p2p_dgram->Arrivals();
+            const auto it = seen.find(seen_key(id, reg.generation));
+            if (it != seen.end() && it->second != arrivals && n < out.size()) {
+                out[n++] = {Host::EvIn, id, reg.data};
+            }
+            seen[seen_key(id, reg.generation)] = arrivals;
+            watched.push_back({id, reg.generation, arrivals});
+        }
+        if (n > 0) {
+            return NetResult::Ok(static_cast<s64>(n));
+        }
+    }
     // Called with ep->mutex held.
     const auto add_hangups = [&](size_t n) {
         auto& hups = ep->pending_hups;
@@ -1573,6 +1622,18 @@ static NetResult EpollWaitOn(const std::shared_ptr<GuestEpoll>& ep, std::span<Gu
                         continue;
                     }
                     events = s->P2PEvents() & (it->second.events | Host::EvErr | Host::EvHup);
+                    if (s->p2p_dgram && !watched.empty() && (it->second.events & Host::EvIn) != 0) {
+                        // lbppc: EpollWakeOn's note.
+                        const u64 arrivals = s->p2p_dgram->Arrivals();
+                        for (const Watched& w : watched) {
+                            if (w.id == socket_id && w.generation == generation && w.arrivals != arrivals) {
+                                events |= Host::EvIn;
+                            }
+                        }
+                        if ((events & Host::EvIn) != 0) {
+                            seen[seen_key(socket_id, generation)] = arrivals;
+                        }
+                    }
                 }
                 if (!it->second.external && (events & (Host::EvErr | Host::EvHup)) != 0) {
                     events = (events & ~static_cast<u32>(Host::EvErr | Host::EvHup)) |
