@@ -25,6 +25,7 @@ artifact hashes — are in [linux-testing.md](linux-testing.md).
 | Linux packaging | The AppImage freezes the Qt launcher, bundles PySide6-Essentials, exports a `wayland;xcb` platform fallback and no longer collects the dynamic loader as a library. |
 | Docker build | `packaging/linux/Dockerfile` reproduces the Ubuntu 24.04 CI toolchain so anyone can build the game and the AppImage from source on Linux. |
 | Shader recompiler | `LineLoop` primitives are handled in the shader compiler and Vulkan topology mapping, so the painting screen's **Advanced Colour** picker no longer traps the emulator. |
+| Fire, smoke and lava | Lava and coal no longer drop out of the extra frames, the fire simulation's wind field comes back from the GPU, and the in-game menu has fire sliders with calmer defaults. See [fire-and-lava.md](fire-and-lava.md). |
 | i18n | The Qt launcher's texts are included in `python3 launcher/i18n.py --extract`. |
 | Windows | The Tk launcher keeps its previous behavior; only the shared code and the `VERSION` constant moved out of it. |
 

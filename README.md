@@ -12,7 +12,8 @@ shut down.
 1.28. You need your own copy and its 1.28 update, extracted to folders on your PC.
 
 [Download and guide](https://lbppc.com/download) · [Discord](https://discord.gg/YqfBQCU4vc) ·
-[Release notes](docs/releases/0.2.1.md)
+[Release notes](docs/releases/0.2.1.md) ·
+[Linux release notes](docs/releases/0.2.1-linux.md)
 
 ## What you get
 
@@ -46,6 +47,8 @@ shut down.
 - **An in-game menu** (Insert, L3 + R3 on a controller, or PC Settings in the pause menu): frame rate, display,
   controls, stats, trophies and capture, without leaving the game.
 - **Alt+Enter** switches between a window and fullscreen while you play.
+- **Fire sliders** (in-game menu, Display > Fire and wind): set how tall, fast, thick and bright flames are. See
+  [docs/fire-and-lava.md](docs/fire-and-lava.md).
 
 ## Getting started
 
