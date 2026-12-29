@@ -1735,6 +1735,7 @@ static DWORD WINAPI gas_float_thread(void *unused) {
         unsigned char *settings=*(unsigned char *volatile *)(image+0x132d9e8);
         if (settings) *(volatile float *)(settings+0x328)=*(volatile float *)(settings+0x32c)=0.15f;
     }
+    return 0; /* never reached; GCC asks for it */
 }
 static void guards_install(void) {
     CloseHandle(CreateThread(NULL,0,gas_float_thread,NULL,0,NULL));
