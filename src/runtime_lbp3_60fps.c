@@ -7805,6 +7805,31 @@ static int fr_pass(void) { /* once per pass: 1 = this pass presents once (a cap 
     if (fr_low_acc >= 1.0 - 1e-9) { fr_low_acc -= 1.0; return 1; }
     return 0;
 }
+/* lbppc: a button press belongs to the real frame only (#104). The game tells a new press by comparing the pad's
+ * buttons with the ones before (0x4ba000: held at pad+0x50, not at +0xa0). The extra pass replays the players render
+ * (0x42b760), which also runs the Popit's tools (0x6eb316), with the press still new: a sticker was placed once more
+ * per extra frame, 2 a press at 60 and 4 at 120. For the extra pass the game's own 0x4b6d80 (what it calls in a pass
+ * without an input step) marks the buttons as seen; the real frame then gets the "before" state back. */
+enum { G_PAD_SEEN = 0x4b6d80, GAME_PLAYERS = 0x3c0, GAME_PLAYER_COUNT = 0x3c8, PLAYER_SIZE = 0x13f0, PLAYER_PAD = 0x13e0 };
+static const struct { uint32_t at, size; } pad_before[] = {{0xa0, 0x44}, {0x240, 0x14}, {0x260, 0x2ca}, {0x530, 2}}; /* all that 0x4b6d80 writes */
+static void pads_seen(uint64_t game, int extra) {
+    static unsigned char saved[4][0x532];
+    static uint64_t pads[4];
+    if (extra) {
+        const uint32_t n = RD32(game + GAME_PLAYER_COUNT);
+        for (uint32_t i = 0; i < 4; ++i) {
+            pads[i] = i < n ? RD64(RD64(game + GAME_PLAYERS) + (uint64_t)i * PLAYER_SIZE + PLAYER_PAD) : 0;
+            if (!pads[i]) continue;
+            for (size_t k = 0; k < sizeof(pad_before) / sizeof(pad_before[0]); ++k)
+                memcpy(saved[i] + pad_before[k].at, (const void *)(uintptr_t)(pads[i] + pad_before[k].at), pad_before[k].size);
+            ((PtrFn)GADDR(G_PAD_SEEN))(pads[i]);
+        }
+    } else for (uint32_t i = 0; i < 4; ++i) {
+        if (!pads[i]) continue;
+        for (size_t k = 0; k < sizeof(pad_before) / sizeof(pad_before[0]); ++k)
+            memcpy((void *)(uintptr_t)(pads[i] + pad_before[k].at), saved[i] + pad_before[k].at, pad_before[k].size);
+    }
+}
 static ABI int lbp3_render_prep_hook(uint64_t game, float alpha) {
     const PrepFn prep = (PrepFn)GADDR(G_RENDER_PREP);
     cam_watch_arm();
@@ -8009,7 +8034,9 @@ static ABI int lbp3_render_prep_hook(uint64_t game, float alpha) {
     lbp3_mouse_extra(1); /* R18b: Popit cursor at the half step */
     f87_sample(0);
     vr_ex_start = now_ms(); /* lbp3: F94 */
+    pads_seen(game, 1);
     run_mid(game, alpha, objects, t0);
+    pads_seen(game, 0);
     fl_after_extra(); /* lbppc: FLUID60 */
     if (vr_on) { /* main thread per extra, without the flip's wait */
         const double fl = ps_t[3] - ps_t[2];
