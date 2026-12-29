@@ -1,4 +1,5 @@
 #include <cassert>
+#include "video_core/amdgpu/lbppc_cp_watch.h"
 #include "video_core/renderer_vulkan/vk_wait_diagnostics.h"
 
 int main() {
@@ -15,4 +16,17 @@ int main() {
     unsigned calls = 0;
     for (const auto& row : rows) calls += row.calls;
     assert(calls == 100);
+
+    // The submit gate's release (Liverpool::IsStuck): only a queue long in a wait the guest must end counts.
+    using namespace LbppcCpWatch;
+    assert(!WaitedFor(1, 50, ~0ull));
+    Begin(1, Kind::WaitRegMem, 1, 0, 0, 0, 3);
+    const u64 start = slots[1].start_ns;
+    assert(!WaitedFor(1, 50, start + 49) && WaitedFor(1, 50, start + 50));
+    assert(!WaitedFor(1, 50, start - 1));
+    End(1);
+    assert(!WaitedFor(1, 50, start + 50));
+    Begin(1, Kind::VoLabel, 1, 0, 0, 0, 3);
+    assert(!WaitedFor(1, 50, slots[1].start_ns + 50));
+    assert(!WaitedFor(NumSlots, 50, ~0ull));
 }

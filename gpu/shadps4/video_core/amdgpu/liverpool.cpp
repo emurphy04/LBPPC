@@ -199,6 +199,7 @@ void Liverpool::Process(std::stop_token stoken) {
         VideoCore::StartCapture();
 
         curr_qid = -1;
+        u32 stuck_turns = 0;
 
         while (num_submits || num_commands) {
             LbppcCpWatch::Beat();
@@ -227,6 +228,20 @@ void Liverpool::Process(std::stop_token stoken) {
                 --num_submits;
                 std::scoped_lock lock2{submit_mutex};
                 submit_cv.notify_all();
+            }
+
+            // lbppc (#135, #137): stuck for the submit gate (IsStuck)? The label waited for may be one the
+            // recording threads have yet to write (a slow pipeline compile): finish those, then every queue
+            // tests its wait once more.
+            if (const u64 now = LbppcCpWatch::NowNs(); !IsStuck(now)) {
+                stuck_turns = 0;
+            } else if (stuck_turns++ == 0) {
+                if (rasterizer) {
+                    rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonSubmissionEnd);
+                    rasterizer->WaitDeferredSignals();
+                }
+            } else if (stuck_turns > num_mapped_queues + 1) {
+                settled_ns.store(now, std::memory_order_release);
             }
         }
 

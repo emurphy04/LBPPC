@@ -101,10 +101,10 @@ static void ResetSubmissionLock(Platform::InterruptId irq) {
 
 // lbppc (freeze, LbppcCpWatch): LBPPC_SUBMIT_GATE_TIMEOUT_MS=<ms> (default 0 = off): a guest call held at the
 // submit gate (sceGnmSubmitDone found the GPU busy) goes on after that long, with a log line. The gate is this
-// emulator's, not the PS4's (a PS4 submit and doorbell never wait for the GPU to go idle); it guards nothing
-// here but the copied command buffers of BB_COPY_GPU_BUFFERS (off by default), so with those on the timeout
-// is refused. A wait that cannot end (the GPU's remaining work waits on something only the held guest thread
-// would do after this call) becomes one late submit instead of a frozen game.
+// emulator's, not the PS4's (a PS4 submit and doorbell never wait for the GPU to go idle); it guards the
+// objects the game frees once it takes the GPU for idle, and the copied command buffers of BB_COPY_GPU_BUFFERS
+// (off by default), so with those on the timeout is refused. A wait that cannot end is released without it
+// (WaitGpuIdle).
 static u32 SubmitGateTimeoutMs() {
     static const u32 ms = [] {
         const char* env = std::getenv("LBPPC_SUBMIT_GATE_TIMEOUT_MS");
@@ -131,19 +131,31 @@ static void WaitGpuIdle(LbppcCpWatch::GateCaller caller = LbppcCpWatch::GateCall
     const u64 start = Lbp3Stats::enabled ? Lbp3Stats::SteadyNs() : 0;
     LbppcCpWatch::gate_wait_caller.store(static_cast<u32>(caller), std::memory_order_relaxed);
     LbppcCpWatch::gate_wait_start_ns.store(LbppcCpWatch::NowNs(), std::memory_order_relaxed);
-    if (const u32 timeout_ms = SubmitGateTimeoutMs()) {
-        if (!cv_lock.wait_for(lock, std::chrono::milliseconds(timeout_ms),
-                              [] { return submission_lock == 0; })) {
-            const u64 n = LbppcCpWatch::gate_timeouts.fetch_add(1, std::memory_order_relaxed) + 1;
-            if (n <= 20 || n % 100 == 0) {
-                std::printf("Submit gate: held %u ms in call %u (1 Submit, 2 SubmitAndFlip, 3 SubmitDone, "
-                            "4 DingDong); released (%llu so far)\n",
-                            timeout_ms, static_cast<u32>(caller), static_cast<unsigned long long>(n));
-                std::fflush(stdout);
-            }
+    // lbppc (#135, #137): a late compute job rings its doorbell (sceGnmDingDong) after sceGnmSubmitDone closed the
+    // gate, and the graphics stream waits for that job's result: neither moves, a frozen game. So a held call goes
+    // on once every queue with work has been stuck in a wait for 50 ms. Any call, not only doorbells: the queues can
+    // also wait for the thread held in another one. Not without that check: the game frees objects the GPU still
+    // writes to when it takes the GPU for idle (Liverpool::Process, work_retired). Never with BB_COPY_GPU_BUFFERS:
+    // the next submit would overwrite the buffers in use.
+    const u32 timeout_ms = SubmitGateTimeoutMs();
+    const auto held_from = std::chrono::steady_clock::now();
+    while (!cv_lock.wait_for(lock, std::chrono::milliseconds(5), [] { return submission_lock == 0; })) {
+        const auto held_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 std::chrono::steady_clock::now() - held_from)
+                                 .count();
+        const bool stuck = !EmulatorSettings.IsCopyGpuBuffers() && liverpool->IsStuck();
+        if (!stuck && !(timeout_ms && held_ms >= timeout_ms)) {
+            continue;
         }
-    } else {
-        cv_lock.wait(lock, [] { return submission_lock == 0; });
+        const u64 n = LbppcCpWatch::gate_timeouts.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 20 || n % 100 == 0) {
+            std::printf("Submit gate: held %lld ms in call %u (1 Submit, 2 SubmitAndFlip, 3 SubmitDone, "
+                        "4 DingDong); released (%llu so far)\n",
+                        static_cast<long long>(held_ms), static_cast<u32>(caller),
+                        static_cast<unsigned long long>(n));
+            std::fflush(stdout);
+        }
+        break;
     }
     LbppcCpWatch::gate_wait_start_ns.store(0, std::memory_order_relaxed);
     if (start) {

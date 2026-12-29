@@ -127,6 +127,26 @@ public:
         return num_submits == 0 && (work_retired || !use_retired);
     }
 
+    /// lbppc: every queue with work has been in one wait for 50 ms, and still was after the command thread
+    /// finished this emulator's own late work (settled_ns): only the guest can move them on.
+    bool IsStuck() {
+        return IsStuck(settled_ns.load(std::memory_order_acquire));
+    }
+    bool IsStuck(u64 now) {
+        bool any = false;
+        for (u32 q = 0; q < NumTotalQueues; ++q) {
+            std::scoped_lock lock{mapped_queues[q].m_access};
+            if (mapped_queues[q].submits.empty()) {
+                continue;
+            }
+            if (!LbppcCpWatch::WaitedFor(q, 50'000'000, now)) {
+                return false;
+            }
+            any = true;
+        }
+        return any;
+    }
+
     void SetVoPort(Libraries::VideoOut::VideoOutPort* port) {
         vo_port = port;
     }
@@ -293,6 +313,7 @@ private:
     std::atomic<bool> work_retired{true};
     /// lbp3 F43: steady ns of the guest's SubmitDone being handled (0 = none pending).
     std::atomic<u64> submit_done_ns{0};
+    std::atomic<u64> settled_ns{0}; ///< lbppc: IsStuck held at this time with no label write pending here
     static u64 SubmitDoneStamp() noexcept;
     std::atomic<u32> num_commands{};
     std::atomic<bool> submit_done{};

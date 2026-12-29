@@ -68,6 +68,18 @@ inline void End(u32 queue) {
     }
 }
 
+/// Whether the queue has waited at least `ns` for one thing another thread must do (a VideoOut label comes with
+/// the next flip by itself).
+inline bool WaitedFor(u32 queue, u64 ns, u64 now) {
+    if (queue >= NumSlots) {
+        return false;
+    }
+    const auto& s = slots[queue];
+    const u64 start = s.start_ns.load(std::memory_order_acquire);
+    return start != 0 && s.kind.load(std::memory_order_relaxed) != static_cast<u32>(Kind::VoLabel) &&
+           now >= start + ns;
+}
+
 /// Clears the queue's slot when the scope ends (a wait inside a coroutine: the object lives in its frame).
 struct Scope {
     u32 queue;
@@ -108,7 +120,7 @@ enum class GateCaller : u32 { None = 0, Submit = 1, SubmitAndFlip = 2, SubmitDon
 inline std::atomic<u64> gate_wait_start_ns{0}; ///< a guest thread waits in the gate since (0: none)
 inline std::atomic<u32> gate_wait_caller{0};
 inline std::atomic<u64> gate_set_ns{0};        ///< the gate was last closed (SubmitDone, GPU busy)
-inline std::atomic<u64> gate_timeouts{0};      ///< LBPPC_SUBMIT_GATE_TIMEOUT_MS releases
+inline std::atomic<u64> gate_timeouts{0};      ///< calls let through (stuck GPU, LBPPC_SUBMIT_GATE_TIMEOUT_MS)
 
 /// Guest side: threads waiting for a command the command thread runs (SendCommand<true>, e.g. write faults).
 inline std::atomic<u32> command_waiters{0};
