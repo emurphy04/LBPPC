@@ -45,6 +45,9 @@ enum {
     G_POPPET_MODE = 0x7c6ec0,    /* GetPoppetMode(player number) -> poppet state +0x20 */
     G_POPPET_SUBMODE = 0x7c6f40, /* GetPoppetSubMode(player number) -> poppet state +0x24 */
     G_PLAYER_THING = 0x2471f0,   /* (world, player number) -> player thing */
+    D_ONLINE_ID = 0x130d8b0,     /* this PC's online id (16 bytes; "OfflinePlayer" offline) */
+    PLAYERS = 0x3c0, PLAYER_COUNT = 0x3c8, PLAYER_SIZE = 0x13f0, /* the world's player list: everybody in the session */
+    PLAYER_ONLINE_ID = 0xa0, PLAYER_NUMBER = 0x108, /* the number the functions above take */
     POPPET_POS = 0x200, /* cursor position (x, y, z); +0xa10 is the drawn matrix row, rebuilt from it */
 };
 enum { PS_CROSS = 0x4000, PS_SQUARE = 0x8000, PS_CIRCLE = 0x2000, PS_TRIANGLE = 0x1000, PS_UP = 0x10, PS_DOWN = 0x40 };
@@ -103,6 +106,30 @@ static uint64_t first_sane(uint64_t n, int depth) {
     if (sane_poppet(RD64(n + 0x28))) return RD64(n + 0x28);
     return first_sane(RD64(n + 0x10), depth + 1);
 }
+/* lbppc: player 1 of this PC. Online the numbers count through everybody: 0 is the host, so a guest's mouse followed the
+ * host's Popit and never their own (Create: nothing a guest held moved). Ours is the lowest number with our online id.
+ * With somebody on another PC in the world (shared), a held thing is moved by the left stick only: every PC moves it from
+ * everybody's sticks, so a speed set here alone put it in one place here and in another there, and the game's own check did
+ * not notice. The empty cursor is different: its owner sends where it is. */
+static int own_player, players_here, shared, session_online;
+static void find_own_player(uint64_t world) {
+    own_player = 0; players_here = 1; shared = 0;
+    if (!rd_ok(world + PLAYERS, 12)) return;
+    const uint64_t list = RD64(world + PLAYERS);
+    const uint32_t count = RD32(world + PLAYER_COUNT);
+    if (!count || count > 16 || !rd_ok(list, (uint64_t)count * PLAYER_SIZE)) return;
+    players_here = (int)count;
+    uint32_t lowest = UINT32_MAX;
+    int others = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint64_t player = list + (uint64_t)i * PLAYER_SIZE;
+        const uint32_t number = RD32(player + PLAYER_NUMBER);
+        if (memcmp((const void *)(uintptr_t)(player + PLAYER_ONLINE_ID), img + D_ONLINE_ID, 16)) others = 1;
+        else if (number < lowest) lowest = number;
+    }
+    shared = session_online && others;
+    if (lowest != UINT32_MAX) own_player = (int)lowest;
+}
 static uint64_t poppet_for(uint64_t key, uint64_t *found_key) {
     const uint64_t head = RD64(img + D_POPPET_MAP + 8);
     if (!rd_ok(head, 0x30)) return 0;
@@ -113,7 +140,7 @@ static uint64_t poppet_for(uint64_t key, uint64_t *found_key) {
         n = k < key ? RD64(n + 0x10) : RD64(n);
     }
     *found_key = 0;
-    return first_sane(RD64(head + 8), 0);
+    return players_here > 1 ? 0 : first_sane(RD64(head + 8), 0); /* with others in the world it could be theirs */
 }
 
 /* The poppet the mode getter uses (0x7c6ec0): the player thing's part selected as the guest code does (bit 6 of
@@ -186,7 +213,7 @@ static uint32_t buttons_from(const Lbp3MouseInput *in) {
  * own speed, snapping and camera edge pan). The mouse target is reached by steering the left stick: deflection
  * proportional to the remaining error on screen (full at 12 % of the screen), lifted to past the game's dead zone,
  * zero inside a few pixels. (Round 1 used the touchpad, but while holding the touchpad also scales / rotates.) */
-volatile int runtime_mouse_stick_active, runtime_mouse_stick_x, runtime_mouse_stick_y; /* runtime_pad.c, player 1 */
+extern volatile int runtime_mouse_stick_active, runtime_mouse_stick_x, runtime_mouse_stick_y; /* runtime_pad.c, player 1 */
 
 /* R18c: while steering, the poppet speed settings (*0x13b2250: +0x50 MinSpeedFraction, +0x54 AccelTime, +0x58 CursorSpeed,
  * +0x5c PaintSpeed, +0x60 VertexSpeed, +0x64 TranslateSpeed; reflected at 0xc44a20, read by the stick-velocity code
@@ -226,7 +253,7 @@ static void stick_drive(const float *pos, const float *wpn) {
     const float ex = ms.tx - pos[0], ey = ms.ty - pos[1];
     const float nx = ex / wpn[0], ny = ey / wpn[1]; /* error in NDC units */
     const float an = fabsf(nx) > fabsf(ny) ? fabsf(nx) : fabsf(ny);
-    float *f = settings_fields();
+    float *f = shared ? NULL : settings_fields(); /* the speeds are this PC's: the other one would move it at the game's own */
     if (f && !sp.saved) { for (int i = 0; i < 6; ++i) sp.orig[i] = f[2 + i]; sp.saved = 1; }
     /* what arrived this pass belongs to the command LAT passes ago: learn world units per speed unit from it */
     const float mvx = pos[0] - sp.last_p[0], mvy = pos[1] - sp.last_p[1];
@@ -768,7 +795,7 @@ void lbp3_mouse_before_sim(unsigned char *image, uint64_t game) {
            * offline only. */
             const char *npid = getenv("BB_SHADNET_NPID"), *flag = getenv("BB_ONLINE"), *deny = getenv("LBPPC_MOUSE_ONLINE");
             const char *offline_only = getenv("LBPPC_MOUSE_FREECAM_OFFLINE_ONLY");
-            const int session_online = (npid && *npid) || (flag && flag[0] == '1');
+            session_online = (npid && *npid) || (flag && flag[0] == '1');
             if (!off && session_online && ((deny && deny[0] == '0') || (offline_only && offline_only[0] == '1'))) {
                 off = 1;
                 printf("LBP3: MOUSE offline only (LBPPC_MOUSE_ONLINE=0 or LBPPC_MOUSE_FREECAM_OFFLINE_ONLY=1)\n");
@@ -810,10 +837,11 @@ void lbp3_mouse_before_sim(unsigned char *image, uint64_t game) {
     int mode = -1, sub = -1;
     uint64_t thing = 0, pop = 0, keyed = 0, maybe = 0;
     if (world && rd_ok(world, 8)) {
-        thing = ((ThingFn)(uintptr_t)(image + G_PLAYER_THING))(world, 0);
+        find_own_player(world);
+        thing = ((ThingFn)(uintptr_t)(image + G_PLAYER_THING))(world, own_player);
         if (thing) {
-            mode = ((ModeFn)(uintptr_t)(image + G_POPPET_MODE))(0);
-            sub = ((ModeFn)(uintptr_t)(image + G_POPPET_SUBMODE))(0);
+            mode = ((ModeFn)(uintptr_t)(image + G_POPPET_MODE))(own_player);
+            sub = ((ModeFn)(uintptr_t)(image + G_POPPET_SUBMODE))(own_player);
             pop = poppet_of_thing(thing);
             keyed = 2;
             if (!pop || !sane_poppet(pop)) { maybe = pop; pop = poppet_for(thing, &keyed); }
@@ -850,8 +878,8 @@ void lbp3_mouse_before_sim(unsigned char *image, uint64_t game) {
     lbp3gpu_mouse_want_relative(cursor);
     if (dbg && ms_now() - ms.log_ms > 500) {
         ms.log_ms = ms_now();
-        printf("MOUSEDBG mode %d sub %d thing %llx keyed %d (part poppet %llx) poppet %llx pos %.1f %.1f %.1f in en %d cap %d inside %d focus %d rel %d "
-               "uv %.3f %.3f btn %x steps %u moved %u writes %u lost %u\n", mode, sub, (unsigned long long)thing, (int)keyed, (unsigned long long)maybe, (unsigned long long)pop,
+        printf("MOUSEDBG player %d of %d%s mode %d sub %d thing %llx keyed %d (part poppet %llx) poppet %llx pos %.1f %.1f %.1f in en %d cap %d inside %d focus %d rel %d "
+               "uv %.3f %.3f btn %x steps %u moved %u writes %u lost %u\n", own_player, players_here, shared ? " shared" : "", mode, sub, (unsigned long long)thing, (int)keyed, (unsigned long long)maybe, (unsigned long long)pop,
                pos ? pos[0] : 0.0f, pos ? pos[1] : 0.0f, pos ? pos[2] : 0.0f, in.enabled, in.captured, in.inside, in.focus,
                in.relative, in.u, in.v, in.buttons, ms.steps, ms.moved, ms.writes, ms.lost);
     }
@@ -1036,7 +1064,7 @@ void lbp3_mouse_before_sim(unsigned char *image, uint64_t game) {
         }
         /* Holding something (mode 1): the held-thing controller's target (ctl+0x280, mirrored at
          * [[ctl+0x160]+0x20]+0x110) is what the hold logic places the thing at (minus the grab offset); move it. */
-        if (hold_direct) {
+        if (hold_direct && !shared) {
             const uint64_t ctl = cursor_controller(pop);
             float *t0 = ctl && rd_ok(ctl + 0x280, 16) ? (float *)(uintptr_t)(ctl + 0x280) : NULL;
             if (t0 && finite4(t0)) {
@@ -1098,7 +1126,7 @@ void lbp3_mouse_before_sim(unsigned char *image, uint64_t game) {
         wpn[1] = (q[2][1] - q[0][1]) / 0.1f;
         if (!isfinite(wpn[0]) || !isfinite(wpn[1]) || fabsf(wpn[0]) < 1e-3f || fabsf(wpn[1]) < 1e-3f) { touch_release(); return; }
     }
-    if (hold_stick) { stick_drive(pos, wpn); return; } /* round-3 behaviour (LBP3_MOUSE_HOLDSTICK=1) */
+    if (hold_stick || shared) { stick_drive(pos, wpn); return; } /* round-3 behaviour (LBP3_MOUSE_HOLDSTICK=1); online, see shared */
     float cpos[4] = {pos[0], pos[1], pos[2], 1.0f};
     {   /* while drawing, +0x200 alternates with the stroke anchor between passes: the held-thing controller's point
          * (what 0x6ec010 takes the cursor from) is the brush itself */
