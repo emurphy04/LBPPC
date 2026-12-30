@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -951,15 +952,24 @@ static void RefuseAsset(std::string_view hash, const std::vector<u8>& body, cons
 
 // lbppc (#111): after the game server refuses a request over its rate limit (429), the game asks again at once, many
 // times a second, and the refusals keep the limit going. While refused, requests wait their turn here: the next one
-// after a pause (2 s, then 4, 8, 16, at most 30, or the reply's Retry-After up to 60), then one a second until the
-// server answers again. LBPPC_HTTP_BACKOFF=0 sends them as before.
+// after a pause (2 s, then 4, 8, 16, at most 30, or the reply's Retry-After up to 5 minutes), then one a second until
+// the server answers again. LBPPC_HTTP_BACKOFF=0 sends them as before.
+// Each server has its own pause, so a limit on the game server doesn't hold up the friends list or an invite, and so
+// do its room updates (/match): the game sends bursts of them when a friend joins, and the server counts them apart.
 struct ServerPace {
-    std::mutex m;
     bool limited = false;
     int pause_s = 0;
     std::chrono::steady_clock::time_point next{};
 };
-static ServerPace g_pace;
+static std::mutex g_pace_mutex;
+static std::map<std::string, ServerPace> g_pace;
+
+static bool PathEndsWith(const std::string& path, std::string_view tail);
+
+static std::string PaceKey(const SendRequestPlan& plan) {
+    const std::string path = plan.path.substr(0, plan.path.find('?'));
+    return plan.host + (PathEndsWith(path, "/match") ? "/match" : "");
+}
 
 static bool PaceOn() {
     static const bool on = [] {
@@ -970,18 +980,19 @@ static bool PaceOn() {
 }
 
 // Waits for this request's turn while the server is limiting; false when it was aborted or the game is closing.
-static bool WaitForServerTurn(const std::shared_ptr<HttpRequest>& req) {
+static bool WaitForServerTurn(const std::shared_ptr<HttpRequest>& req, const SendRequestPlan& plan) {
     if (!PaceOn()) {
         return true;
     }
     std::chrono::steady_clock::time_point turn;
     {
-        std::lock_guard<std::mutex> lock(g_pace.m);
-        if (!g_pace.limited) {
+        std::lock_guard<std::mutex> lock(g_pace_mutex);
+        ServerPace& pace = g_pace[PaceKey(plan)];
+        if (!pace.limited) {
             return true;
         }
-        turn = std::max(std::chrono::steady_clock::now(), g_pace.next);
-        g_pace.next = turn + std::chrono::seconds(1);
+        turn = std::max(std::chrono::steady_clock::now(), pace.next);
+        pace.next = turn + std::chrono::seconds(1);
     }
     while (std::chrono::steady_clock::now() < turn) {
         {
@@ -995,40 +1006,44 @@ static bool WaitForServerTurn(const std::shared_ptr<HttpRequest>& req) {
     return true;
 }
 
-static void NoteServerReply(const HttpResponse& res, bool transport_ok) {
+static void NoteServerReply(const SendRequestPlan& plan, const HttpResponse& res, bool transport_ok) {
     if (!PaceOn() || !transport_ok) {
         return;
     }
-    std::lock_guard<std::mutex> lock(g_pace.m);
+    const std::string key = PaceKey(plan);
+    std::lock_guard<std::mutex> lock(g_pace_mutex);
+    ServerPace& pace = g_pace[key];
     if (res.status_code != 429) {
-        if (g_pace.limited) {
-            std::printf("Online: the game server answers again; requests go out as usual\n");
+        if (pace.limited) {
+            std::printf("Online: %s answers again; requests go out as usual\n", key.c_str());
             std::fflush(stdout);
         }
-        g_pace.limited = false;
-        g_pace.pause_s = 0;
+        pace.limited = false;
+        pace.pause_s = 0;
         return;
     }
-    g_pace.pause_s = g_pace.pause_s ? std::min(g_pace.pause_s * 2, 30) : 2;
-    int pause = g_pace.pause_s;
+    pace.pause_s = pace.pause_s ? std::min(pace.pause_s * 2, 30) : 2;
+    int pause = pace.pause_s;
+    int asked = 0;
     std::string headers = res.all_headers_blob;
     std::transform(headers.begin(), headers.end(), headers.begin(),
                    [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
     if (const auto at = headers.find("\nretry-after:"); at != std::string::npos) {
-        const int asked = std::atoi(headers.c_str() + at + 13);
+        asked = std::atoi(headers.c_str() + at + 13);
         if (asked > pause) {
-            pause = std::min(asked, 60);
+            pause = std::min(asked, 300);
         }
     }
     const auto after = std::chrono::steady_clock::now() + std::chrono::seconds(pause);
-    if (after > g_pace.next) {
-        g_pace.next = after;
+    if (after > pace.next) {
+        pace.next = after;
     }
-    if (!g_pace.limited || pause >= 8) {
-        std::printf("Online: the game server is limiting requests; the next one waits %d s\n", pause);
+    if (!pace.limited || pause >= 8) {
+        std::printf("Online: %s is limiting requests (it asked for %d s); the next one waits %d s\n", key.c_str(), asked,
+                    pause);
         std::fflush(stdout);
     }
-    g_pace.limited = true;
+    pace.limited = true;
 }
 
 // lbppc: the game often asks the game server for the same thing twice in a row: a player's profile
@@ -2371,7 +2386,7 @@ int PS4_SYSV_ABI sceHttpSendRequest(int reqId, const void* postData, u64 size) {
         } else if (const std::string key = ReuseKey(plan);
                    !key.empty() && ReuseRecentReply(key, local_res, success_event_bits)) {
             LOG_INFO(Lib_Http, "reqId={} answered with the same request's reply from a moment ago", reqId);
-        } else if (!WaitForServerTurn(req_ptr)) {
+        } else if (!WaitForServerTurn(req_ptr, plan)) {
             std::lock_guard<std::mutex> lock(g_state.m_mutex);
             LOG_INFO(Lib_Http, "reqId={} not sent: aborted while waiting for the server's limit", reqId);
             req_ptr->cv.notify_all();
@@ -2381,7 +2396,7 @@ int PS4_SYSV_ABI sceHttpSendRequest(int reqId, const void* postData, u64 size) {
                 ForgetRecentReplies();
             }
             worker_errno = RunRealHttpRequest(plan, local_res, success_event_bits);
-            NoteServerReply(local_res, worker_errno == 0);
+            NoteServerReply(plan, local_res, worker_errno == 0);
             // lbppc diagnostics: LBPPC_HTTP_TRACE=1 prints each request's headers and its reply's headers
             // and body (hex for binary bodies) to stderr.
             AnswerGoneEndpoint(plan, local_res);
