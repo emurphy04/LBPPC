@@ -613,7 +613,7 @@ static int camera_mid(const Mat16 *a, const Mat16 *b, float t, Mat16 *out) {
  * interpolation (pre_pass = obj_pass then); mid: what the extra frame showed (mid_pass). */
 /* PLAYERFIX (F32): m_prev = the m before (p2_ok: of the pass before m's), pred_pass = last real frame whose B differed
  * from the sync state A (a predicted mover), delayed_pass = last real frame that showed it halfway (m_prev -> m). */
-typedef struct { uint64_t key; uint32_t pass, pre_pass, mid_pass, pred_pass, delayed_pass, p2_ok, moved_pass, p3_ok, alt, ahold, comp_pass, comp_ok; Mat16 comp; Mat16 m, pre, mid, m_prev; float mp2[3], a1[3], a0[3]; float sp_off[2], sp_graw[2]; uint32_t sp_gpass; uint8_t sp_in, sp_out, sp_on, sp_act; uint8_t sjoin; uint32_t sjoin_pass; Mat16 sj_a; } PrevPos; /* sp_*: F89a SYNCPATH */
+typedef struct { uint64_t key; uint32_t pass, pre_pass, mid_pass, pred_pass, delayed_pass, p2_ok, moved_pass, p3_ok, alt, ahold, comp_pass, comp_ok; Mat16 comp; Mat16 m, pre, mid, m_prev; float mp2[3], a1[3], a0[3]; float sp_off[2], sp_graw[2]; uint32_t sp_gpass; uint8_t sp_in, sp_out, sp_on, sp_act; uint8_t sjoin, sj_moved, sj_wrong; uint32_t sjoin_pass; Mat16 sj_a; } PrevPos; /* sp_*: F89a SYNCPATH */
 /* ALTPRED (F62c, LBP3_60FPS_ALTPRED=0/1, default 1 with PLAYERFIX): predicted movers whose shown state alternates every
  * pass (Create material brushes other than the square: the game moves them every other pass and the local prediction adds
  * the next 2-pass step only on the move pass, so the predicted state goes +2s, -s, +2s, -s ...). PLAYERFIX's real frames
@@ -669,11 +669,11 @@ static int sync_path = 1, sp_dbg; /* lbp3: F89a SYNCPATH default on (Seth OK 202
  * to F89a SYNCPATH and F62f ALTPRED). Each of those shows the thing at another time (PLAYERFIX r = 1/N of a pass later than the plain path with
  * a full prediction, ALTPRED half a pass earlier), so entering and leaving stalled it for a present and then jumped it forward (60: half a pass,
  * N = 4: a quarter, plus the sub-switches). Such a thing now stays on the plain path's time, on its sync state A: real frame A(n), extra
- * frames matrix_mid(A(n), A(n+1), extra_t). The local player and the Create brush keep PLAYERFIX. */
-static int sync_join = 1; static float sj_near = 300.0f; static unsigned sj_entered, sj_passes; static unsigned players_ppos(uint64_t game, uint64_t *out, unsigned max);
+ * frames matrix_mid(A(n), A(n+1), extra_t). The local player, what moves with him and the Create brush keep PLAYERFIX. */
+static int sync_join = 1; static unsigned sj_entered, sj_passes; static unsigned players_ppos(uint64_t game, uint64_t *out, unsigned max);
 static int sp_grab = 1; static float sp_grab_r = 12.0f, sp_grab_lag = 10.0f, sp_grab_k = 0.35f;
 static struct { unsigned on_passes, entered, left, grab; double err_on, err_off; unsigned n_on, n_off; float max_err; } spst; /* 5 s */
-enum { PFX_MAX = 256, PFX_STICKY = 30 };
+enum { PFX_MAX = 1024, PFX_STICKY = 30 }; /* PFX_MAX < LD_HASH */
 static struct { uint64_t p; Mat16 shown, real; } pfx_mod[PFX_MAX];
 static unsigned pfx_n;
 static int pass_has_mid; /* (defined with the adaptive fallback state) */
@@ -1091,6 +1091,12 @@ static void objects_record(uint64_t game) {
     if (!arr || n > 1000000) return;
     if (pose_track) pose_root_check();
     uint64_t sj_pl[8]; const unsigned sj_npl = sync_join ? players_ppos(game, sj_pl, 8) : 0; /* lbp3: F99: every local player's PPos (yellowheads) keeps PLAYERFIX */
+    float sj_step[8][3]; /* each player's own simulation step (his record is still the last pass's) */
+    for (unsigned k = 0; k < sj_npl; ++k) {
+        const PrevPos *e = prev_find(sj_pl[k]);
+        const float *pa = (const float *)(uintptr_t)(sj_pl[k] + PPOS_WORLD_A + 48);
+        for (int c = 0; c < 3; ++c) sj_step[k][c] = e && e->pass + 1 == obj_pass ? pa[c] - e->a1[c] : 0.0f;
+    }
     for (uint32_t i = 0; i < n; ++i) {
         const uint64_t p = RD64(arr + 8ull * i);
         if (!p) continue;
@@ -1150,21 +1156,27 @@ static void objects_record(uint64_t game) {
             const int pred_now = memcmp((const void *)(uintptr_t)(p + PPOS_WORLD_A), (const void *)(uintptr_t)(p + PPOS_WORLD_B), sizeof(Mat16)) != 0;
             int is_pl = p == lbp3_mouse_brush_ppos;
             for (unsigned k = 0; k < sj_npl; ++k) is_pl |= sj_pl[k] == p;
-            if (!was_pred && !is_pl) { /* only things away from every player: what a player carries, rides or touches (and things that
-                                        * travel with him, e.g. one 135 u above Sackboy at the Introduction spawn) keep PLAYERFIX's time */
-                const float *ta = (const float *)(uintptr_t)(p + PPOS_WORLD_A + 48);
-                is_pl = !sj_npl; /* players not known yet (level start): no join */
-                for (unsigned k = 0; k < sj_npl && !is_pl; ++k) {
-                    const float *pa = (const float *)(uintptr_t)(sj_pl[k] + PPOS_WORLD_A + 48);
-                    const float dd[3] = {ta[0] - pa[0], ta[1] - pa[1], ta[2] - pa[2]};
-                    is_pl = len3(dd) < sj_near;
-                }
+            const float da[3] = {ne->a1[0] - ne->a0[0], ne->a1[1] - ne->a0[1], ne->a1[2] - ne->a0[2]};
+            const float step = len3(da);
+            /* what a player rides, carries or pushes moves with him and keeps PLAYERFIX's time: all of it, however long (a train),
+             * but not what rushes past him */
+            int rides = 0;
+            for (unsigned k = 0; k < sj_npl && !rides; ++k) {
+                const float dv[3] = {da[0] - sj_step[k][0], da[1] - sj_step[k][1], da[2] - sj_step[k][2]};
+                rides = len3(dv) < 0.5f * step;
             }
-            if (!was_pred) {
-                const float da[3] = {ne->a1[0] - ne->a0[0], ne->a1[1] - ne->a0[1], ne->a1[2] - ne->a0[2]};
-                ne->sjoin = (uint8_t)(sync_join && pred_now && ne->p2_ok && len3(da) > 1.0f && len3(da) < obj_cut && !is_pl);
-                if (ne->sjoin) ++sj_entered;
-            } else if (is_pl) ne->sjoin = 0; /* (a player found only later, e.g. spawning while falling in) */
+            const int can = sync_join && sj_npl && pred_now && ne->p2_ok && step > 1.0f && step < obj_cut; /* (no players yet: level start) */
+            const int was_join = ne->sjoin;
+            if (is_pl) ne->sjoin = 0;
+            else if (!was_pred || (can && !ne->sj_moved)) { /* also what was predicted before it moved (spawned, or the level unpaused) */
+                ne->sjoin = (uint8_t)(can && !rides); ne->sj_wrong = 0;
+            } else if (can) { /* he got on or off: after 10 passes in a row (a bump lasts one or two). A thing left on the game's
+                               * prediction runs into what is not predicted and climbs it (upstream #148) */
+                ne->sj_wrong = ne->sjoin == rides ? (uint8_t)(ne->sj_wrong + 1) : 0;
+                if (ne->sj_wrong >= 10) { ne->sjoin = !rides; ne->sj_wrong = 0; }
+            }
+            if (can) ne->sj_moved = 1;
+            if (ne->sjoin && !was_join) ++sj_entered;
             if (ne->sjoin) memcpy(&ne->sj_a, (const void *)(uintptr_t)(p + PPOS_WORLD_A), sizeof(Mat16));
         }
         if (player_fix && memcmp((const void *)(uintptr_t)(p + PPOS_WORLD_A), (const void *)(uintptr_t)(p + PPOS_WORLD_B), sizeof(Mat16)))
@@ -5502,9 +5514,9 @@ static void lbp3_layer_set_body(uint64_t pp, const Mat16 *m, uint64_t a, uint64_
     }
     set(pp, m, a, frame);
 }
-enum { LD_HASH = 1024 };
+enum { LD_HASH = 2048 };
 static int16_t ld_hash[LD_HASH]; /* PLAYERFIX record index + 1 by PPos (open addressing), rebuilt per real #8 */
-static size_t ld_slot(uint64_t pp) { return (size_t)((pp >> 4) * 0x9e3779b97f4a7c15ull >> 54) & (LD_HASH - 1); }
+static size_t ld_slot(uint64_t pp) { return (size_t)((pp >> 4) * 0x9e3779b97f4a7c15ull >> 53) & (LD_HASH - 1); }
 static void layer_delay_before(uint64_t game) {
     ld_ncur = 0;
     const uint64_t w = world_of(game);
@@ -11676,7 +11688,6 @@ void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
     if ((v = getenv("LBP3_60FPS_ALTPRED")) && *v) alt_pred = atoi(v);
     if ((v = getenv("LBP3_60FPS_ALTROWS")) && *v) alt_rows = *v != '0'; /* lbp3: F97 */
     if ((v = getenv("LBP3_60FPS_SYNCJOIN")) && *v) sync_join = *v != '0'; /* lbp3: F99 */
-    if ((v = getenv("LBP3_60FPS_SYNCJOIN_NEAR")) && *v) sj_near = (float)atof(v); /* lbp3: F99: distance to a player (u) inside which nothing joins */
     if ((v = getenv("LBP3_60FPS_ALTDBG")) && *v) alt_dbg = *v != '0';
     if ((v = getenv("LBP3_60FPS_ALTTEST")) && *v) alt_test = atoi(v);
     bone_fix = test_mode == 23; /* F50: default on in mode 23 */
