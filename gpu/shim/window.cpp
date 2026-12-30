@@ -621,7 +621,9 @@ bool WindowSDL::PollEvents() {
                                                              : event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH);
             continue;
         }
-        if (!BbOverlay::KeyboardHasMouse(event)) {
+        // A release always arrives, or the button stays held in the game.
+        const bool keyboard_mouse = BbOverlay::KeyboardHasMouse(event); // asked each time: it clears its own flag
+        if (!keyboard_mouse || event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
             Lbp3Mouse::HandleEvent(window, event); // lbp3 (merge M-R6): observes only
         }
         if (BbOverlay::HandleEvent(event)) {
