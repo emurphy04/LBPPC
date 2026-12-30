@@ -232,6 +232,7 @@ static int cam_fix;                 /* CAMFIX: frontend cameras in even half ste
 static int ui60, ui_node_window, ui_nnodes, ui_nodes_mod, ui_nanims, ui_anims_mod, ui_ntails, ui_tails_mod; /* UI60 (F26), see lbp3_node_set_hook */
 static void ui_nodes_mid(int interpolate);
 static int ui_grow_set(uint64_t node, Mat16 *dst, const Mat16 *m); static void ui_grow_restore(void); /* lbppc: UIGROW */
+static void ui_script_mid(int interpolate); static void ui_script_restore(void); static void ui_script_drop(void); /* lbppc: UISCRIPT */
 static int ui_dialog; static unsigned dlg_recorded, dlg_blended, dlg_kept, dlg_cut; static void dlg_mid(float t); static void dlg_restore(void); static void dlg_end_pass(void); /* UIDIALOG (F48) */
 static void ui_nodes_restore(void);
 static unsigned ui_calls[2][3][2]; /* COMPDBG=2: [component, node anim][phase][in window] */
@@ -8820,6 +8821,7 @@ static int node_dbg, node_dbg_watch;
  * N presents the extras j would show (j+1)/N (needs the previous state kept for them, as for CAMFIX). */
 enum { G_NODE_SET = 0x634270 };
 static int ui60, ui_node_window;
+static int ui_script_mod; /* lbppc: UISCRIPT */
 typedef struct { uint64_t node, vt; Mat16 prev, now; int mod; } UiNode; /* vt: node vtable at the first set (freed/reused check, F28) */
 static UiNode ui_nodes[256];
 static int ui_nnodes, ui_nodes_mod;
@@ -8864,6 +8866,7 @@ static void ui_nodes_mid_body(int interpolate) {
     ui_anims_mid(interpolate);
     ui_tails_mid(interpolate);
     ui_comps_mid(interpolate);
+    ui_script_mid(interpolate); /* lbppc: UISCRIPT */
     ui_sps_mid(interpolate);
     ui_cur_mid(interpolate);
     if (!interpolate) { ui_nnodes = 0; return; }
@@ -8887,7 +8890,7 @@ static void ui_nodes_mid_body(int interpolate) {
         ++ui_node_mid;
     }
     if (!ui_nodes_mod) ui_nnodes = 0;
-    if (ui_anims_mod || ui_tails_mod || ui_comps_mod || ui_sps_mod || ui_cur_mod) ui_nodes_mod = 1; /* ui_nodes_restore also restores the animated states and tails */
+    if (ui_anims_mod || ui_tails_mod || ui_comps_mod || ui_script_mod || ui_sps_mod || ui_cur_mod) ui_nodes_mod = 1; /* ui_nodes_restore also restores the animated states and tails */
 }
 /* (c) animated gooey node state. The gooey tree update in the frontend update (0x584b55 -> 0x650e05 .. 0x638b17)
  * steps every node's animated state toward its target with 0x635c40(state, velocity, target, params) (only caller
@@ -9250,6 +9253,7 @@ static void ui_nodes_restore_body(void) {
     if (ui_anims_mod) ui_anims_restore(); else page_ease_real_restore();
     if (ui_tails_mod) ui_tails_restore();
     if (ui_comps_mod) ui_comps_restore();
+    if (ui_script_mod) ui_script_restore(); /* lbppc: UISCRIPT */
     if (ui_sps_mod) ui_sps_restore();
     if (ui_cur_mod) ui_cur_restore();
     for (int k = 0; k < ui_nnodes; ++k) {
@@ -9428,6 +9432,97 @@ static void ui_comps_restore(void) {
     }
     ui_ncomps = 0;
     ui_comps_mod = 0;
+}
+/* lbppc: UISCRIPT (LBP3_60FPS_UISCRIPT=0 off). The Pod computer's pages are drawn by a game script: its update function (0x6d81f0, called
+ * once per pass by the frontend update at 0x53ef64) steps where every card, title, badge and arrow is, its draw function (0x6d8250, called
+ * by every frame, also the extra ones) reads those places. So on the Community page the row of cards slid, came up and sank on real frames
+ * only: 30 fps at any frame rate. Everything the update function stores in the scripts' own variables goes through one function of the
+ * script interpreter (0x3d6ea0: instance, type, offset, source; calls 0x3cfe1b and 0x3cfeeb), which knows the type. During the update the
+ * number, vector and matrix variables are noted with their value from before the first store; after the frontend update they are set to
+ * lerp(before, after, fe_real_t) for the real frame, put back at 0xbc16 as every other UI60 value, and the extra frames of the next pass
+ * walk the same segment through the delay journal. The scripts' next update always starts from the game's own values.
+ * Shown as is: a variable of an instance that was not there in the last pass (a card just made), and a vector that jumps further than
+ * ui_script_cut (a card that leaves on one side is used again on the other side; cards are 600 units apart). */
+enum { UI_SCRIPT_CALL = 0x53ef64, G_UI_SCRIPT_UPDATE = 0x6d81f0, SCRIPT_STORE_CALL_A = 0x3cfe1b, SCRIPT_STORE_CALL_B = 0x3cfeeb, G_SCRIPT_STORE = 0x3d6ea0,
+       SCRIPT_F32 = 4, SCRIPT_V4 = 5, SCRIPT_M44 = 6, UI_SCRIPT_MAX = 8192 };
+typedef struct { uint64_t inst, data; uint32_t off; int n, mod; float prev[16], now[16]; } UiScriptVar;
+static UiScriptVar *ui_svars; static int ui_nsvars, ui_script = 1; static __thread int ui_script_window; /* scripts also run on other threads */
+static HSlot svar_hs[HS_SIZE]; static uint32_t svar_gen = 1;
+static uint64_t sinst_key[2][1024]; static uint32_t sinst_gen[2][1024], sinst_now = 2; /* instances the last updates stored to: [pass & 1] */
+static float ui_script_cut = 400.0f; static unsigned ui_script_blends, ui_script_jumps, ui_script_kept;
+static void sinst_add(uint64_t data) {
+    const int t = sinst_now & 1; uint32_t h = (uint32_t)((data >> 4) * 2654435761u) >> 22;
+    for (int k = 0; k < 1024; ++k, h = (h + 1) & 1023)
+        if (sinst_gen[t][h] != sinst_now || sinst_key[t][h] == data) { sinst_gen[t][h] = sinst_now; sinst_key[t][h] = data; return; }
+}
+static int sinst_was(uint64_t data) { /* the update of the last pass stored to it too */
+    const int t = (sinst_now - 1) & 1; uint32_t h = (uint32_t)((data >> 4) * 2654435761u) >> 22;
+    for (int k = 0; k < 1024 && sinst_gen[t][h] == sinst_now - 1; ++k, h = (h + 1) & 1023) if (sinst_key[t][h] == data) return 1;
+    return 0;
+}
+static int svar_find(uint64_t a, int add) { /* index of the variable at a, or -1 (add >= 0: it gets that index) */
+    uint32_t h = (uint32_t)((a >> 2) * 2654435761u) & (HS_SIZE - 1);
+    for (int n = 0; n < HS_SIZE && svar_hs[h].gen == svar_gen; ++n, h = (h + 1) & (HS_SIZE - 1)) if (svar_hs[h].key == a) return svar_hs[h].idx;
+    if (add >= 0) { svar_hs[h].key = a; svar_hs[h].gen = svar_gen; svar_hs[h].idx = add; }
+    return -1;
+}
+static ABI uint64_t lbp3_script_store_hook(uint64_t inst, uint32_t type, uint32_t off, uint64_t src) {
+    if (ui_script_window && type >= SCRIPT_F32 && type <= SCRIPT_M44) {
+        const int n = type == SCRIPT_F32 ? 1 : type == SCRIPT_V4 ? 4 : 16;
+        const uint64_t data = RD64(inst + 0x10);
+        if (data && (uint64_t)off + 4u * (unsigned)n <= RD32(inst + 0x18)) {
+            sinst_add(data);
+            if (memcmp((const void *)(uintptr_t)(data + off), (const void *)(uintptr_t)src, 4u * (size_t)n) && ui_nsvars < UI_SCRIPT_MAX && svar_find(data + off, ui_nsvars) < 0) {
+                UiScriptVar *e = &ui_svars[ui_nsvars++];
+                e->inst = inst; e->data = data; e->off = off; e->n = n; e->mod = 0;
+                memcpy(e->prev, (const void *)(uintptr_t)(data + off), 4u * (size_t)n);
+            }
+        }
+    }
+    return ((uint64_t (ABI *)(uint64_t, uint32_t, uint32_t, uint64_t))GADDR(G_SCRIPT_STORE))(inst, type, off, src);
+}
+static ABI void lbp3_ui_script_hook(uint64_t ui, uint32_t flag) {
+    ui_nsvars = 0; ++svar_gen; ++sinst_now;
+    ui_script_window = ui_script && ui60 && ui_node_window && !ui_script_mod;
+    ((void (ABI *)(uint64_t, uint32_t))GADDR(G_UI_SCRIPT_UPDATE))(ui, flag);
+    ui_script_window = 0;
+}
+static void ui_script_drop(void) { ui_nsvars = 0; ui_script_mod = ui_script_window = 0; sinst_now += 2; }
+static int ui_script_glides(const UiScriptVar *e) {
+    float d = 0;
+    for (int k = 0; k < e->n; ++k) if (!(fabsf(e->prev[k]) < 1e6f) || !(fabsf(e->now[k]) < 1e6f)) return 0;
+    if (e->n == 1) { d = fabsf(e->now[0] - e->prev[0]); return d < ui_script_cut && fabsf(d - 6.2831853f) > 0.35f; } /* not an angle that starts over */
+    const int at = e->n == 16 ? 12 : 0;
+    for (int k = at; k < at + 3; ++k) d += (e->now[k] - e->prev[k]) * (e->now[k] - e->prev[k]);
+    return d < ui_script_cut * ui_script_cut;
+}
+static void ui_script_mid(int interpolate) {
+    ui_script_mod = 0;
+    if (!interpolate) { ui_nsvars = 0; return; }
+    for (int i = 0; i < ui_nsvars; ++i) {
+        UiScriptVar *e = &ui_svars[i];
+        if (RD64(e->inst + 0x10) != e->data) continue; /* gone or used again since */
+        float *cur = (float *)(uintptr_t)(e->data + e->off);
+        memcpy(e->now, cur, 4u * (size_t)e->n);
+        if (!memcmp(e->now, e->prev, 4u * (size_t)e->n)) continue;
+        if (!sinst_was(e->data) || !ui_script_glides(e)) { ++ui_script_jumps; continue; }
+        for (int k = 0; k < e->n; ++k) cur[k] = e->prev[k] + (e->now[k] - e->prev[k]) * fe_real_t;
+        e->mod = 1; ui_script_mod = 1; ++ui_script_blends;
+    }
+}
+static void ui_script_restore(void) {
+    for (int i = 0; i < ui_nsvars; ++i) {
+        const UiScriptVar *e = &ui_svars[i];
+        if (!e->mod || RD64(e->inst + 0x10) != e->data) continue;
+        float *cur = (float *)(uintptr_t)(e->data + e->off);
+        for (int k = 0; k < e->n; ++k) {
+            const float mid = e->prev[k] + (e->now[k] - e->prev[k]) * fe_real_t;
+            if (memcmp(&cur[k], &mid, 4)) { ++ui_script_kept; continue; } /* the draw function stored to it: that wins */
+            cur[k] = e->now[k];
+            if (dj_on) dj_word(&cur[k], e->prev[k], e->now[k], e->inst + 0x10, e->data);
+        }
+    }
+    ui_nsvars = 0; ui_script_mod = 0;
 }
 /* UISPRING (F31; LBP3_60FPS_UISPRING=0/1, default 0 = work in progress). Scrolling inside the Popit menus (the cursor
  * highlight, item zoom, page slides) is driven by the gooey spring primitive 0x632a40(state, velocity, target, params)
@@ -10346,7 +10441,7 @@ static void f112_sub_restore(void) { /* 0xbc16: the game's value back (the next 
  * of that frame. */
 enum { UI_GROW_MAX = 8 };
 static int ui_grow = 1; static unsigned ui_grow_n;
-static struct { uint64_t node, vt; Mat16 prev, full, mid; uint32_t pass; int mod; } ui_grows[UI_GROW_MAX];
+static struct { uint64_t node, vt; Mat16 prev, now, full, mid; uint32_t pass; int mod; } ui_grows[UI_GROW_MAX];
 static int ui_grow_set(uint64_t node, Mat16 *dst, const Mat16 *m) { /* 1: the node's matrix is taken care of */
     if (!ui_grow || !call_phase || ui_node_window) return 0;
     if (*call_phase == 2) {
@@ -10362,13 +10457,14 @@ static int ui_grow_set(uint64_t node, Mat16 *dst, const Mat16 *m) { /* 1: the no
                 if (ui_grows[i].node == node) { s = i; break; }
                 if (ui_grows[i].pass < ui_grows[s].pass) s = i;
             }
-            ui_grows[s].node = node; ui_grows[s].vt = e->vt; ui_grows[s].prev = e->prev; ui_grows[s].pass = pose_pass; ui_grows[s].mod = 0;
+            ui_grows[s].node = node; ui_grows[s].vt = e->vt; ui_grows[s].prev = e->prev; ui_grows[s].now = e->now; ui_grows[s].pass = pose_pass; ui_grows[s].mod = 0;
             ++ui_grow_n;
             return 1;
         }
     } else if (*call_phase == 1 && delay_t < 1.0f) {
         for (int i = 0; i < UI_GROW_MAX; ++i) {
             if (ui_grows[i].node != node || ui_grows[i].pass + 1 != pose_pass || RD64(node) != ui_grows[i].vt || !mat_finite(m)) continue;
+            if (memcmp(m, &ui_grows[i].now, sizeof(Mat16))) return 0; /* lbppc: UISCRIPT: made from variables that are on the segment already */
             ui_grows[i].full = *m;
             ui_mat_lerp(&ui_grows[i].prev, m, delay_t, &ui_grows[i].mid);
             ui_grows[i].mod = 1;
@@ -10607,6 +10703,8 @@ static void ui_anchor_stats(void) {
         memset(trail_draws, 0, sizeof(trail_draws)); trail_used = trail_guarded = 0;
         if (ui_dialog && dlg_recorded) printf("LBP3 60fps: UIDIALOG: phase-0 dialog node sets %u, extra frames at the half step %u, cut %u, overwritten in the extra pass %u%c", dlg_recorded, dlg_blended, dlg_cut, dlg_kept, 10);
         dlg_recorded = dlg_blended = dlg_cut = dlg_kept = 0;
+        if (ui_script_blends || ui_script_jumps) printf("LBP3 60fps: UISCRIPT: page variables between two steps in the real frame %u, shown as is (new or a jump) %u, changed by the draw %u%c", ui_script_blends, ui_script_jumps, ui_script_kept, 10);
+        ui_script_blends = ui_script_jumps = ui_script_kept = 0;
         ui_cost_ms = ui_cost_mid = ui_cost_rest = 0; ui_rec_max_anims = ui_rec_max_comps = ui_rec_max_nodes = 0;
     }
     if (ui_spring_blend || comp_dbg == 2) {
@@ -10886,6 +10984,7 @@ static void teardown_drop(const char *why) {
     ui_nnodes = ui_nanims = ui_ntails = ui_ncomps = ui_nsps = ui_ncur = 0;
     ui_nodes_mod = ui_anims_mod = ui_tails_mod = ui_comps_mod = ui_sps_mod = ui_cur_mod = 0;
     ui_ncarry = 0; pe_ncarry = 0; memset(pe_steps, 0, sizeof(pe_steps));
+    ui_script_drop(); /* lbppc: UISCRIPT */
     ++hs_gen; pz_gen[0] = ++pz_gen_n; pz_gen[1] = ++pz_gen_n;
     dj_n = 0;
     for (int i = 0; i < DLG_MAX; ++i) n_dlg += dlg[i].node != 0;
@@ -11429,6 +11528,7 @@ static void f89_live_poll(void) {
         else if (!strcmp(name, "UIDBG")) ui_dbg = val;
         else if (!strcmp(name, "NODEDBG")) node_dbg = val;
         else if (!strcmp(name, "UIGROW")) ui_grow = val; /* lbppc: UIGROW */
+        else if (!strcmp(name, "UISCRIPT")) ui_script = val; /* lbppc: UISCRIPT */
         else if (!strcmp(name, "F92WHEEL")) f92_wheel = val; /* lbp3: F92 */
         else if (!strcmp(name, "F102COMP")) f102_comp = val; /* lbp3: F102 */
         else if (!strcmp(name, "F102HOLD")) f102_hold = val; /* lbp3: F102 */
@@ -11859,6 +11959,7 @@ void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
     unsigned char *trail_head_stub = emit_jump(code + 720, (const void *)lbp3_trail_head_hook);
     unsigned char *cursor_set_stub = emit_jump(code + 1088, (const void *)lbp3_cursor_set_hook); /* lbp3: F100 (slot 1088 free: 1072 is the last before it) */
     texclk_stub = emit_jump(code + 1120, (const void *)lbp3_texclock_hook); /* lbp3: B4-BLINK CLOCK (slot 1120 free: 1104 is the last before it) */
+    unsigned char *ui_script_stub = emit_jump(code + 1152, (const void *)lbp3_ui_script_hook), *script_store_stub = emit_jump(code + 1168, (const void *)lbp3_script_store_hook); /* lbppc: UISCRIPT */
     unsigned char *tex_frame_stub = emit_jump(code + 1104, (const void *)lbp3_tex_frame_hook); /* lbp3: F101 TEXFRAME (slot 1104 free: 1088 is the last before it) */
     unsigned char *pfx_step_stub = emit_jump(code + 800, (const void *)lbp3_pfx_step_hook); /* PARTICLES (F71) */
     unsigned char *pfx_draw1_stub = emit_jump(code + 816, (const void *)lbp3_pfx_draw1_hook);
@@ -12246,6 +12347,15 @@ void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
         } else { ui60 = node_dbg = 0; printf("LBP3 60fps: UI60: unavailable (code bytes differ)\n"); }
     }
     if (ui60) printf("LBP3 60fps: UI60: frontend gooey nodes (level-map panel) and the Popit placement shown in even half steps (LBP3_60FPS_UI60=0 off)\n");
+    if ((v = getenv("LBP3_60FPS_UISCRIPT")) && *v) ui_script = *v != '0'; /* lbppc: UISCRIPT */
+    if (ui60) {
+        uint64_t a, b;
+        if (rel32_target(UI_SCRIPT_CALL, &target) && target == G_UI_SCRIPT_UPDATE && rel32_target(SCRIPT_STORE_CALL_A, &a) && a == G_SCRIPT_STORE &&
+            rel32_target(SCRIPT_STORE_CALL_B, &b) && b == G_SCRIPT_STORE && (ui_svars = calloc(UI_SCRIPT_MAX, sizeof(*ui_svars))) &&
+            retarget_call(UI_SCRIPT_CALL, ui_script_stub) && retarget_call(SCRIPT_STORE_CALL_A, script_store_stub) && retarget_call(SCRIPT_STORE_CALL_B, script_store_stub))
+            printf("LBP3 60fps: UISCRIPT: Pod computer pages (cards, titles, badges) move at the full frame rate %s (LBP3_60FPS_UISCRIPT=0 off)%c", ui_script ? "on" : "OFF", 10);
+        else printf("LBP3 60fps: UISCRIPT: unavailable (code bytes differ)%c", 10);
+    }
     ui_dialog = ui60 && !((v = getenv("LBP3_60FPS_UIDIALOG")) && *v == '0');
     if (ui_dialog) printf("LBP3 60fps: UIDIALOG: dialog nodes set in phase 0 (save/discard prompt etc.) at the half step in the extra frame (LBP3_60FPS_UIDIALOG=0 off)\n");
     { /* lbp3: F112 SUBMENU: the call 0x5dfba4 -> 0x64a010 (node set) whose return address the node hook whitelists */
