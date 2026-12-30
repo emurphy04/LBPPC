@@ -232,7 +232,7 @@ static int cam_fix;                 /* CAMFIX: frontend cameras in even half ste
 static int ui60, ui_node_window, ui_nnodes, ui_nodes_mod, ui_nanims, ui_anims_mod, ui_ntails, ui_tails_mod; /* UI60 (F26), see lbp3_node_set_hook */
 static void ui_nodes_mid(int interpolate);
 static int ui_grow_set(uint64_t node, Mat16 *dst, const Mat16 *m); static void ui_grow_restore(void); /* lbppc: UIGROW */
-static void ui_script_mid(int interpolate); static void ui_script_restore(void); static void ui_script_drop(void); /* lbppc: UISCRIPT */
+static void ui_script_begin(void); static void ui_script_end(void); static void ui_script_mid(int interpolate); static void ui_script_restore(void); static void ui_script_drop(void); /* lbppc: UISCRIPT */
 static int ui_dialog; static unsigned dlg_recorded, dlg_blended, dlg_kept, dlg_cut; static void dlg_mid(float t); static void dlg_restore(void); static void dlg_end_pass(void); /* UIDIALOG (F48) */
 static void ui_nodes_restore(void);
 static unsigned ui_calls[2][3][2]; /* COMPDBG=2: [component, node anim][phase][in window] */
@@ -6131,6 +6131,7 @@ static void fe_before_note(void) { /* the camera after the real RenderPrep, befo
     fe_before_valid = 1;
     fe_window = fe_obj != 0;
     ui_node_window = ui60;
+    ui_script_begin(); /* lbppc: UISWAY */
     if (node_dbg && page_dbg_left > 0) printf("UIWIN open %.1f p%u\n", now_ms(), pose_pass); /* lbp3: F112 diagnostics */
     ui_nnodes = 0;
     ui_nanims = 0;
@@ -7520,6 +7521,7 @@ static ABI void lbp3_after_frontend_hook(uint64_t player_colours) {
     const uint64_t cam = RD64(GADDR(D_RENDER_CAMERA));
     pb_point_a2(); /* F49b PFBIS */
     if (ui_probe == 3) lbp3_probe_after_mid();
+    ui_script_end(); /* lbppc: UISWAY */
     peek("F");
     findf_run();
     if (teardown_check_window()) fe_before_valid = 0; /* lbppc: TEARDOWN in the frontend update: nothing of the window is blended */
@@ -9503,11 +9505,22 @@ static ABI uint64_t lbp3_script_store_hook(uint64_t inst, uint32_t type, uint32_
     }
     return ((uint64_t (ABI *)(uint64_t, uint32_t, uint32_t, uint64_t))GADDR(G_SCRIPT_STORE))(inst, type, off, src);
 }
-static ABI void lbp3_ui_script_hook(uint64_t ui, uint32_t flag) {
+/* lbppc: UISWAY (LBP3_60FPS_UISWAY=0 off). The scripts of the frontend's things run in the same frontend update. One of them holds the
+ * hand-held sway of the Pod computer's view: it places the garden (FEOBJ shows that on the segment) and keeps the sway in its variables,
+ * and the draw functions of the pages (friends, profile, playlists, level details) take the sway off again. With the new sway against the
+ * garden on the segment the page and the planet stood up to a pixel off in the real frame and came back over the extra frames, 30 times a
+ * second. So the variables are noted from the start of the frontend update, not only while the page's own update function runs. */
+static int ui_sway = 1;
+static void ui_script_begin(void) { /* the frontend update starts */
     ui_nsvars = 0; ++svar_gen; ++sinst_now;
+    ui_script_window = ui_sway && ui_script && ui60 && !ui_script_mod;
+}
+static void ui_script_end(void) { ui_script_window = 0; }
+static ABI void lbp3_ui_script_hook(uint64_t ui, uint32_t flag) {
+    const int before = ui_script_window;
     ui_script_window = ui_script && ui60 && ui_node_window && !ui_script_mod;
     ((void (ABI *)(uint64_t, uint32_t))GADDR(G_UI_SCRIPT_UPDATE))(ui, flag);
-    ui_script_window = 0;
+    ui_script_window = before;
 }
 static void ui_script_drop(void) { ui_nsvars = 0; ui_script_mod = ui_script_window = 0; sinst_now += 2; }
 static int ui_script_glides(const UiScriptVar *e) {
@@ -11554,6 +11567,7 @@ static void f89_live_poll(void) {
         else if (!strcmp(name, "UIGROW")) ui_grow = val; /* lbppc: UIGROW */
         else if (!strcmp(name, "UISCRIPT")) ui_script = val; /* lbppc: UISCRIPT */
         else if (!strcmp(name, "UISCROLL")) ui_scroll = val; /* lbppc: UISCROLL */
+        else if (!strcmp(name, "UISWAY")) ui_sway = val; /* lbppc: UISWAY */
         else if (!strcmp(name, "F92WHEEL")) f92_wheel = val; /* lbp3: F92 */
         else if (!strcmp(name, "F102COMP")) f102_comp = val; /* lbp3: F102 */
         else if (!strcmp(name, "F102HOLD")) f102_hold = val; /* lbp3: F102 */
@@ -12374,6 +12388,7 @@ void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
     if (ui60) printf("LBP3 60fps: UI60: frontend gooey nodes (level-map panel) and the Popit placement shown in even half steps (LBP3_60FPS_UI60=0 off)\n");
     if ((v = getenv("LBP3_60FPS_UISCRIPT")) && *v) ui_script = *v != '0'; /* lbppc: UISCRIPT */
     if ((v = getenv("LBP3_60FPS_UISCROLL")) && *v) ui_scroll = *v != '0'; /* lbppc: UISCROLL */
+    if ((v = getenv("LBP3_60FPS_UISWAY")) && *v) ui_sway = *v != '0'; /* lbppc: UISWAY */
     if (ui60) {
         uint64_t a, b;
         if (rel32_target(UI_SCRIPT_CALL, &target) && target == G_UI_SCRIPT_UPDATE && rel32_target(SCRIPT_STORE_CALL_A, &a) && a == G_SCRIPT_STORE &&
