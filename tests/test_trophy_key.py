@@ -218,10 +218,16 @@ class PrivacyTest(Folder):
             L.LOG.write_text(f'Trophies: 2 in {COMM_ID}\nsomething printed {KEY.lower()}\n')
             (self.dir / 'beta.env').write_text(f'LBPPC_TROPHY_KEY={OTHER}\nLBPPC_FLIP_NOW=1\n')
             L.INI.write_text(f'trophies=1\ntrophy_key={KEY}\n')
+            for place in ('savedata/1/CUSA00473/LBPxSAVE/bigfart1', 'saves/My Name/savedata/1/x', 'savedata_backups/20261224-180000/x'):
+                (L.USER / place).parent.mkdir(parents=True, exist_ok=True)
+                (L.USER / place).write_text('contents')
             path = L.make_report()
             with zipfile.ZipFile(path) as archive:
                 self.assertNotIn('keys.json', archive.namelist())
                 text = '\n'.join(archive.read(n).decode('utf-8') for n in archive.namelist())
+            self.assertIn('8 1/CUSA00473/LBPxSAVE/bigfart1\nbackups: 20261224-180000', text)  # saves.txt
+            self.assertNotIn('My Name', text)
+            self.assertNotIn('contents', text)
             self.assertIn('LBPPC_FLIP_NOW=1', text)
             self.assertIn('Trophies: 2 in', text)
             for secret in (KEY, KEY.lower(), OTHER, KEY[:12], OTHER[:12]):
