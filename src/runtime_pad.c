@@ -1747,23 +1747,150 @@ static void record_pad_read(const PadData *d, int p, SDL_Gamepad *g, int logged_
     }
     lbp3_record_pad(&r);
 }
-static ABI int32_t pad_read_state(int32_t handle, PadData *data) {
-    if (!handle_ok(handle)) return ERR_INVALID_HANDLE;
-    if (!data) return ERR_INVALID_ARG;
+/* The controller of a pad handle now (player 1: the one it last used). Under `lock`. */
+static SDL_Gamepad *handle_gamepad(int32_t handle) {
+    SDL_Gamepad *g=current_gamepad();
+    return handle==PAD_HANDLE ? g : local[handle-1].pad;
+}
+/* The work behind the game's four pad calls. */
+static void do_read(int32_t handle, PadData *data) {
+    pthread_mutex_lock(&lock);
     if (handle!=PAD_HANDLE) {
-        pthread_mutex_lock(&lock);
         sample_local(data,&local[handle-1]); ++reads;
         if (lbp3_record_inputs_wanted()) {
             record_marker_check(data,handle-1);
             record_pad_read(data,handle-1,local[handle-1].pad,local[handle-1].logged_in);
         }
-        pthread_mutex_unlock(&lock);
-        return 0;
+    } else {
+        sample(data); ++reads;
+        if (lbp3_record_inputs_wanted()) { record_marker_check(data,0); record_pad_read(data,0,gamepad,1); }
     }
-    pthread_mutex_lock(&lock);
-    sample(data); ++reads;
-    if (lbp3_record_inputs_wanted()) { record_marker_check(data,0); record_pad_read(data,0,gamepad,1); }
     pthread_mutex_unlock(&lock);
+}
+typedef struct { uint8_t connected, count; } PadLink;
+static void do_info(int32_t handle, PadLink *link) {
+    pthread_mutex_lock(&lock);
+    current_gamepad();
+    const LocalPlayer *lp=&local[handle-1];
+    if (handle==PAD_HANDLE) *link=(PadLink){1,(uint8_t)(connected_count ? connected_count : 1)};
+    else *link=(PadLink){lp->pad!=NULL,(uint8_t)lp->connected_count};
+    pthread_mutex_unlock(&lock);
+}
+static void do_rumble(int32_t handle, const uint8_t *motors) {
+    pthread_mutex_lock(&lock);
+    SDL_Gamepad *g=handle_gamepad(handle);
+    if (g) SDL_RumbleGamepad(g,(uint16_t)(motors[0]*257),(uint16_t)(motors[1]*257),1000);
+    pthread_mutex_unlock(&lock);
+}
+static void do_light(int32_t handle, const uint8_t *rgb) {
+    pthread_mutex_lock(&lock);
+    memcpy(handle==PAD_HANDLE ? p1_light : local[handle-1].light,rgb,3);
+    if (handle==PAD_HANDLE) p1_light_set=1; else local[handle-1].light_set=1;
+    SDL_Gamepad *g=handle_gamepad(handle);
+    if (g) SDL_SetGamepadLED(g,rgb[0],rgb[1],rgb[2]);
+    pthread_mutex_unlock(&lock);
+}
+/* lbppc: the controller thread. When a controller is plugged in, wakes up or goes away, SDL looks at every device again
+ * and holds its joystick lock for 130 to 200 ms while it does. The game's main thread waited for that in
+ * scePadSetVibration (and in locks held by its thread that reads the pad), so the picture stood still that long. These
+ * calls run on a thread of their own instead: rumble and light go there and the game does not wait, and a read that is
+ * not back in pad_wait_ms gets the last input again, until SDL is done. Every other read is as fresh as before.
+ * LBPPC_PAD_THREAD=0: in the game's threads, as before. */
+static unsigned pad_wait_ms=8; /* tests/test_pad.c waits longer: a busy PC is not a stuck controller */
+static struct {
+    SDL_Mutex *m; /* SDL's, not pthread's: on Windows a timed pthread wait only looks every millisecond or so */
+    SDL_Condition *work, *done;
+    int on;
+    uint64_t busy_since; /* us; 0: the thread waits for work */
+    struct {
+        uint32_t read_want, read_done, info_want, info_done;
+        PadData data;
+        PadLink link;
+        uint8_t rumble[2], light[3];
+        int rumble_new, light_new;
+    } of[MAX_PLAYERS];
+} worker;
+static void *worker_main(void *arg) {
+    (void)arg;
+    unsigned told=0;
+    SDL_LockMutex(worker.m);
+    for (;;) {
+        int any=0;
+        for (int i=0;i<MAX_PLAYERS;++i) {
+            const int32_t handle=i+1;
+            const uint32_t read=worker.of[i].read_want, info=worker.of[i].info_want;
+            const int want_read=read!=worker.of[i].read_done, want_info=info!=worker.of[i].info_done;
+            const int rumble=worker.of[i].rumble_new, light=worker.of[i].light_new;
+            if (!want_read && !want_info && !rumble && !light) continue;
+            any=1;
+            uint8_t motors[2], rgb[3];
+            memcpy(motors,worker.of[i].rumble,2); memcpy(rgb,worker.of[i].light,3);
+            worker.of[i].rumble_new=worker.of[i].light_new=0;
+            const uint64_t start=now_us();
+            worker.busy_since=start;
+            SDL_UnlockMutex(worker.m);
+            PadData data; PadLink link={0,0};
+            if (want_read) do_read(handle,&data);
+            if (want_info) do_info(handle,&link);
+            if (light) do_light(handle,rgb);
+            if (rumble) do_rumble(handle,motors);
+            const uint64_t took=now_us()-start;
+            if (took>50000 && told<20) {
+                ++told;
+                printf("Input: the controllers took %.0f ms to answer (one came or went?); the game went on with the last input\n",took/1000.0);
+                fflush(stdout);
+            }
+            SDL_LockMutex(worker.m);
+            worker.busy_since=0;
+            if (want_read) { worker.of[i].data=data; worker.of[i].read_done=read; }
+            if (want_info) { worker.of[i].link=link; worker.of[i].info_done=info; }
+            SDL_BroadcastCondition(worker.done);
+        }
+        if (!any) SDL_WaitCondition(worker.work,worker.m);
+    }
+    return NULL;
+}
+static void worker_start(void) {
+    const char *v=getenv("LBPPC_PAD_THREAD");
+    if (v && v[0]=='0') return;
+    worker.m=SDL_CreateMutex(); worker.work=SDL_CreateCondition(); worker.done=SDL_CreateCondition();
+    pthread_t thread;
+    if (!worker.m || !worker.work || !worker.done || pthread_create(&thread,NULL,worker_main,NULL)) return;
+    pthread_detach(thread);
+    worker.on=1;
+}
+static int worker_on(void) {
+    static pthread_once_t once=PTHREAD_ONCE_INIT;
+    pthread_once(&once,worker_start);
+    return worker.on;
+}
+/* worker.m held: until *done reaches `want`, or pad_wait_ms (at once while the thread is stuck already). The first
+ * answer is always waited for, and so is a replay (BB_PAD_REPLAY): it gives each read its own entry. */
+static void worker_wait(const uint32_t *done, uint32_t want) {
+    SDL_SignalCondition(worker.work);
+    const uint64_t start=now_us();
+    while ((int32_t)(*done-want)<0) {
+        if (!*done || __atomic_load_n(&replay_armed,__ATOMIC_RELAXED)==1) { SDL_WaitCondition(worker.done,worker.m); continue; }
+        const uint64_t now=now_us();
+        if (now-start>=pad_wait_ms*1000u || (worker.busy_since && now-worker.busy_since>=pad_wait_ms*1000u)) return;
+        SDL_WaitConditionTimeout(worker.done,worker.m,(Sint32)pad_wait_ms);
+    }
+}
+static ABI int32_t pad_read_state(int32_t handle, PadData *data) {
+    if (!handle_ok(handle)) return ERR_INVALID_HANDLE;
+    if (!data) return ERR_INVALID_ARG;
+    if (worker_on()) {
+        SDL_LockMutex(worker.m);
+        const uint32_t want=++worker.of[handle-1].read_want;
+        worker_wait(&worker.of[handle-1].read_done,want);
+        *data=worker.of[handle-1].data;
+        const int late=(int32_t)(worker.of[handle-1].read_done-want)<0;
+        SDL_UnlockMutex(worker.m);
+        if (late) data->timestamp=now_us();
+    } else {
+        do_read(handle,data);
+    }
+    if (handle!=PAD_HANDLE) return 0;
     /* Online: each change of the buttons and touches, to see what opened something in a shared game. */
     static int online=-1, told;
     static uint32_t last_buttons;
@@ -1790,30 +1917,31 @@ static ABI int32_t pad_info(int32_t handle, ControllerInfo *info) {
     info->pixel_density=44.86f; info->resolution_x=1920; info->resolution_y=943;
     info->dead_zone_left=info->dead_zone_right=2;
     info->connection_type=0; info->connected=1; info->device_class=0;
-    pthread_mutex_lock(&lock);
-    current_gamepad();
-    if (handle==PAD_HANDLE) {
-        info->connected_count=connected_count ? connected_count : 1;
+    PadLink link;
+    if (worker_on()) {
+        SDL_LockMutex(worker.m);
+        worker_wait(&worker.of[handle-1].info_done,++worker.of[handle-1].info_want);
+        link=worker.of[handle-1].link;
+        SDL_UnlockMutex(worker.m);
     } else {
-        const LocalPlayer *lp=&local[handle-1];
-        info->connected=lp->pad!=NULL;
-        info->connected_count=lp->connected_count;
+        do_info(handle,&link);
     }
-    pthread_mutex_unlock(&lock);
+    info->connected=link.connected;
+    info->connected_count=link.count;
     return 0;
-}
-/* The controller of a pad handle now (player 1: the one it last used). Under `lock`. */
-static SDL_Gamepad *handle_gamepad(int32_t handle) {
-    SDL_Gamepad *g=current_gamepad();
-    return handle==PAD_HANDLE ? g : local[handle-1].pad;
 }
 static ABI int32_t pad_vibration(int32_t handle, const uint8_t *param) {
     if (!handle_ok(handle)) return ERR_INVALID_HANDLE;
     if (!param) return ERR_INVALID_ARG;
-    pthread_mutex_lock(&lock);
-    SDL_Gamepad *g=handle_gamepad(handle);
-    if (g) SDL_RumbleGamepad(g,(uint16_t)(param[0]*257),(uint16_t)(param[1]*257),1000);
-    pthread_mutex_unlock(&lock);
+    const int on=worker_on();
+    if (on) {
+        SDL_LockMutex(worker.m);
+        memcpy(worker.of[handle-1].rumble,param,2);
+        worker.of[handle-1].rumble_new=1;
+        SDL_SignalCondition(worker.work);
+        SDL_UnlockMutex(worker.m);
+    }
+    if (!on) do_rumble(handle,param);
     return 0;
 }
 /* OrbisPadLightBarParam r, g, b: the DualShock 4 / DualSense light bar (the player's colour; from LittleBigPlanet 3 PC,
@@ -1821,13 +1949,15 @@ static ABI int32_t pad_vibration(int32_t handle, const uint8_t *param) {
 static ABI int32_t pad_light_bar(int32_t handle, const uint8_t *rgb) {
     if (!handle_ok(handle)) return ERR_INVALID_HANDLE;
     if (!rgb) return ERR_INVALID_ARG;
-    pthread_mutex_lock(&lock);
-    uint8_t *keep=handle==PAD_HANDLE ? p1_light : local[handle-1].light;
-    memcpy(keep,rgb,3);
-    if (handle==PAD_HANDLE) p1_light_set=1; else local[handle-1].light_set=1;
-    SDL_Gamepad *g=handle_gamepad(handle);
-    if (g) SDL_SetGamepadLED(g,rgb[0],rgb[1],rgb[2]);
-    pthread_mutex_unlock(&lock);
+    const int on=worker_on();
+    if (on) {
+        SDL_LockMutex(worker.m);
+        memcpy(worker.of[handle-1].light,rgb,3);
+        worker.of[handle-1].light_new=1;
+        SDL_SignalCondition(worker.work);
+        SDL_UnlockMutex(worker.m);
+    }
+    if (!on) do_light(handle,rgb);
     return 0;
 }
 /* The in-game menu's Players page (merge M-R7; lbp3gpu_set_runtime): player `player` (0..3) now. Returns the
