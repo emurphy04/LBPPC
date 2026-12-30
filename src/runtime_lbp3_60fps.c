@@ -2284,8 +2284,9 @@ static double last_mid_ms; static unsigned st_hitches; /* ADAPT=2 (F30): extra-f
 static int adapt = 3, pass_has_mid, skip_passes, late_in_row, skip_length = 30;
 /* ADAPT=3 (F34): late flags of the last ADAPT_WINDOW passes with an extra frame, catch-ups, steps of this pass */
 #define ADAPT_WINDOW 30
+#define ADAPT_CALM 600 /* passes since the last fallback before one is short again */
 static uint32_t adapt_ring; static int adapt_pos, adapt_late_count, adapt_window_late = 6;
-static double adapt_hitch_ms = 200.0; static int adapt_fallback_passes = 30, adapt_len, adapt_since_fb = 1 << 20;
+static double adapt_hitch_ms = 200.0; static int adapt_fallback_passes = 30, adapt_short_passes = 10, adapt_len, adapt_since_fb = 1 << 20;
 static unsigned st_catchups, st_hitches3; static uint32_t pass_steps;
 static double last_real_flip_ms, good_since_ms;
 static float last_camera_step;   /* camera movement of the previous pass (units) */
@@ -8099,7 +8100,8 @@ static ABI int lbp3_render_prep_hook(uint64_t game, float alpha) {
  * Adaptive pacing (LBP3_60FPS_ADAPT=0 turns it off). ADAPT=3 (F34, default): a pass with an
  * extra frame over 40 ms makes the next pass present once (catch-up); 6 late passes among the last
  * 30 (_ADAPT_WINDOW) -> 30 passes (_ADAPT_FALLBACK) present once (twice as long, up to 4 s, when the
- * retry fails again within 30 passes: sustained overload); passes over 200 ms (_ADAPT_HITCH)
+ * retry fails again within 30 passes: sustained overload; lbppc: only 10 passes (_ADAPT_SHORT) when it is the first
+ * one in 20 s); passes over 200 ms (_ADAPT_HITCH)
  * or without exactly one sim step are load hitches, not counted. ADAPT=1/2 (F05/F30): two passes
  * with an extra frame in a row over 40 ms -> the next passes present once (30 fps); the pause
  * doubles on each repeat (1 s .. 8 s) and is reset after 10 s on time. */
@@ -8211,9 +8213,13 @@ static ABI uint64_t lbp3_main_flip(int arg) {
                 if (adapt_ring & bit) { adapt_ring &= ~bit; --adapt_late_count; }
             } else if (adapt_late_count >= adapt_window_late) {
                 /* sustained overload (the 60 fps retry after a fallback failed again within 30 passes):
-                 * the next fallback is twice as long, up to 4 s; otherwise 1 s */
-                adapt_len = adapt_since_fb < ADAPT_WINDOW && adapt_len ? (adapt_len * 2 > 4 * adapt_fallback_passes ? 4 * adapt_fallback_passes : adapt_len * 2)
-                                                                        : adapt_fallback_passes;
+                 * the next fallback is twice as long, up to 4 s; otherwise 1 s. lbppc: the first one in 600 passes
+                 * (20 s at 60) is a third of a second: a few late passes in a row right after a load, on a PC that is
+                 * fast enough. Late again after it: 1 s, 2 s, 4 s as before. */
+                if (adapt_since_fb >= ADAPT_WINDOW || !adapt_len)
+                    adapt_len = adapt_since_fb >= ADAPT_CALM && adapt_short_passes > 0 ? adapt_short_passes : adapt_fallback_passes;
+                else if (adapt_len < adapt_fallback_passes) adapt_len = adapt_fallback_passes;
+                else adapt_len = adapt_len * 2 > 4 * adapt_fallback_passes ? 4 * adapt_fallback_passes : adapt_len * 2;
                 skip_passes = adapt_len;
                 adapt_since_fb = 0;
                 adapt_ring = 0; adapt_late_count = 0;
@@ -11712,6 +11718,7 @@ void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
     if ((v = getenv("LBP3_60FPS_VRHITCH")) && *v) vr_hitch_ms = atof(v); /* lbppc F120 (a), 0 off */
     if ((v = getenv("LBP3_60FPS_VRRELEASE")) && *v) vr_release = atoi(v) != 0; /* lbppc F120 (b) */
     if ((v = getenv("LBP3_60FPS_ADAPT_FALLBACK")) && *v) adapt_fallback_passes = atoi(v);
+    if ((v = getenv("LBP3_60FPS_ADAPT_SHORT")) && *v) adapt_short_passes = atoi(v); /* 0 = the first one is full too */
     if ((v = getenv("LBP3_60FPS_LOG")) && *v) log_stats = atoi(v) != 0;
     if ((v = getenv("LBP3_60FPS_OBJECTS")) && *v) obj_lerp = strcmp(v, "pal") != 0;
     if ((v = getenv("LBP3_60FPS_OBJCUT")) && *v) obj_cut = (float)atof(v);
