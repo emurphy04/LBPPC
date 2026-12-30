@@ -9037,6 +9037,27 @@ static int ui_anim_blend(int w, float prev, float now, int seen) {
     if (w * 4 >= 0x50 && w * 4 < 0x94 && prev == 0.0f && now != 0.0f) return seen && page_zero && fabsf(now) <= page_zero_max;
     return 1;
 }
+/* lbppc: UISCROLL (LBP3_60FPS_UISCROLL=0 off). A frame whose text is longer than the frame scrolls by itself (node+0x644: 1 sideways, 2 up
+ * and down; the description in a selected community card). The layout pass (0x636b6e) moves node+0x2d0 / +0x2d4 a constant step per
+ * pass before the node's animated state is stepped (0x638b17), so the value noted there was already the new one: nothing to blend, the
+ * text went on at 30 fps. The value from the end of the last pass stands in. The jump back to the start is shown as is. */
+enum { NODE_AUTOSCROLL = 0x644, SCROLL_MAX = 256 };
+typedef struct { uint64_t state; uint32_t pass; float at; } UiScroll;
+static UiScroll ui_scrolls[SCROLL_MAX]; static int ui_scroll = 1; static unsigned ui_scroll_n;
+static void ui_scroll_prev(uint64_t state, float *prev, const float *now) {
+    const uint32_t style = RD32(state - 0x280 + NODE_AUTOSCROLL);
+    if (style != 1 && style != 2) return;
+    const int w = 0x50 / 4 + (int)style - 1;
+    uint32_t h = (uint32_t)((state >> 4) * 2654435761u) >> 24;
+    for (int n = 0; n < SCROLL_MAX; ++n, h = (h + 1) & (SCROLL_MAX - 1)) {
+        UiScroll *e = &ui_scrolls[h];
+        if (e->state != state && e->state && e->pass + 1 >= pe_pass) continue;
+        const float d = now[w] - e->at;
+        if (e->state == state && e->pass + 1 == pe_pass && prev[w] == now[w] && d != 0.0f && fabsf(d) < 8.0f) { prev[w] = e->at; ++ui_scroll_n; }
+        e->state = state; e->pass = pe_pass; e->at = now[w];
+        return;
+    }
+}
 typedef void (ABI *NodeAnimFn)(uint64_t state, uint64_t velocity, uint64_t target, uint64_t params);
 static ABI void lbp3_node_anim_hook(uint64_t state, uint64_t velocity, uint64_t target, uint64_t params) {
     { const int ph = call_phase ? *call_phase : 0; if (ph >= 0 && ph < 3) ++ui_calls[1][ph][ui_node_window != 0]; }
@@ -9101,6 +9122,7 @@ static void ui_anims_mid(int interpolate) {
         float *cur = (float *)(uintptr_t)e->state;
         memcpy(e->now, cur, NODE_ANIM_BYTES);
         e->ease = 0;
+        if (ui_scroll && ui_derived) ui_scroll_prev(e->state, e->prev, e->now); /* lbppc: UISCROLL */
         if (!memcmp(e->prev, e->now, NODE_ANIM_BYTES)) continue;
         if (f102_dbg && page_dbg_left > 0) { /* lbp3: F102: animated node states that changed this pass (word: prev -> now, * = blended) */
             printf("F102A p%u st %llx vt %llx", pose_pass, (unsigned long long)e->state, (unsigned long long)(e->vt - (uint64_t)(uintptr_t)g));
@@ -10704,6 +10726,8 @@ static void ui_anchor_stats(void) {
         if (ui_dialog && dlg_recorded) printf("LBP3 60fps: UIDIALOG: phase-0 dialog node sets %u, extra frames at the half step %u, cut %u, overwritten in the extra pass %u%c", dlg_recorded, dlg_blended, dlg_cut, dlg_kept, 10);
         dlg_recorded = dlg_blended = dlg_cut = dlg_kept = 0;
         if (ui_script_blends || ui_script_jumps) printf("LBP3 60fps: UISCRIPT: page variables between two steps in the real frame %u, shown as is (new or a jump) %u, changed by the draw %u%c", ui_script_blends, ui_script_jumps, ui_script_kept, 10);
+        if (ui_scroll_n) printf("LBP3 60fps: UISCROLL: steps of self-scrolling text between two passes %u%c", ui_scroll_n, 10);
+        ui_scroll_n = 0;
         ui_script_blends = ui_script_jumps = ui_script_kept = 0;
         ui_cost_ms = ui_cost_mid = ui_cost_rest = 0; ui_rec_max_anims = ui_rec_max_comps = ui_rec_max_nodes = 0;
     }
@@ -11529,6 +11553,7 @@ static void f89_live_poll(void) {
         else if (!strcmp(name, "NODEDBG")) node_dbg = val;
         else if (!strcmp(name, "UIGROW")) ui_grow = val; /* lbppc: UIGROW */
         else if (!strcmp(name, "UISCRIPT")) ui_script = val; /* lbppc: UISCRIPT */
+        else if (!strcmp(name, "UISCROLL")) ui_scroll = val; /* lbppc: UISCROLL */
         else if (!strcmp(name, "F92WHEEL")) f92_wheel = val; /* lbp3: F92 */
         else if (!strcmp(name, "F102COMP")) f102_comp = val; /* lbp3: F102 */
         else if (!strcmp(name, "F102HOLD")) f102_hold = val; /* lbp3: F102 */
@@ -12348,6 +12373,7 @@ void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
     }
     if (ui60) printf("LBP3 60fps: UI60: frontend gooey nodes (level-map panel) and the Popit placement shown in even half steps (LBP3_60FPS_UI60=0 off)\n");
     if ((v = getenv("LBP3_60FPS_UISCRIPT")) && *v) ui_script = *v != '0'; /* lbppc: UISCRIPT */
+    if ((v = getenv("LBP3_60FPS_UISCROLL")) && *v) ui_scroll = *v != '0'; /* lbppc: UISCROLL */
     if (ui60) {
         uint64_t a, b;
         if (rel32_target(UI_SCRIPT_CALL, &target) && target == G_UI_SCRIPT_UPDATE && rel32_target(SCRIPT_STORE_CALL_A, &a) && a == G_SCRIPT_STORE &&
