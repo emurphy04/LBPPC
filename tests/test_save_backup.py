@@ -3,6 +3,7 @@
 import datetime
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -88,6 +89,59 @@ class SaveBackupTest(unittest.TestCase):
         save_backup.restore(self.saves, oldest.name, now=self.tick())
         self.assertEqual(self.save.read_text(), 'oldest')
         self.assertEqual(len(save_backup.list_backups(self.saves)), save_backup.KEEP)
+
+    def test_keeps_one_of_each_earlier_day(self):
+        write(self.save, 'v')
+        days = []
+        for _ in range(10):  # two starts a day
+            save_backup.backup(self.saves, now=self.clock)
+            days.append(save_backup.backup(self.saves, now=self.clock + datetime.timedelta(hours=1)).name)
+            self.clock += datetime.timedelta(days=1)
+        made = [save_backup.backup(self.saves, now=self.tick()).name for _ in range(30)]  # a day of crashes
+        kept = save_backup.list_backups(self.saves)
+        self.assertEqual(kept[:save_backup.KEEP], made[::-1][:save_backup.KEEP])
+        self.assertEqual(kept[save_backup.KEEP:], days[::-1][:save_backup.KEEP_DAYS])
+
+    def test_backup_cut_short_is_not_listed(self):
+        write(self.save, 'v')
+        copytree = save_backup.shutil.copytree
+
+        def cut_short(source, target):
+            write(Path(target) / 'half', 'x')
+            raise OSError('disk full')
+        save_backup.shutil.copytree = cut_short
+        try:
+            with self.assertRaises(OSError):
+                save_backup.backup(self.saves, now=self.tick())
+        finally:
+            save_backup.shutil.copytree = copytree
+        self.assertEqual(save_backup.list_backups(self.saves), [])
+        made = save_backup.backup(self.saves, now=self.tick())
+        self.assertEqual([p.name for p in made.parent.iterdir()], [made.name])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'only Windows refuses to rename a folder with an open file')
+    def test_another_program_reads_the_copy(self):
+        write(self.save, 'v')
+        copytree = save_backup.shutil.copytree
+
+        def scanned(source, target):
+            save_backup.shutil.copytree = copytree
+            copytree(source, target)
+            held = open(Path(target) / self.save.relative_to(self.saves), 'rb')
+            threading.Timer(0.5, held.close).start()
+        save_backup.shutil.copytree = scanned
+        try:
+            made = save_backup.backup(self.saves, now=self.tick())
+        finally:
+            save_backup.shutil.copytree = copytree
+        self.assertEqual(save_backup.list_backups(self.saves), [made.name])
+
+    def test_restore_cut_short_keeps_the_saves(self):
+        write(self.save, 'mine')
+        self.saves.rename(self.saves.with_name('savedata.replaced'))
+        made = save_backup.backup(self.saves, now=self.tick())
+        self.assertEqual(self.save.read_text(), 'mine')
+        self.assertEqual((made / self.save.relative_to(self.saves)).read_text(), 'mine')
 
     def test_restore_rejects_unknown_or_unsafe_names(self):
         write(self.save, 'v')
