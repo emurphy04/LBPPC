@@ -953,13 +953,15 @@ static void RefuseAsset(std::string_view hash, const std::vector<u8>& body, cons
 // lbppc (#111): after the game server refuses a request over its rate limit (429), the game asks again at once, many
 // times a second, and the refusals keep the limit going. While refused, requests wait their turn here: the next one
 // after a pause (2 s, then 4, 8, 16, at most 30, or the reply's Retry-After up to 5 minutes), then one a second until
-// the server answers again. LBPPC_HTTP_BACKOFF=0 sends them as before.
+// the server answers again. A refusal while some wait moves them all. LBPPC_HTTP_BACKOFF=0 sends them as before.
 // Each server has its own pause, so a limit on the game server doesn't hold up the friends list or an invite, and so
 // do its room updates (/match): the game sends bursts of them when a friend joins, and the server counts them apart.
 struct ServerPace {
     bool limited = false;
     int pause_s = 0;
-    std::chrono::steady_clock::time_point next{};
+    std::chrono::steady_clock::time_point until{}; ///< the end of the pause
+    std::chrono::steady_clock::time_point next{};  ///< when the first in the queue may go
+    std::deque<const HttpRequest*> queue;
 };
 static std::mutex g_pace_mutex;
 static std::map<std::string, ServerPace> g_pace;
@@ -968,7 +970,7 @@ static bool PathEndsWith(const std::string& path, std::string_view tail);
 
 static std::string PaceKey(const SendRequestPlan& plan) {
     const std::string path = plan.path.substr(0, plan.path.find('?'));
-    return plan.host + (PathEndsWith(path, "/match") ? "/match" : "");
+    return fmt::format("{}:{}{}", plan.host, plan.port, PathEndsWith(path, "/match") ? "/match" : "");
 }
 
 static bool PaceOn() {
@@ -984,26 +986,34 @@ static bool WaitForServerTurn(const std::shared_ptr<HttpRequest>& req, const Sen
     if (!PaceOn()) {
         return true;
     }
-    std::chrono::steady_clock::time_point turn;
-    {
-        std::lock_guard<std::mutex> lock(g_pace_mutex);
-        ServerPace& pace = g_pace[PaceKey(plan)];
-        if (!pace.limited) {
-            return true;
-        }
-        turn = std::max(std::chrono::steady_clock::now(), pace.next);
-        pace.next = turn + std::chrono::seconds(1);
-    }
-    while (std::chrono::steady_clock::now() < turn) {
+    const std::string key = PaceKey(plan);
+    const HttpRequest* const me = req.get();
+    bool queued = false;
+    for (;;) {
+        bool aborted;
         {
             std::lock_guard<std::mutex> lock(g_state.m_mutex);
-            if (g_state.shutting_down.load() || req->deleted || req->state == HttpRequestState::Aborted) {
-                return false;
+            aborted = g_state.shutting_down.load() || req->deleted || req->state == HttpRequestState::Aborted;
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_pace_mutex);
+            ServerPace& pace = g_pace[key];
+            const auto now = std::chrono::steady_clock::now();
+            const bool first = pace.queue.empty() || pace.queue.front() == me;
+            if (aborted || (first && (!pace.limited || now >= pace.next))) {
+                std::erase(pace.queue, me);
+                if (!aborted && pace.limited) {
+                    pace.next = now + std::chrono::seconds(1);
+                }
+                return !aborted;
+            }
+            if (!queued) {
+                pace.queue.push_back(me);
+                queued = true;
             }
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
-    return true;
 }
 
 static void NoteServerReply(const SendRequestPlan& plan, const HttpResponse& res, bool transport_ok) {
@@ -1013,7 +1023,12 @@ static void NoteServerReply(const SendRequestPlan& plan, const HttpResponse& res
     const std::string key = PaceKey(plan);
     std::lock_guard<std::mutex> lock(g_pace_mutex);
     ServerPace& pace = g_pace[key];
+    const auto now = std::chrono::steady_clock::now();
+    const bool pausing = pace.limited && now < pace.until;
     if (res.status_code != 429) {
+        if (pausing) {
+            return; // sent before the refusal
+        }
         if (pace.limited) {
             std::printf("Online: %s answers again; requests go out as usual\n", key.c_str());
             std::fflush(stdout);
@@ -1022,7 +1037,10 @@ static void NoteServerReply(const SendRequestPlan& plan, const HttpResponse& res
         pace.pause_s = 0;
         return;
     }
-    pace.pause_s = pace.pause_s ? std::min(pace.pause_s * 2, 30) : 2;
+    if (!pausing) { // several refused at once are one refusal
+        pace.pause_s = pace.pause_s ? std::min(pace.pause_s * 2, 30) : 2;
+        pace.until = now;
+    }
     int pause = pace.pause_s;
     int asked = 0;
     std::string headers = res.all_headers_blob;
@@ -1034,13 +1052,11 @@ static void NoteServerReply(const SendRequestPlan& plan, const HttpResponse& res
             pause = std::min(asked, 300);
         }
     }
-    const auto after = std::chrono::steady_clock::now() + std::chrono::seconds(pause);
-    if (after > pace.next) {
-        pace.next = after;
-    }
-    if (!pace.limited || pause >= 8) {
-        std::printf("Online: %s is limiting requests (it asked for %d s); the next one waits %d s\n", key.c_str(), asked,
-                    pause);
+    pace.until = std::max(pace.until, now + std::chrono::seconds(pause));
+    pace.next = std::max(pace.next, pace.until);
+    if (!pausing) {
+        const std::string wanted = asked > 0 ? fmt::format(" (it asked for {} s)", asked) : "";
+        std::printf("Online: %s is limiting requests%s; the next one waits %d s\n", key.c_str(), wanted.c_str(), pause);
         std::fflush(stdout);
     }
     pace.limited = true;
@@ -1061,6 +1077,7 @@ struct RecentReply {
 };
 static std::mutex g_recent_mutex;
 static std::deque<RecentReply> g_recent;
+static u64 g_recent_forgotten; ///< how often they were forgotten: a reply asked for before that isn't kept
 
 static int ReuseSeconds() {
     static const int seconds = [] {
@@ -1097,6 +1114,12 @@ static std::string ReuseKey(const SendRequestPlan& plan) {
 static void ForgetRecentReplies() {
     std::lock_guard<std::mutex> lock(g_recent_mutex);
     g_recent.clear();
+    ++g_recent_forgotten;
+}
+
+static u64 RecentRepliesForgotten() {
+    std::lock_guard<std::mutex> lock(g_recent_mutex);
+    return g_recent_forgotten;
 }
 
 static bool ReuseRecentReply(const std::string& key, HttpResponse& res, u32& event_bits) {
@@ -1116,11 +1139,14 @@ static bool ReuseRecentReply(const std::string& key, HttpResponse& res, u32& eve
     return false;
 }
 
-static void KeepRecentReply(const std::string& key, const HttpResponse& res, u32 event_bits) {
+static void KeepRecentReply(const std::string& key, const HttpResponse& res, u32 event_bits, u64 forgotten) {
     if (res.status_code != 200 && res.status_code != 404) {
         return;
     }
     std::lock_guard<std::mutex> lock(g_recent_mutex);
+    if (forgotten != g_recent_forgotten) {
+        return;
+    }
     g_recent.push_back({key, std::chrono::steady_clock::now(), res, event_bits});
     if (g_recent.size() > 64) {
         g_recent.pop_front();
@@ -2395,7 +2421,11 @@ int PS4_SYSV_ABI sceHttpSendRequest(int reqId, const void* postData, u64 size) {
             if (plan.method != ORBIS_HTTP_METHOD_GET) {
                 ForgetRecentReplies();
             }
+            const u64 forgotten = RecentRepliesForgotten();
             worker_errno = RunRealHttpRequest(plan, local_res, success_event_bits);
+            if (plan.method != ORBIS_HTTP_METHOD_GET) {
+                ForgetRecentReplies(); // what was asked while the server was changing it
+            }
             NoteServerReply(plan, local_res, worker_errno == 0);
             // lbppc diagnostics: LBPPC_HTTP_TRACE=1 prints each request's headers and its reply's headers
             // and body (hex for binary bodies) to stderr.
@@ -2410,7 +2440,7 @@ int PS4_SYSV_ABI sceHttpSendRequest(int reqId, const void* postData, u64 size) {
                 local_res.all_headers_blob = fmt::format("HTTP/1.1 {} OK\r\nContent-Length: 0\r\n\r\n", status_410);
             }
             if (const std::string key = ReuseKey(plan); !key.empty() && worker_errno == 0) {
-                KeepRecentReply(key, local_res, success_event_bits);
+                KeepRecentReply(key, local_res, success_event_bits, forgotten);
             }
             static const bool trace = std::getenv("LBPPC_HTTP_TRACE") != nullptr;
             if (trace) {
