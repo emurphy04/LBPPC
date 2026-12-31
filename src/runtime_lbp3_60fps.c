@@ -112,6 +112,7 @@
  * phase), LBP3_60FPS_PROBE=<s>[,file] (which memory the extra frame writes, and who). */
 #include "runtime.h"
 #include "gpu/lbp3gpu.h"
+#include "runtime_lbp3_rope.h"
 #include "record_pad.h"
 #include <math.h>
 #include <immintrin.h>
@@ -321,11 +322,8 @@ static FILE *vr_log;
 #define VR_HITCH_PASSES 8
 static double vr_hitch_ms = 55.0; static int vr_hitch_recent, vr_release = 1, vr_release_ok, vr_released; static unsigned vr_free_downs, vr_releases;
 static size_t dj_n; static unsigned dj_applied, dj_skipped; /* delay journal, see dj_word */
-float lbp3_60fps_extra_t(void) { return extra_t; } /* runtime_lbp3_mouse.c */
+float lbp3_60fps_extra_t(void) { return extra_t; } /* runtime_lbp3_mouse.c, runtime_lbp3_rope.c */
 static int pass_has_mid; /* (defined with the adaptive fallback state) */
-/* lbp3: B1-CREATE TETHER (runtime_lbp3_mouse.c): the real frame's point on its segment (1 = no extra frame shown this pass: as is) and the extra frame's */
-float lbp3_60fps_real_t(void) { return pass_has_mid ? fe_real_t : 1.0f; }
-float lbp3_60fps_delay_t(void) { return delay_t; }
 static unsigned camx_lines;
 static int camx_dbg(void) { static int v = -1; if (v < 0) { const char *e = getenv("LBP3_60FPS_CAMX"); v = e && *e == '1'; } return v; }
 static int cam_dbg;                  /* LBP3_60FPS_CAMDBG (diagnostics, see lbp3_set_camera_hook) */
@@ -2170,14 +2168,12 @@ enum { D_CAMERA_B = 0x13a2a70 };
 static int camb; static Mat16 camb_prev, camb_prev_p, camb_prev2, camb_prev2_p; static uint32_t camb_pass, camb_pass2;
 static unsigned char camb_saved[CAM_SAVE_END - CAM_SAVE_BEGIN]; static int camb_mod; static unsigned camb_set, camb_cut;
 static int fc_reassert(void); /* FREECAM (R17b): 1 = the free camera owns this present's camera */
-void lbp3_mouse_extra_shown(void); /* runtime_lbp3_mouse.c (F62d) */
 static ABI void lbp3_after_predict_hook(uint64_t game, int render) {
     const uint64_t cam = RD64(GADDR(D_RENDER_CAMERA));
     peek(in_extra_frame ? "Ep" : "Rp");
     if (in_extra_frame) {
         bone_things_before_interp(); /* F50 */
         if (interp_now) objects_interpolate(RD64(GADDR(D_GAME)));
-        lbp3_mouse_extra_shown(); /* F62d RING60 */
         bone_things_apply(); /* F50 */
         /* the predicted step moved the camera: halfway to where the real frame will show it */
         if (fc_reassert()) { /* FREECAM: no game-camera midpoint (it blended toward the game camera within the cut distance) */
@@ -10512,7 +10508,7 @@ static ABI void lbp3_popit_draw_hook(uint64_t gooey) {
                d[12], d[13], d[14], sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), cam ? ui_screen(cam, &d[12], 0) : 0.0f, cam ? ui_screen(cam, &d[12], 1) : 0.0f,
                f102_ab[0], f102_ab[1], f102_ab[2], f102_ab[3], f102_ab[4], f102_ab[5], 10);
     }
-    ((PtrFn)GADDR(G_POPIT_DRAW))(gooey);
+    lbp3_rope_draw(gooey); /* calls it (G_POPIT_DRAW), with the rope to the cursor as this frame shows it */
     if (moved)
         for (int k = 0; k < 3; ++k) memcpy((void *)(uintptr_t)(gooey + offs[k]), &saved[k], sizeof(Mat16));
 }
@@ -10837,7 +10833,7 @@ static void teardown_drop(const char *why) {
     fe_nposes = 0; fe_poses_mod = 0; fe_nposes_x = 0; memset(fe_pose_x, 0, sizeof(fe_pose_x)); memset(fe_pose_xm, 0, sizeof(fe_pose_xm));
     fe_pose_window = 0; fe_window = 0; fe_nderived = 0; fe_prev_n = 0; fe_prev_world = 0; fe_world = 0;
     /* PLAYERFIX restore, mesh times (REVEALDELAY), object history (the next real frame starts it over as at a level change) */
-    pfx_n = 0; alt_test_p = 0;
+    pfx_n = 0; alt_test_p = 0; lbp3_rope_forget();
     mt_rmod_n = 0; mt_mod_n = 0; memset(mt_tab, 0, sizeof(mt_tab)); mt_real_pass += 2; mt_extra_pass += 2;
     if (prev_pos) memset(prev_pos, 0, prev_cap * sizeof(PrevPos));
     prev_used = 0; obj_world = 0; obj_pass += 2;
@@ -10982,6 +10978,7 @@ static void fc_emit_stubs(unsigned char *code) { /* before the code block is mad
     hide_probe_install(code); /* F70 diagnostics, off by default */
     emit_jump(code + 2048, (const void *)lbp3_sim_step_hook); /* FREECAM (R17) */
     emit_jump(code + 3584, (const void *)lbp3_mouse_vel_hook); /* R18d: Popit cursor velocity */
+    lbp3_rope_init(g);
     { /* R18g: 0x6f5276 call 0x54c4a0(set, ...) builds the Popit cursor point set (brush outline / box / tether, F62):
        * mov r11, &lbp3_mouse_cursor_set; mov [r11], rdi; mov r11, 0x54c4a0; jmp r11 */
         unsigned char *c = code + 3616;
@@ -11149,6 +11146,8 @@ static void fc_install_sites(unsigned char *code, const char *how) {
         for (size_t i = 0; i < 3; ++i)
             if (rel32_target(vel_sites[i], &target) && target == 0x4ba440 && retarget_call(vel_sites[i], code + 3584)) ++n;
         printf("LBP3: MOUSE (R18d): cursor velocity hook %d of 3\n", n);
+        if (rel32_target(0x42a6, &target) && target != 0x6e6580) /* the Popit's own hook has it, and calls lbp3_rope_draw */
+            printf("LBP3: Create: the cursor's rope and outline are drawn for every frame (LBPPC_CREATE_ROPE=0 off)\n");
         if (rel32_target(0x6f5276, &target) && target == 0x54c4a0 && retarget_call(0x6f5276, code + 3616))
             printf("LBP3: MOUSE (R18g): cursor point set hook on\n");
     }

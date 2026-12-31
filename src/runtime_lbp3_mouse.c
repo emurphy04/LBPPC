@@ -19,9 +19,13 @@
  *  - the mouse target is kept within the screen; the camera follows the cursor (edge pan).
  * Buttons go to player 1's pad while a poppet is open (modes 1-3): left = Cross, right = Square, middle = Triangle,
  * back = Circle, wheel = d-pad up / down (one press per notch).
- * LBP3_MOUSE=0 turns it off; LBP3_MOUSEDBG=1/2 logs (2: every finger move), 3 also scans the poppet. */
+ * LBP3_MOUSE=0 turns it off; LBP3_MOUSEDBG=1/2 logs (2: every finger move), 3 also scans the poppet.
+ *
+ * What can be set back to compare (environment, all of Create mode; 0 = as before unless it says otherwise):
+ *   LBPPC_CREATE_ROPE=0          the cursor's rope and outline are drawn 30 times a second */
 #include "runtime.h"
 #include "gpu/lbp3gpu.h"
+#include "runtime_lbp3_rope.h"
 #include <math.h>
 #include <xmmintrin.h>
 #include <stdint.h>
@@ -284,7 +288,7 @@ static void stick_drive(const float *pos, const float *wpn) {
  * midpoint between where the last real frame showed it and the new point; restored right after the extra pass. */
 static struct { int valid, mod, smooth; uint64_t pop, brush; float pre[2], d[2], b1[2], b2[2], s1[2]; uint32_t moved, bmoved; float saved[7][2], bsaved[4][2]; } xf;
 volatile uint64_t lbp3_mouse_cursor_set; /* captured at 0x6f5276 (runtime_lbp3_60fps.c stub) */
-static float xf_pts[1024][4], xf_prev[1024][4]; static uint32_t xf_npts, xf_nprev; static uint64_t xf_pts_at, xf_prev_at;
+static float xf_pts[1024][4]; static uint32_t xf_npts; static uint64_t xf_pts_at;
 static const uint32_t xf_brush_rows[4] = {0x50, 0x90, 0xd0, 0x110}; /* the brush thing's PPos matrix rows (R18g) */
 static const uint32_t xf_copies[7] = {0x150, 0x200, 0x460, 0xad0, 0x2720, 0x27a0, 0xa10};
 
@@ -337,342 +341,23 @@ static int xf_ready(void) {
 /* Smoothed brush path (R18g, blended brushes while drawing: the game moves them only every other pass, 15 Hz):
  * S(n) = (B(n) + B(n-1)) / 2 of the brush point B after each pass; real frame n draws S(n), extra frame n the midpoint of
  * S(n-1) and S(n): even 60 fps steps, half a pass later. Otherwise: the extra frame draws the midpoint of B(n-1), B(n). */
-/* RING60 diagnostics/fix state (F62d): the cursor point set (teal brush ring + tether) and the brush thing's PPos */
-static struct { uint64_t bp; float bR[3]; int bR_ok; unsigned pass; float last_ax; int moving; } rg;
+/* the held thing's PPos */
+static struct { uint64_t bp; } rg;
 volatile uint64_t lbp3_mouse_brush_ppos; /* F62f: read by runtime_lbp3_60fps.c (ALTPRED sync path for the material brush) */
-/* RING60 (F62d/F62e, LBP3_60FPS_RING60=0 off / 1 default / 2 real frames only / 3 extra frames only): while the Popit holds a material brush / object (mode 1), the cursor
- * point set [set+0x20] (192 vec4: 0..63 the tether from Sackboy, 64..191 the brush ring / outline) is built around the brush
- * thing's sync state A and copied in by a spu.prx job during the real frame's scene draw only; the extra frame redraws it.
- * The brush itself (PPos B) is drawn on PLAYERFIX/ALTPRED's even path, so the ring stepped at 15 Hz (blended brushes) in
- * real frames only. Now every frame moves the ring by (B shown - A at build) and the tether by the same times i/63 (its
- * Sackboy end stays): real frame at the job's memcpy (runtime.c watch), extra frame in its RenderPrep. Not restored (the draw
- * may read the points after the frame's hooks; restoring made the ring vanish in some presents): the next real frame's job
- * copy replaces them, and the extra frame applies the difference to what is there. */
-extern void (*volatile lbp3_memcpy_watch)(void *dst, const void *src, size_t size);
-extern volatile uintptr_t lbp3_memcpy_watch_dst;
-enum { RING_N = 192, RING_TETHER = 64 };
-static int ring60 = 1; /* F62e: default on (with the previous-points shift in the extra frame) */
-/* lbp3: F99 RINGPREV (LBP3_60FPS_RINGPREV=0 off): the rope draw (0x54c990) draws the outline / tether between the previous points
- * [set+0x10] and the current ones [set+0x20]. RING60 moves the current points onto the brush / held thing as shown, but the previous
- * points are the last pass's build (real frame: not moved at all; extra frames: moved by this frame's offset, one build behind), so
- * the drawn outline sat between the two and trailed the thing by part of a pass, more the faster it moved. Now, while RING60 moves
- * the points, the previous points are the moved current ones for the draw (saved first, put back before the next sim step). */
-static int ring_prev = 1;
-static struct { uint64_t pts, bp, prev; float a[3], ra[3], d[3], off[3], prev_saved[RING_N][4]; int armed, rmod, emod, have, prev_mod;
-                unsigned n_real, n_extra, n_skip; } r6;
-static int ring_shift(float *f, const float *d) {
-    if (!(fabsf(d[0]) < 2000.0f && fabsf(d[1]) < 2000.0f)) return 0; /* x, y only: the ring keeps its depth */
-    if (d[0] == 0.0f && d[1] == 0.0f) return 0;
-    for (int i = 0; i < RING_N; ++i) {
-        const float w = i >= RING_TETHER ? 1.0f : (float)i / (float)(RING_TETHER - 1);
-        f[4 * i] += w * d[0]; f[4 * i + 1] += w * d[1];
-    }
+static uint64_t ms_pop; /* the own player's poppet */
+int lbp3_mouse_readable(uint64_t a, uint64_t n) { return rd_ok(a, n); }
+/* What the drawn rope leads to (runtime_lbp3_rope.c), while one frame is drawn. */
+int lbp3_mouse_rope_cursor(uint64_t pop, Lbp3RopeCursor *c) {
+    if (off || !rd_ok(pop, 0xa20) || !rd_ok(pop + 0x410, 8)) return 0;
+    const int own = pop == ms_pop;
+    const uint64_t ctl = own && ms.last_mode != 1 ? 0 : cursor_controller(pop), thing = ctl && rd_ok(ctl + 0x170, 8) ? RD64(ctl + 0x170) : 0;
+    c->pop = pop; c->body = RD64(pop + 0x410); c->around = 1;
+    c->thing = thing && rd_ok(thing + 0x40, 16) && rd_ok(RD64(thing + 0x40) + 0x60, 0xc0) ? thing : 0;
     return 1;
 }
-static void ring_memcpy(void *dst, const void *src, size_t size) { /* spu.prx worker thread */
-    memcpy(dst, src, size);
-    if (size != RING_N * 16 || !r6.armed || r6.rmod) return;
-    memcpy(r6.a, r6.ra, sizeof(r6.a)); /* the job's points were built around this A */
-    memcpy(r6.off, r6.d, sizeof(r6.off));
-    r6.rmod = 1;
-    if (ring_shift((float *)dst, r6.d)) ++r6.n_real;
-    if (ring_prev) { /* lbp3: F99 RINGPREV: the draw's previous points = the current ones (moved) */
-        const uint64_t set = lbp3_mouse_cursor_set, pv = set ? RD64(set + 0x10) : 0;
-        if (pv && RD32(set + 0x18) == RING_N && rd_ok(pv, RING_N * 16) && pv != (uint64_t)(uintptr_t)dst) {
-            if (!r6.prev_mod) { memcpy(r6.prev_saved, (const void *)(uintptr_t)pv, sizeof(r6.prev_saved)); r6.prev = pv; r6.prev_mod = 1; }
-            if (pv == r6.prev) memcpy((void *)(uintptr_t)pv, dst, RING_N * 16);
-        }
-    }
-}
-static int ring_ready(uint64_t *pts_out) {
-    const uint64_t set = lbp3_mouse_cursor_set;
-    if (!ring60 || !rg.bp || !set || !rd_ok(set + 0x20, 0x10)) return 0;
-    const uint64_t pts = RD64(set + 0x20);
-    if (RD32(set + 0x28) != RING_N || !rd_ok(pts, RING_N * 16) || !rd_ok(rg.bp + 0x60, 0xc0)) return 0;
-    *pts_out = pts;
-    return 1;
-}
-static void ring_real(int begin) {
-    if (begin && r6.prev_mod) { /* lbp3: F99: only while the cursor set still owns those points (F59: never write into a freed block) */
-        const uint64_t set = lbp3_mouse_cursor_set;
-        if (set && rd_ok(set + 0x10, 8) && RD64(set + 0x10) == r6.prev && rd_ok(r6.prev, RING_N * 16)) memcpy((void *)(uintptr_t)r6.prev, r6.prev_saved, sizeof(r6.prev_saved));
-        r6.prev_mod = 0;
-    }
-    if (begin) {
-        uint64_t pts;
-        r6.armed = r6.rmod = 0;
-        if (!ring_ready(&pts)) return;
-        for (int k = 0; k < 3; ++k) { r6.ra[k] = RDF(rg.bp + 0x90 + 4 * k); r6.d[k] = RDF(rg.bp + 0x110 + 4 * k) - r6.ra[k]; }
-        if (r6.bp != rg.bp || r6.pts != pts) r6.have = 0;
-        if (r6.have && ring60 != 3) { /* in case the job does not copy this frame: the kept points follow B too */
-            float d[3], want[3];
-            for (int k = 0; k < 3; ++k) { want[k] = RDF(rg.bp + 0x110 + 4 * k) - r6.a[k]; d[k] = want[k] - r6.off[k]; }
-            if (ring_shift((float *)(uintptr_t)pts, d)) memcpy(r6.off, want, sizeof(r6.off));
-        }
-        r6.pts = pts; r6.bp = rg.bp;
-        if (ring60 == 3) r6.d[0] = r6.d[1] = r6.d[2] = 0.0f; /* 3 = extra frames only (diagnostics) */
-        r6.armed = 1;
-        lbp3_memcpy_watch = ring_memcpy;
-        lbp3_memcpy_watch_dst = (uintptr_t)pts;
-    } else {
-        lbp3_memcpy_watch_dst = 0;
-        if (r6.armed && !r6.rmod) ++r6.n_skip; /* no job copy this real frame */
-        if (r6.rmod) r6.have = 1; /* the points now hold the job's build + r6.off (kept: the draw may read them later) */
-        r6.rmod = 0;
-        if (!r6.armed) r6.bp = 0, r6.have = 0;
-        r6.armed = 0;
-    }
-}
-static void ring_extra_shown(void) {
-    uint64_t pts;
-    r6.emod = 0;
-    if (ring60 == 2 || !r6.have || !r6.bp || r6.bp != rg.bp || !ring_ready(&pts) || pts != r6.pts) return; /* 2 = real frames only (diagnostics) */
-    float d[3], want[3];
-    for (int k = 0; k < 3; ++k) { want[k] = RDF(r6.bp + 0x110 + 4 * k) - r6.a[k]; d[k] = want[k] - r6.off[k]; } /* B shown now - A built from */
-    if (ring_shift((float *)(uintptr_t)pts, d)) { memcpy(r6.off, want, sizeof(r6.off)); r6.emod = 1; ++r6.n_extra; }
-    { /* the rope draw (0x54c990 -> 0x680ba0) also reads the previous points [set+0x10]: move them the same way (restored at the
-       * next real frame's start, before #9's rope step uses them) */
-        const uint64_t set = lbp3_mouse_cursor_set, pv = RD64(set + 0x10);
-        /* lbp3: F96: each extra shifts them from the saved state: only the first extra did, so E2+ lagged at N > 2 (F62d's "behind" fault) */
-        if (r6.prev_mod && pv == r6.prev) { memcpy((void *)(uintptr_t)pv, r6.prev_saved, sizeof(r6.prev_saved)); r6.prev_mod = 0; }
-        if (!r6.prev_mod && pv && RD32(set + 0x18) == RING_N && rd_ok(pv, RING_N * 16)) {
-            memcpy(r6.prev_saved, (const void *)(uintptr_t)pv, sizeof(r6.prev_saved));
-            if (ring_prev) { memcpy((void *)(uintptr_t)pv, (const void *)(uintptr_t)pts, RING_N * 16); r6.prev = pv; r6.prev_mod = 1; } /* lbp3: F99 RINGPREV */
-            else if (ring_shift((float *)(uintptr_t)pv, want)) { r6.prev = pv; r6.prev_mod = 1; }
-        }
-    }
-}
-static void ring_extra_end(void) { r6.emod = 0; }
-float lbp3_60fps_real_t(void); float lbp3_60fps_delay_t(void); /* runtime_lbp3_60fps.c (B1-CREATE) */
-/* lbp3: B1-CREATE TETHER (LBP3_B1CREATE_TETHER=0 off, default on). Beta report: "the Popit cursor line trail moves at a lower fps,
- * easy to see in Create". The cursor point set [set+0x20] (vec4 x count +0x28: 0..63 the line (tether) from Sackboy to the Popit
- * cursor, the rest the cursor / brush outline) is built once per pass by #9's rope step and copied in by a spu.prx job during the
- * real frame's scene draw; every extra frame redraws it unchanged, while the cursor itself (gooey +0x9e0, UI60) is drawn on the
- * delay segment (real at fe_real_t, extras at delay_t). RING60 (F62e) moves the set only while a material brush / held thing is
- * placed (mode 1 with a brush thing); with the empty cursor (mode 2) or the menu open (mode 3) nothing did, so the line and its
- * trail stepped once per pass and the cursor end ran ahead of the cursor in real frames. Now, when RING60 is not armed, the same
- * delay scheme: the real frame draws lerp(P(n-1), P(n), fe_real_t) (written inside the job's memcpy, runtime.c watch), the next
- * pass's extra frames lerp(P(n-1), P(n), delay_t) (P(n) itself at 60 fixed). The draw (0x54c990 -> 0x680ba0) also reads the
- * previous points [set+0x10]: they are moved by the same per-point offset, so the game's prev -> cur trail keeps its shape. Both
- * arrays are put back to the game's values before the next sim step (#9 reads both), only where our values are still there and
- * the set still owns the same arrays (F59). A pass whose points moved more than TT_CUT (teleport / new set) is shown as is. */
-enum { TT_MAX = 512 };
-#define TT_CUT 1500.0f
-static int tt_on = 1, tt_dbg;
-static struct { uint64_t set, pts, pv; uint32_t n, pass_b, pass_arm, rf; float t; int have_a, have_b, armed, rmod, cur_mod, pv_mod;
-                float a[TT_MAX][4], b[TT_MAX][4], w[TT_MAX][4], gpv[TT_MAX][4], wpv[TT_MAX][4];
-                unsigned n_real, n_extra, n_cut, n_kept, n_restored; } tt;
-static int tt_set_ok(uint64_t *pts, uint64_t *pv, uint32_t *n) {
-    const uint64_t set = lbp3_mouse_cursor_set;
-    if (!set || !rd_ok(set + 0x10, 0x20)) return 0;
-    *pts = RD64(set + 0x20); *n = RD32(set + 0x28);
-    if (*n < 2 || *n > TT_MAX || !rd_ok(*pts, (uint64_t)*n * 16)) return 0;
-    *pv = RD64(set + 0x10);
-    if (RD32(set + 0x18) != *n || *pv == *pts || !rd_ok(*pv, (uint64_t)*n * 16)) *pv = 0;
-    return 1;
-}
-/* write lerp(a, b, t) into the points and move the previous points by the same offset (their game values kept in gpv) */
-static int tt_apply(float t) {
-    float *cur = (float *)(uintptr_t)tt.pts;
-    const uint32_t n = tt.n;
-    for (uint32_t i = 0; i < n; ++i)
-        if (!(fabsf(tt.b[i][0] - tt.a[i][0]) < TT_CUT && fabsf(tt.b[i][1] - tt.a[i][1]) < TT_CUT && fabsf(tt.b[i][2] - tt.a[i][2]) < TT_CUT)) { ++tt.n_cut; return 0; }
-    if (tt.pv) {
-        const float *pv = (const float *)(uintptr_t)tt.pv;
-        if (!tt.pv_mod || memcmp(pv, tt.wpv, (size_t)n * 16)) memcpy(tt.gpv, pv, (size_t)n * 16); /* the game's own previous points */
-    }
-    for (uint32_t i = 0; i < n; ++i) {
-        for (int k = 0; k < 3; ++k) tt.w[i][k] = tt.a[i][k] + (tt.b[i][k] - tt.a[i][k]) * t;
-        tt.w[i][3] = tt.b[i][3];
-    }
-    memcpy(cur, tt.w, (size_t)n * 16);
-    tt.cur_mod = 1;
-    if (tt.pv) {
-        for (uint32_t i = 0; i < n; ++i) {
-            for (int k = 0; k < 3; ++k) tt.wpv[i][k] = tt.gpv[i][k] + (tt.w[i][k] - tt.b[i][k]);
-            tt.wpv[i][3] = tt.gpv[i][3];
-        }
-        memcpy((void *)(uintptr_t)tt.pv, tt.wpv, (size_t)n * 16);
-        tt.pv_mod = 1;
-    }
-    return 1;
-}
-static void tt_memcpy(void *dst, const void *src, size_t size) { /* spu.prx worker thread, real frame */
-    memcpy(dst, src, size);
-    if (!tt.armed || size != (size_t)tt.n * 16 || (uintptr_t)dst != tt.pts) return;
-    if (!tt.rmod) { /* the first copy of this pass: P(n-1) <- P(n) */
-        tt.have_a = tt.have_b && tt.pass_b + 1 == tt.pass_arm;
-        if (tt.have_a) memcpy(tt.a, tt.b, (size_t)tt.n * 16);
-        tt.cur_mod = 0; /* a new build: the points hold the game's values now */
-    }
-    memcpy(tt.b, src, size);
-    tt.have_b = 1; tt.pass_b = tt.pass_arm; tt.rmod = 1;
-    if (tt.have_a && tt.t < 1.0f && tt_apply(tt.t)) ++tt.n_real;
-    if (tt_dbg) printf("TETH J %.2f size %zu a%d t %.3f mod %d\n", ms_now(), size, tt.have_a, tt.t, tt.cur_mod);
-}
-static void tt_restore(void);
-static void tt_real(int begin) {
-    if (begin) {
-        tt_restore(); /* also here: whichever of the sim step and this comes first */
-        tt.armed = tt.rmod = 0;
-        if (!tt_on || r6.armed) { tt.have_b = 0; return; } /* RING60 owns the set while a brush / held thing is placed */
-        uint64_t pts, pv; uint32_t n;
-        if (!tt_set_ok(&pts, &pv, &n)) { tt.have_b = 0; return; }
-        if (lbp3_mouse_cursor_set != tt.set || pts != tt.pts || n != tt.n) { tt.have_b = 0; tt.cur_mod = tt.pv_mod = 0; }
-        tt.set = lbp3_mouse_cursor_set; tt.pts = pts; tt.pv = pv; tt.n = n;
-        tt.pass_arm = ++tt.rf; /* real frames counted here: the hooks' order relative to the sim step does not matter */
-        tt.t = lbp3_60fps_real_t();
-        tt.armed = 1;
-        lbp3_memcpy_watch = tt_memcpy;
-        lbp3_memcpy_watch_dst = (uintptr_t)pts;
-    } else if (tt.armed) {
-        lbp3_memcpy_watch_dst = 0;
-        tt.armed = 0;
-        if (!tt.rmod) tt.have_b = 0; /* no job copy this pass: no segment */
-    }
-}
-static void tt_extra(void) { /* the extra frame, after the object interpolation */
-    if (!tt_on || !tt.have_a || !tt.have_b || tt.pass_b != tt.rf) return; /* the segment the last real frame delivered */
-    uint64_t pts, pv; uint32_t n;
-    if (!tt_set_ok(&pts, &pv, &n) || lbp3_mouse_cursor_set != tt.set || pts != tt.pts || n != tt.n) return;
-    if (pv != tt.pv) { tt.pv = pv; tt.pv_mod = 0; }
-    const float *cur = (const float *)(uintptr_t)pts;
-    if (memcmp(cur, tt.cur_mod ? (const void *)tt.w : (const void *)tt.b, (size_t)n * 16)) { ++tt.n_kept; return; } /* someone else wrote them: leave them */
-    if (tt_apply(lbp3_60fps_delay_t())) ++tt.n_extra;
-}
-static void tt_restore(void) { /* before the sim step: the game's values back where ours are still there */
-    if (!tt.cur_mod && !tt.pv_mod) return;
-    const uint64_t set = lbp3_mouse_cursor_set;
-    if (set == tt.set && set && rd_ok(set + 0x10, 0x20) && RD64(set + 0x20) == tt.pts && RD32(set + 0x28) == tt.n && rd_ok(tt.pts, (uint64_t)tt.n * 16)) {
-        if (tt.cur_mod && !memcmp((const void *)(uintptr_t)tt.pts, tt.w, (size_t)tt.n * 16)) { memcpy((void *)(uintptr_t)tt.pts, tt.b, (size_t)tt.n * 16); ++tt.n_restored; }
-        if (tt.pv_mod && tt.pv && RD64(set + 0x10) == tt.pv && RD32(set + 0x18) == tt.n && rd_ok(tt.pv, (uint64_t)tt.n * 16) && !memcmp((const void *)(uintptr_t)tt.pv, tt.wpv, (size_t)tt.n * 16))
-            memcpy((void *)(uintptr_t)tt.pv, tt.gpv, (size_t)tt.n * 16);
-    }
-    tt.cur_mod = tt.pv_mod = 0;
-}
-static void tt_log(const char *tag) { /* LBP3_B1CREATE_TETHDBG=1: the line's ends and the cursor end's previous point, per frame */
-    if (!tt_dbg) return;
-    uint64_t pts, pv; uint32_t n;
-    if (!tt_set_ok(&pts, &pv, &n)) return;
-    const float *f = (const float *)(uintptr_t)pts, *p = pv ? (const float *)(uintptr_t)pv : NULL;
-    const uint32_t e = n > 64 ? 63 : n - 1;
-    printf("TETH %s %.2f pass %u n %u t %.3f p0 %.1f %.1f p%u %.1f %.1f q%u %.1f %.1f last %.1f %.1f mod %d%d a%d b%d\n", tag, ms_now(), rg.pass, n,
-           tag[0] == 'R' ? tt.t : lbp3_60fps_delay_t(), f[0], f[1], e, f[4 * e], f[4 * e + 1], e, p ? p[4 * e] : 0.0f, p ? p[4 * e + 1] : 0.0f,
-           f[4 * (n - 1)], f[4 * (n - 1) + 1], tt.cur_mod, tt.pv_mod, tt.have_a, tt.have_b);
-}
-/* F62e RINGGUARD (diagnostics, LBP3_MOUSE_RINGGUARD=<passes>): software PAGE_GUARD read/write watch (not a hardware
- * watch) on the cursor point set's pages while a brush is held and moving, separately in the extra frame (Eb..Ee) and the
- * real frame (Rb..Re). Every access inside [pts, pts + 3072) or [set, set + 0x40) is logged once per (rip, frame kind):
- * guest offset of the instruction, thread, offset, and guest return addresses on the stack. The access is single-stepped
- * (trap flag) and the guard re-armed. */
-static int rgd_passes = -1; static volatile int rgd_on; static char rgd_kind; static uint64_t rgd_pages[4]; static unsigned rgd_np;
-static uint64_t rgd_pts, rgd_set; static _Thread_local int rgd_step = -1;
-static volatile int rgd_phase; /* 0 before the extra frame's object interpolation, 1 after */
-static struct { uint64_t rip, ret[6]; uint32_t off, tid; char kind, wr, in_set, ph; } rgd_log[256]; static volatile LONG rgd_n;
-static uint64_t rgd_seen[512]; static volatile LONG rgd_nseen;
-static void rgd_protect(unsigned i, int on) {
-    MEMORY_BASIC_INFORMATION mbi; DWORD old;
-    if (!VirtualQuery((void *)(uintptr_t)rgd_pages[i], &mbi, sizeof(mbi))) return;
-    const DWORD prot = mbi.Protect & ~PAGE_GUARD;
-    VirtualProtect((void *)(uintptr_t)rgd_pages[i], 0x1000, on ? (prot | PAGE_GUARD) : prot, &old);
-}
-static LONG CALLBACK rgd_veh(EXCEPTION_POINTERS *x) {
-    const DWORD code = x->ExceptionRecord->ExceptionCode;
-    if (code == STATUS_SINGLE_STEP && rgd_step >= 0) {
-        if (rgd_on) rgd_protect((unsigned)rgd_step, 1);
-        rgd_step = -1; x->ContextRecord->EFlags &= ~0x100u;
-        return EXCEPTION_CONTINUE_EXECUTION;
-    }
-    if (code != STATUS_GUARD_PAGE_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
-    const uint64_t a = (uint64_t)x->ExceptionRecord->ExceptionInformation[1];
-    int pi = -1;
-    for (unsigned i = 0; i < rgd_np; ++i) if ((a & ~0xfffull) == rgd_pages[i]) pi = (int)i;
-    if (pi < 0) return EXCEPTION_CONTINUE_SEARCH;
-    const int in_pts = a >= rgd_pts && a < rgd_pts + RING_N * 16, in_set = a >= rgd_set && a < rgd_set + 0x40;
-    if (in_pts || in_set) {
-        const uint64_t rip = (uint64_t)x->ContextRecord->Rip, key = rip ^ ((uint64_t)(uint8_t)rgd_kind << 56) ^ ((uint64_t)in_set << 55) ^ ((uint64_t)rgd_phase << 54);
-        int dup = 0; const LONG ns = rgd_nseen;
-        for (LONG q = 0; q < ns && q < 512; ++q) dup |= rgd_seen[q] == key;
-        if (!dup) {
-            const LONG k = InterlockedIncrement(&rgd_nseen) - 1; if (k < 512) rgd_seen[k] = key;
-            const LONG j = InterlockedIncrement(&rgd_n) - 1;
-            if (j < 256) {
-                rgd_log[j].rip = rip; rgd_log[j].off = (uint32_t)(in_pts ? a - rgd_pts : a - rgd_set); rgd_log[j].tid = GetCurrentThreadId();
-                rgd_log[j].kind = rgd_kind; rgd_log[j].wr = (int)x->ExceptionRecord->ExceptionInformation[0] == 1; rgd_log[j].in_set = (char)in_set; rgd_log[j].ph = (char)rgd_phase;
-                const uint64_t base = (uint64_t)(uintptr_t)img, *sp = (const uint64_t *)(uintptr_t)x->ContextRecord->Rsp;
-                MEMORY_BASIC_INFORMATION smb; int spn = 0;
-                if (VirtualQuery((void *)(uintptr_t)x->ContextRecord->Rsp, &smb, sizeof(smb))) spn = (int)(((uint64_t)(uintptr_t)smb.BaseAddress + smb.RegionSize - x->ContextRecord->Rsp) / 8);
-                for (int s = 0, n = 0; s < 3000 && s < spn && n < 6; ++s) if (sp[s] >= base && sp[s] < base + 0x2000000) rgd_log[j].ret[n++] = sp[s] - base;
-            }
-        }
-    }
-    rgd_step = pi; x->ContextRecord->EFlags |= 0x100u;
-    return EXCEPTION_CONTINUE_EXECUTION;
-}
-static void rgd_arm(char kind, int on) {
-    static int veh;
-    if (rgd_passes < 0) { const char *e = getenv("LBP3_MOUSE_RINGGUARD"); rgd_passes = e ? atoi(e) : 0; }
-    if (on) {
-        if (rgd_passes <= 0 || !rg.bp || rg.moving <= 0) return;
-        const uint64_t set = lbp3_mouse_cursor_set;
-        if (!set || !rd_ok(set + 0x20, 0x10) || RD32(set + 0x28) != RING_N) return;
-        rgd_set = set; rgd_pts = RD64(set + 0x20);
-        rgd_np = 0;
-        rgd_pages[rgd_np++] = rgd_pts & ~0xfffull;
-        if (((rgd_pts + RING_N * 16 - 1) & ~0xfffull) != rgd_pages[0]) rgd_pages[rgd_np++] = (rgd_pts + RING_N * 16 - 1) & ~0xfffull;
-        if ((set & ~0xfffull) != rgd_pages[0] && (rgd_np < 2 || (set & ~0xfffull) != rgd_pages[1])) rgd_pages[rgd_np++] = set & ~0xfffull;
-        if (!veh) { AddVectoredExceptionHandler(1, rgd_veh); veh = 1; }
-        rgd_kind = kind; rgd_on = 1; rgd_phase = 0;
-        for (unsigned i = 0; i < rgd_np; ++i) rgd_protect(i, 1);
-    } else if (rgd_on) {
-        rgd_on = 0;
-        for (unsigned i = 0; i < rgd_np; ++i) rgd_protect(i, 0);
-        if (kind == 'R') --rgd_passes;
-        const LONG n = rgd_n < 256 ? rgd_n : 256;
-        for (LONG j = 0; j < n; ++j)
-            printf("RINGGUARD %c%d %c %s+%x rip g+%llx tid %u ret g+%llx g+%llx g+%llx g+%llx g+%llx g+%llx\n", rgd_log[j].kind, rgd_log[j].ph, rgd_log[j].wr ? 'W' : 'R',
-                   rgd_log[j].in_set ? "set" : "pts", rgd_log[j].off, (unsigned long long)(rgd_log[j].rip - (uint64_t)(uintptr_t)img), rgd_log[j].tid,
-                   (unsigned long long)rgd_log[j].ret[0], (unsigned long long)rgd_log[j].ret[1], (unsigned long long)rgd_log[j].ret[2],
-                   (unsigned long long)rgd_log[j].ret[3], (unsigned long long)rgd_log[j].ret[4], (unsigned long long)rgd_log[j].ret[5]);
-        printf("RINGGUARD %c pass end (%ld new accesses)\n", kind, (long)rgd_n);
-        rgd_n = 0;
-    }
-}
-static void ring_dbg(const char *tag) {
-    if (dbg < 3) return;
-    const uint64_t set = lbp3_mouse_cursor_set;
-    if (!set || !rd_ok(set + 0x20, 0x10)) return;
-    const uint64_t pts = RD64(set + 0x20);
-    const uint32_t n = RD32(set + 0x28);
-    if (!n || n > 1024 || !rd_ok(pts, (uint64_t)n * 16)) return;
-    const float *f = (const float *)(uintptr_t)pts;
-    double mx = 0, my = 0; for (uint32_t i = 0; i < n; ++i) { mx += f[4 * i]; my += f[4 * i + 1]; }
-    printf("RINGDBG %s pass %u n %u pts %llx mean %.1f %.1f", tag, rg.pass, n, (unsigned long long)pts, mx / n, my / n);
-    if (n == RING_N) { double rx = 0, ry = 0; for (uint32_t i = RING_TETHER; i < n; ++i) { rx += f[4 * i]; ry += f[4 * i + 1]; } /* lbp3: F99: ring/box part only */
-                       printf(" ring %.1f %.1f off %.1f %.1f", rx / (n - RING_TETHER), ry / (n - RING_TETHER), r6.off[0], r6.off[1]); }
-    if (rg.bp && rd_ok(rg.bp + 0x110, 16)) printf(" A %.1f %.1f B %.1f %.1f", RDF(rg.bp + 0x90), RDF(rg.bp + 0x94), RDF(rg.bp + 0x110), RDF(rg.bp + 0x114));
-    { const uint64_t p2 = RD64(set + 0x10); const uint32_t n2 = RD32(set + 0x18);
-      printf(" s10 %llx n %u p64 %.1f %.1f q64 %.1f %.1f p0 %.1f q0 %.1f p100 %.1f q100 %.1f", (unsigned long long)p2, n2, f[256], f[257],
-             p2 && n2 == n && rd_ok(p2, (uint64_t)n * 16) ? RDF(p2 + 64 * 16) : 0.0f, p2 && n2 == n && rd_ok(p2, (uint64_t)n * 16) ? RDF(p2 + 64 * 16 + 4) : 0.0f,
-             f[0], p2 && n2 == n && rd_ok(p2, 16) ? RDF(p2) : 0.0f, f[400], p2 && n2 == n && rd_ok(p2, (uint64_t)n * 16) ? RDF(p2 + 100 * 16) : 0.0f); }
-    if (dbg >= 4) for (uint32_t i = 0; i < n; i += (dbg >= 5 ? 1 : 8)) printf(" %u:%.1f,%.1f,%.1f,%.2f", i, f[4 * i], f[4 * i + 1], f[4 * i + 2], f[4 * i + 3]);
-    printf("\n");
-}
-/* called by the 60 fps code in the extra frame's RenderPrep right after the object interpolation (B = what it shows) */
-void lbp3_mouse_extra_shown(void) {
-    if (off) return;
-    ring_extra_shown();
-    tt_extra(); /* lbp3: B1-CREATE TETHER */
-    tt_log("Es");
-    rgd_phase = 1;
-    ring_dbg("Es");
-}
-float lbp3_60fps_extra_t(void); /* runtime_lbp3_60fps.c, F94 */
 void lbp3_mouse_extra(int begin) {
     if (off) return;
-    ring_dbg(begin ? "Eb" : "Ee");
-    tt_log(begin ? "Eb" : "Ee");
-    if (begin) rgd_arm('E', 1); /* F62e diagnostics: armed until the real frame starts */
+    if (begin) lbp3_rope_frame(1);
     if (begin) {
         xf.mod = 0;
         xf_npts = 0;
@@ -693,7 +378,6 @@ void lbp3_mouse_extra(int begin) {
                         const float hx = bq ? ht * (bq[0] - xf.pre[0]) : 0.0f, hy = bq ? ht * (bq[1] - xf.pre[1]) : 0.0f;
                         if (fabsf(hx) < 1500.0f && fabsf(hy) < 1500.0f && (hx != 0.0f || hy != 0.0f))
                             for (uint32_t i = 0; i < n; ++i) { pt[4 * i] += hx; pt[4 * i + 1] += hy; }
-                        memcpy(xf_prev, xf_pts, (size_t)n * 16); xf_nprev = n; xf_prev_at = pts;
                         xf_npts = n; xf_pts_at = pts;
                     }
                 }
@@ -726,7 +410,6 @@ void lbp3_mouse_extra(int begin) {
         xf_shift(d);
         ++ms.extra_mods;
     } else {
-        ring_extra_end();
         xf_restore();
         if (xf_npts) {
             float *pt = (float *)(uintptr_t)xf_pts_at;
@@ -737,12 +420,7 @@ void lbp3_mouse_extra(int begin) {
 }
 void lbp3_mouse_real(int begin) {
     if (off) return;
-    if (!begin) ring_dbg("Re"); /* the job's copy (shifted) */
-    if (begin) { rgd_arm('E', 0); rgd_arm('R', 1); } else rgd_arm('R', 0); /* F62e diagnostics */
-    ring_real(begin);
-    tt_real(begin); /* lbp3: B1-CREATE TETHER (after RING60: it owns the set when armed) */
-    tt_log(begin ? "Rb" : "Re");
-    if (begin) ring_dbg("Rb");
+    if (begin) lbp3_rope_frame(0);
     if (begin) {
         xf.mod = 0;
         if (!xf.smooth || !xf_ready()) return;
@@ -780,15 +458,6 @@ void lbp3_mouse_before_sim(unsigned char *image, uint64_t game) {
         dbg = e ? atoi(e) : 0;
         e = getenv("LBP3_MOUSE_ANYMODE"); /* diagnostics: move the cursor in every poppet mode */
         any_mode = e && *e == '1';
-        e = getenv("LBP3_60FPS_RING60");
-        if (e && *e) ring60 = atoi(e);
-        e = getenv("LBP3_B1CREATE_TETHER"); /* lbp3: B1-CREATE */
-        tt_on = !(e && *e == '0');
-        e = getenv("LBP3_B1CREATE_TETHDBG");
-        tt_dbg = e && *e == '1';
-        printf("LBP3: B1-CREATE TETHER %s: Popit cursor line follows the cursor every present (LBP3_B1CREATE_TETHER=0 off)\n", tt_on ? "on" : "off");
-        e = getenv("LBP3_60FPS_RINGPREV"); /* lbp3: F99 */
-        if (e && *e) ring_prev = *e != '0';
         e = getenv("LBP3_MOUSE_BRUSH60"); /* experiment (off): brush outline / brush thing at the half step */
         brush60 = e && *e == '1';
         e = getenv("LBP3_MOUSE_HOLDSTICK");
@@ -798,9 +467,6 @@ void lbp3_mouse_before_sim(unsigned char *image, uint64_t game) {
         printf("LBP3: MOUSE (R18) %s: Popit cursor follows the mouse in Create (F1 > Controllers)\n", off ? "off" : "on");
     }
     if (off) return;
-    tt_restore(); /* lbp3: B1-CREATE TETHER: the game's points back before #9's rope step */
-    if (tt_dbg) printf("TETH S %.2f pass %u\n", ms_now(), rg.pass + 1);
-    if (ring_prev && r6.prev_mod && r6.prev && lbp3_mouse_cursor_set && rd_ok(lbp3_mouse_cursor_set + 0x10, 8) && RD64(lbp3_mouse_cursor_set + 0x10) == r6.prev && rd_ok(r6.prev, RING_N * 16)) { memcpy((void *)(uintptr_t)r6.prev, r6.prev_saved, sizeof(r6.prev_saved)); r6.prev_mod = 0; } else if (ring_prev) r6.prev_mod = 0; /* lbp3: F99 RINGPREV: the rope step (#9) reads its own previous points */
     ++ms.steps;
     vo.valid = 0; /* the velocity override is set again below for this pass only */
     Lbp3MouseInput in;
@@ -819,13 +485,6 @@ void lbp3_mouse_before_sim(unsigned char *image, uint64_t game) {
             if (!pop || !sane_poppet(pop)) { maybe = pop; pop = poppet_for(thing, &keyed); }
         }
     }
-    ++rg.pass;
-    { static double last; const double t = ms_now();
-      if (t - last > 5000.0) { last = t;
-          if (r6.n_real || r6.n_extra || r6.n_skip) printf("LBP3: RING60 (F62d): brush ring / tether moved in %u real and %u extra frames, %u real frames without the job copy (5 s)\n", r6.n_real, r6.n_extra, r6.n_skip);
-          r6.n_real = r6.n_extra = r6.n_skip = 0;
-          if (tt.n_real || tt.n_extra || tt.n_cut || tt.n_kept) printf("LBP3: B1-CREATE TETHER: cursor line blended in %u real and %u extra frames, cut %u, left (written by the game) %u, restored %u (5 s)\n", tt.n_real, tt.n_extra, tt.n_cut, tt.n_kept, tt.n_restored);
-          tt.n_real = tt.n_extra = tt.n_cut = tt.n_kept = tt.n_restored = 0; } }
     rg.bp = 0; /* RING60: the brush / held thing's PPos (held-thing controller +0x170 -> thing +0x40) */
     if (mode == 1 && pop) {
         const uint64_t bc = cursor_controller(pop);
@@ -838,8 +497,6 @@ void lbp3_mouse_before_sim(unsigned char *image, uint64_t game) {
         if (rg.bp && pop && rd_ok(pop + 0xd40, 16)) { const uint32_t bn = RD32(pop + 0xd48); if (bn >= 3 && bn <= 256 && rd_ok(RD64(pop + 0xd40), 16)) b = rg.bp; }
         lbp3_mouse_brush_ppos = b;
     }
-    if (rg.bp) { const float ax = RDF(rg.bp + 0x90); rg.moving = fabsf(ax - rg.last_ax) > 0.5f ? 4 : rg.moving - 1; rg.last_ax = ax; }
-    else rg.moving = 0;
     const uint64_t cam = RD64(image + D_RENDER_CAMERA);
     float *pos = pop && rd_ok(pop + POPPET_POS, 16) ? (float *)(uintptr_t)(pop + POPPET_POS) : NULL;
     if (pos && !finite4(pos)) pos = NULL;
@@ -859,6 +516,7 @@ void lbp3_mouse_before_sim(unsigned char *image, uint64_t game) {
         if (dbg) printf("MOUSEDBG mode %d -> %d, sub %d -> %d\n", ms.last_mode, mode, ms.last_sub, sub);
         ms.last_mode = mode; ms.last_sub = sub;
     }
+    ms_pop = pop;
     /* Buttons: only while the player has an open poppet (Create / Popit), never in menus elsewhere. */
     uint32_t pad = 0;
     if (active && in.buttons_enabled && mode > 0) {
