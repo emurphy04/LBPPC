@@ -4074,6 +4074,8 @@ class ExtrasPage:
         for cx, hint in ((x + 22, LO.RECORDING_HINT), (right + 2, LO.REPORTS_HINT)):
             launcher.text(cx, ry + 44 + 2 * self.ROW + 4, t(hint), HINT_FONT, MUTED, 'nw', width=half - 8)
 
+        menus_from = set(scene.find_all())
+
         # Menus and trophies: switches on the left (the save list with its hint), the menu look on the right
         gy = ry + record_h + 12
         game_h = 44 + len(LO.GAME_EXTRAS) * self.ROW + 18 * len(LO.GAME_EXTRAS_HINTS) + 10 + self.KEY_H
@@ -4109,6 +4111,11 @@ class ExtrasPage:
             if item in below_from or item in before:
                 continue
             scene.addtag_withtag('extras:below', item)
+            if item not in menus_from and item != self.status:
+                scene.addtag_withtag('extras:menus', item)
+        # With "More items" open the last panel may reach into the Play button: it is away then.
+        self.menus_fit = gy + game_h + self.more_rows * self.ROW <= launcher.BAR_Y
+        self.menus_h = game_h + 12
         self.show_more(False)
         self.refresh()
 
@@ -4203,6 +4210,10 @@ class ExtrasPage:
             self.scene.move('extras:below', 0, delta)
             self.scene.move(self.counter_hint, 0, delta)
             self.trophy_key_save.cy += delta  # a Tab redraws itself at its own centre
+            if not self.menus_fit:
+                self.scene.move(self.status, 0, -self.menus_h if more else self.menus_h)
+        if not self.menus_fit:
+            self.scene.itemconfigure('extras:menus', state='hidden' if more or not self.page_shown() else 'normal')
         height = self.counter_h + (extra if more else 0)
         self.scene.image('panel:counter', theme.panel(self.w, height, t('Stats')), self.x, self.y)
         self.scene.itemconfigure(self.more_link, text=t('Fewer items') if more else
