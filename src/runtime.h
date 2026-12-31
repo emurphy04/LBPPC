@@ -20,6 +20,7 @@ extern __thread sigjmp_buf *runtime_driver_fault_recover;
 /* Restarts the game (in-game settings menu, render resolution change). */
 void runtime_restart(void);
 int runtime_savedata_mounted(void);
+void runtime_savedata_finish(int max_ms); /* before the game is ended: waits for a save being written */
 #define ABI __attribute__((sysv_abi))
 typedef void (ABI *GuestCallback)(void);
 void runtime_start(uint64_t capabilities);

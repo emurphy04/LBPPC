@@ -136,6 +136,7 @@ typedef struct Lbp3RuntimeServices {
     int (*pad_player)(int player, Lbp3PadPlayer *out);     /* player 0..3; returns the local player count */
     const char *(*user_dir)(void);                         /* runtime_file_user_dir */
     int (*keyboard_pad)(int player, Lbp3KeyboardPad *out); /* player 0..3 now; 0 = no controller */
+    void (*finish_saves)(int max_ms);                      /* runtime_savedata_finish */
 } Lbp3RuntimeServices;
 void lbp3gpu_set_runtime(const Lbp3RuntimeServices *services);
 int runtime_pad_player(int player, Lbp3PadPlayer *out); /* src/runtime_pad.c (the runtime's, for the services) */

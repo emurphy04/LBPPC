@@ -34,6 +34,7 @@
 #include "core/signals.h"
 #include "sdl_window.h"
 #include "lbp3_record.h" // lbp3 (merge M-R7)
+#include "lbp3_runtime.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 
 // bbport: input freshness (BB_LATENCY_LOG=1 or BB_FRAME_STATS=1): how often the window thread
@@ -329,6 +330,7 @@ extern "C" int bbgpu_init(const BbGpuConfig* config) {
             SDL_Delay(1);
         }
         LOG_INFO(Frontend, "Window closed by user");
+        Lbp3Runtime::FinishSaves(15000); // lbppc (GitHub #110): the game writes on in its own threads meanwhile
         Lbp3Record::Shutdown(); // lbp3 (merge M-R7): finish a video being recorded (nothing when none)
         // lbppc (A10): the shader cache's queued writes go to disk first (at most 3 s; what is
         // left is dropped whole: each permutation is one write, its metadata last).

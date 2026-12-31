@@ -27,6 +27,13 @@ inline bool KeyboardPad(int player, Lbp3KeyboardPad* out) {
     const auto* s = Services();
     return s && s->keyboard_pad && s->keyboard_pad(player, out) != 0;
 }
+/// Before the game is ended: waits until a save being written is done, at most `max_ms`.
+inline void FinishSaves(int max_ms) {
+    const auto* s = Services();
+    if (s && s->finish_saves) {
+        s->finish_saves(max_ms);
+    }
+}
 inline const char* UserDir() {
     const auto* s = Services();
     return s && s->user_dir ? s->user_dir() : nullptr;

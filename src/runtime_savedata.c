@@ -264,11 +264,21 @@ static int slot_of(const MountPoint *point) {
     int slot=atoi(point->data+9);
     return slot>=0 && slot<SLOTS && slots[slot].used ? slot : -1;
 }
+static struct timespec last_umount;
+/* Whether a save was unmounted in the last second: another part may follow. */
+static int mounted_lately(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC,&now);
+    pthread_mutex_lock(&lock);
+    const int lately=last_umount.tv_sec && now.tv_sec-last_umount.tv_sec<=1;
+    pthread_mutex_unlock(&lock);
+    return lately;
+}
 static ABI int32_t save_umount(const MountPoint *point) {
     if (!initialized) return ERR_NOT_INITIALIZED;
     pthread_mutex_lock(&lock);
     int slot=slot_of(point);
-    if (slot>=0) { runtime_file_unmount(point->data); slots[slot].used=0; }
+    if (slot>=0) { runtime_file_unmount(point->data); slots[slot].used=0; clock_gettime(CLOCK_MONOTONIC,&last_umount); }
     pthread_mutex_unlock(&lock);
     return slot>=0 ? 0 : ERR_NOT_FOUND;
 }
@@ -278,6 +288,19 @@ int runtime_savedata_mounted(void) {
     for (int i=0;i<SLOTS;++i) used+=slots[i].used;
     pthread_mutex_unlock(&lock);
     return used;
+}
+/* lbppc (GitHub #110): the game saves in steps (a level, then the profile that lists it), each its own mount. Ended
+ * between two, the parts don't belong together. Waits until nothing was mounted for half a second, at most max_ms. */
+void runtime_savedata_finish(int max_ms) {
+    int waited=0, quiet=0;
+    if (!runtime_savedata_mounted() && !mounted_lately()) return;
+    while (quiet<500 && waited<max_ms) {
+        usleep(10000);
+        waited+=10;
+        quiet=runtime_savedata_mounted() ? 0 : quiet+10;
+    }
+    printf("Runtime: waited %d ms for a save before closing%s\n",waited,quiet<500 ? "; it is still being written" : "");
+    fflush(stdout);
 }
 static ABI int32_t save_set_param(const MountPoint *point, uint32_t type, const void *buffer, uint64_t size) {
     if (!initialized) return ERR_NOT_INITIALIZED;

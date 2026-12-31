@@ -101,6 +101,16 @@ static int saver(void) {
         unmount(point);
     }
 }
+static void *save_two_parts(void *first) {
+    usleep(200000);
+    unmount(first);
+    usleep(200000);
+    char point[16];
+    assert(!mount_save("NEXT",2|32,point) && !do_close(begin(guest(point,"b"),2)));
+    usleep(300000);
+    unmount(point);
+    return NULL;
+}
 static void run_and_kill(const char *self,int ms) {
 #ifdef _WIN32
     const intptr_t child=_spawnl(_P_NOWAIT,self,"save-writes-test","saver",base,NULL);
@@ -208,6 +218,14 @@ int main(int argc,char **argv) {
     unmount(point);
     assert(whole(host_path("MADE/a"))==3 && !delete_save("MADE") && !found());
 
+    /* Closing the game waits for a save in progress and for the part that follows it, not without one. */
+    assert(!mount_save("NEW",2|4,point) && !do_close(begin(guest(point,"a"),1)));
+    pthread_t saving; assert(!pthread_create(&saving,NULL,save_two_parts,point));
+    runtime_savedata_finish(10000);
+    assert(!runtime_savedata_mounted() && whole(host_path("NEXT/b"))==2);
+    pthread_join(saving,NULL);
+    assert(!delete_save("NEW") && !delete_save("NEXT"));
+
     /* The memory blob keeps the rest when a part is written. */
     char part[4]="abc", back[4]={0};
     assert(!CALL("sceSaveDataSetupSaveDataMemory",(int32_t,uint64_t,const void *),1,4096,NULL));
@@ -217,16 +235,16 @@ int main(int argc,char **argv) {
     assert(!CALL("sceSaveDataGetSaveDataMemory",(int32_t,void *,uint64_t,int64_t),1,back,4,100) && !strcmp(back,"abc"));
 
     /* Killed at any moment: always the last whole save. */
-    int seen=0;
+    for (int i=0;i<60 && whole(host_path("KILLED/level"))<1;++i) run_and_kill(argv[0],500); /* a slow PC needs longer to start */
     for (int i=0;i<25;++i) {
         run_and_kill(argv[0],60+i*15);
         const int value=whole(host_path("KILLED/level"));
-        seen+=value>0;
+        assert(value>0);
         const int listed=!runtime_savedata_param(1,"KILLED",param);
         for (int k=1;listed && k<1280;++k) assert(param[k]==param[0]);
-        if (value>0) { assert(!mount_save("KILLED",1,point)); unmount(point); }
+        assert(!mount_save("KILLED",1,point));
+        unmount(point);
     }
-    assert(seen>3); /* a slow PC may be killed before its first save */
-    printf("save writes: ok (%d of 25 kills found a whole save)\n",seen);
+    printf("save writes: ok (25 of 25 kills found a whole save)\n");
     return 0;
 }
