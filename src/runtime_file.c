@@ -57,7 +57,7 @@ typedef struct { uint64_t at; uint32_t size; const unsigned char *bytes; } FileP
 typedef struct { char path[128]; uint64_t original, cut, total; const unsigned char *tail; uint32_t patch_count; FilePatch *patches; } FileEdit;
 static FileEdit *edits;
 static size_t edit_count;
-typedef struct { int used, host, dirty; Listing *dir; size_t position; char path[512]; char *commit, *temp;
+typedef struct { int used, host, dirty, failed; Listing *dir; size_t position; char path[512]; char *commit, *temp;
                  const FileEdit *edit; uint64_t edit_position; } File;
 typedef struct { char guest[64]; char host[512]; } Mount;
 static File files[MAX_FILES];
@@ -558,17 +558,31 @@ static int open_for_commit(const char *path,const char *source,int flags,int mod
     *commit=c; *temp=t;
     return host;
 }
-static int commit_file(const File *f) {
-    if (!f->dirty) { close(f->host); unlink(f->temp); return 0; } /* opened for writing, not written */
-    int e=fsync(f->host) ? errno : 0;
-    close(f->host);
+/* lbppc: moves a finished file over another in one step; 0 or the errno. On Windows a virus scanner, a sync client or a
+ * backup may have either file open for a moment (sharing violation, access denied): tried again for up to 2 s. */
+int runtime_file_replace(const char *from,const char *to) {
 #ifdef _WIN32
     /* POSIX rename replaces the old file in one step; MoveFileEx does with REPLACE_EXISTING. */
-    if (!e && !MoveFileExA(f->temp,f->commit,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
-        e=compat_errno_from_win32(GetLastError());
+    for (int tries=0;;++tries) {
+        if (MoveFileExA(from,to,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+            if (tries) printf("Runtime: %s was in use by another program; replaced after %d tries\n",to,tries+1);
+            return 0;
+        }
+        const DWORD why=GetLastError();
+        if ((why!=ERROR_SHARING_VIOLATION && why!=ERROR_ACCESS_DENIED && why!=ERROR_LOCK_VIOLATION) || tries==40)
+            return compat_errno_from_win32(why);
+        Sleep(50);
+    }
 #else
-    if (!e && rename(f->temp,f->commit)) e=errno;
+    return rename(from,to) ? errno : 0;
 #endif
+}
+static int commit_file(const File *f) {
+    if (!f->dirty || !f->commit) { close(f->host); unlink(f->temp); return 0; } /* opened for writing, not written; or deleted since */
+    /* lbppc: a write that failed (disk full) leaves the copy incomplete: it must not replace a good save. */
+    int e=f->failed ? f->failed : fsync(f->host) ? errno : 0;
+    if (close(f->host) && !e) e=errno;
+    if (!e) e=runtime_file_replace(f->temp,f->commit);
     if (e) {
         fprintf(stderr,"Runtime: save file %s not replaced (%s); the old one is kept\n",f->path,strerror(e));
         unlink(f->temp);
@@ -772,19 +786,43 @@ static int64_t do_pread(int fd,void *buffer,uint64_t size,int64_t offset) {
     __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED);
     return n;
 }
+/* lbppc: a write to a save file that failed: closing the file keeps the old one (commit_file). Returns -(errno). */
+static int64_t write_failed(int fd) {
+    const int e=errno ? errno : EIO;
+    File *f=fd<3 ? NULL : get(fd);
+    if (f && f->temp && !f->failed) {
+        fprintf(stderr,"Runtime: writing the save file %s failed (%s)\n",f->path,strerror(e));
+        f->failed=e;
+    }
+    return -e;
+}
+/* lbppc: a disk that fills up takes the first part of a write and refuses only the next one, and the game may not ask for
+ * the rest: it is tried here, so that a save cut short counts as failed. offset <0: at the file's position. */
+static int64_t write_rest(int fd,int h,const void *buffer,uint64_t size,int64_t offset) {
+    uint64_t done=0;
+    do {
+        const char *from=(const char *)buffer+done;
+        const ssize_t n=offset<0 ? host_write(h,from,size-done) : pwrite(h,from,size-done,offset+(int64_t)done);
+        if (n<0 || (!n && done<size)) {
+            if (!n) errno=ENOSPC;
+            const int64_t failed=write_failed(fd);
+            return done ? (int64_t)done : failed;
+        }
+        done+=(uint64_t)n;
+    } while (done<size);
+    return (int64_t)done;
+}
 static int64_t do_write(int fd,const void *buffer,uint64_t size) {
     int h=host_fd_written(fd);
     if (h<0) return -EBADF;
-    ssize_t n=host_write(h,buffer,size);
-    if (n<0) return -errno;
-    __atomic_add_fetch(&writes,1,__ATOMIC_RELAXED);
+    const int64_t n=write_rest(fd,h,buffer,size,-1);
+    if (n>=0) __atomic_add_fetch(&writes,1,__ATOMIC_RELAXED);
     return n;
 }
 static int64_t do_pwrite(int fd,const void *buffer,uint64_t size,int64_t offset) {
     int h=host_fd_written(fd);
     if (h<0) return -EBADF;
-    ssize_t n=pwrite(h,buffer,size,offset);
-    return n<0 ? -errno : n;
+    return write_rest(fd,h,buffer,size,offset);
 }
 static int64_t do_lseek(int fd,int64_t offset,int whence) {
     File *f=get(fd);
@@ -866,13 +904,30 @@ static int64_t do_getdents(int fd,char *buffer,uint64_t size,int64_t *basep) {
     pthread_mutex_unlock(&lock);
     return result;
 }
+/* lbppc: the save file `path` is deleted (to NULL) or renamed while open for writing: its copy is dropped, or replaces
+ * the new name when closed. Returns whether there was one. */
+static int retarget_copy(const char *path,const char *to) {
+    int found=0;
+    pthread_mutex_lock(&lock);
+    for (int i=3;i<MAX_FILES;++i) if (files[i].used && files[i].commit && !strcmp(files[i].commit,path)) {
+        char *name=to ? strdup(to) : NULL;
+        if (to && !name) continue;
+        if (to) { free(files[i].commit); files[i].commit=name; }
+        else { free(files[i].commit); files[i].commit=NULL; }
+        found=1;
+    }
+    pthread_mutex_unlock(&lock);
+    return found;
+}
 static int64_t path_op(const char *guest,int op,int mode) {
     if (game_path(guest)) return -EROFS;
     char path[1024];
     int e=translate(guest,path,sizeof(path));
     if (e) return -e;
+    /* lbppc: deleting a save file that is still being written also drops the copy: closing it must not bring it back. */
+    const int pending=op==2 && save_path(guest) && retarget_copy(path,NULL);
     int r= op==0 ? mkdir(path,mode ? mode : 0755) : op==1 ? rmdir(path) : unlink(path);
-    return r ? -errno : 0;
+    return r && !(pending && errno==ENOENT) ? -errno : 0;
 }
 static int64_t do_rename(const char *from,const char *to) {
     if (game_path(from) || game_path(to)) return -EROFS;
@@ -880,6 +935,14 @@ static int64_t do_rename(const char *from,const char *to) {
     int e=translate(from,a,sizeof(a));
     if (!e) e=translate(to,b,sizeof(b));
     if (e) return -e;
+    if (save_path(from) && strcmp(a,b)) {
+        /* lbppc: as on the console, the file still being written keeps its writer under the new name, and a file being
+         * written under the replaced name is gone. */
+        retarget_copy(b,NULL);
+        const int pending=retarget_copy(a,b);
+        e=runtime_file_replace(a,b);
+        return e && !(pending && e==ENOENT) ? -e : 0;
+    }
 #ifdef _WIN32
     /* POSIX rename replaces an existing target; the CRT's fails. */
     return MoveFileExA(a,b,MOVEFILE_REPLACE_EXISTING) ? 0 : -compat_errno_from_win32(GetLastError());
@@ -891,9 +954,9 @@ static int64_t do_ftruncate(int fd,int64_t length) {
     int h=host_fd_written(fd);
     if (h<0) return -EBADF;
 #ifdef _WIN32
-    return _chsize_s(h,length) ? -errno : 0;
+    return _chsize_s(h,length) ? write_failed(fd) : 0;
 #else
-    return ftruncate(h,length) ? -errno : 0;
+    return ftruncate(h,length) ? write_failed(fd) : 0;
 #endif
 }
 static int64_t do_truncate(const char *guest,int64_t length) {

@@ -74,6 +74,8 @@ int runtime_env_compat_name(const char *suffix, char *out, size_t size, const ch
 void runtime_file_configure(const char *app0, const char *user);
 void runtime_file_set_update(const char *update);
 int runtime_file_mount(const char *guest, const char *host);
+/* Moves a finished file over another in one step (Windows: again while another program has it open); 0 or the errno. */
+int runtime_file_replace(const char *from, const char *to);
 void runtime_file_unmount(const char *guest);
 int runtime_file_translate(const char *guest, char *out, size_t size);
 int64_t runtime_file_open(const char *path, int flags, int mode);
