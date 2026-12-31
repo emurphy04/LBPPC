@@ -32,13 +32,14 @@ typedef float Vec4[4];
 typedef struct {
     float p[MAX_POINTS][4], hand[2][4]; /* the points after a step, and Sackboy's hands */
     float mid[2], at[2], body[2];       /* the outline's middle; where what it is around was, and where Sackboy was */
+    float z; uint64_t thing;            /* how deep the held thing's front is, and which thing */
 } Step;
 typedef struct {
     uint64_t set, held;
     uint32_t n, rope, seen;
     int have, fresh;                    /* steps known; a step was drawn and has not been taken yet */
     Step s[2];                          /* before the last, last */
-    float at[2], body[2];
+    float at[2], body[2], z; uint64_t thing;
     int exact; uint32_t corners; float corner[MAX_OUTLINE][2]; /* the game's outline is the thing's own: with these corners */
     _Alignas(16) Vec4 show[MAX_POINTS];
 } View;
@@ -105,6 +106,13 @@ static int place(const Lbp3RopeCursor *c, int shown, float *m) {
     for (int i = 0; i < 16; ++i) if (!isfinite(m[i])) return 0;
     return 1;
 }
+/* How deep the held thing's front is where place() has it: the outline is drawn there. (The thing may be made thinner on its way.) */
+static float front(const Lbp3RopeCursor *c, int shown, const float *m) {
+    const uint64_t mesh = c->thing ? RD64(c->thing + 0x48) : 0, box = mesh && rd_ok(mesh + 0x108, 8) ? RD64(mesh + 0x108) : 0;
+    const float top = box && rd_ok(box, 0x20) ? RDF(box + 0x18) : NAN; /* the largest z of its bounds in the world */
+    if (!isfinite(top)) return m[14];
+    return top + (shown ? m[14] - RDF(RD64(c->thing + 0x40) + 0x98) : 0.0f);
+}
 static void body_at(const Lbp3RopeCursor *c, int shown, float *b) {
     b[0] = b[1] = 0.0f;
     const uint64_t bp = c->body && rd_ok(c->body + 0x40, 8) ? RD64(c->body + 0x40) : 0;
@@ -121,7 +129,7 @@ static void take(View *v) {
     Step *s = &v->s[1];
     memcpy(s->p, (const void *)(uintptr_t)RD64(v->set + SET_CUR), n * 16ull);
     memcpy(s->hand, (const void *)(uintptr_t)(v->set + SET_HAND), 32);
-    memcpy(s->at, v->at, 8); memcpy(s->body, v->body, 8);
+    memcpy(s->at, v->at, 8); memcpy(s->body, v->body, 8); s->z = v->z; s->thing = v->thing;
     for (uint32_t i = 0; i < n; ++i) if (!isfinite(s->p[i][0]) || !isfinite(s->p[i][1]) || !isfinite(s->p[i][2])) { v->have = 0; return; }
     middle(s->p + rope, n - rope, s->mid);
     if (v->have) for (uint32_t i = 0; i < n; ++i) if (fabsf(s->p[i][0] - v->s[0].p[i][0]) > 1500.0f || fabsf(s->p[i][1] - v->s[0].p[i][1]) > 1500.0f) { v->have = 0; break; } /* somewhere else at once */
@@ -183,6 +191,9 @@ static int make(View *v, const Lbp3RopeCursor *c, float t, float (*hand)[4]) {
         for (int a = 0; a < 2; ++a) d[a] = around ? m[12 + a] - (s0->at[a] + (s1->at[a] - s0->at[a]) * t) : 0.0f;
         for (uint32_t i = rope; i < n; ++i) { v->show[i][0] += d[0]; v->show[i][1] += d[1]; }
     }
+    /* A held thing glides to another layer in ten frames or more; the game's outline is there at once. (A brush: as it was.) */
+    const float dz = c->thing && s0->thing == c->thing && s1->thing == c->thing && RD64(c->thing + 0x40) != lbp3_mouse_brush_ppos ? front(c, 1, m) - (s0->z + (s1->z - s0->z) * t) : 0.0f;
+    if (fabsf(dz) > 0.01f) for (uint32_t i = rope; i < n; ++i) v->show[i][2] += dz;
     float mid[2], end[2], d0[2], d1[2], de[2];
     for (int k = 0; k < 2; ++k) for (int a = 0; a < 4; ++a) hand[k][a] = s0->hand[k][a] + (s1->hand[k][a] - s0->hand[k][a]) * t;
     for (int a = 0; a < 2; ++a) {
@@ -197,6 +208,7 @@ static int make(View *v, const Lbp3RopeCursor *c, float t, float (*hand)[4]) {
     for (uint32_t i = 0; i < rope; ++i) {
         const float w = i < h ? (float)i / (float)h : (float)(i - h) / (float)(rope - 1 - h);
         for (int a = 0; a < 2; ++a) v->show[i][a] += i < h ? d0[a] + w * (d1[a] - d0[a]) : d1[a] + w * (de[a] - d1[a]);
+        if (fabsf(dz) > 0.01f && i >= h) v->show[i][2] += w * dz;
     }
     for (uint32_t i = 0; i < n; ++i) if (!isfinite(v->show[i][0]) || !isfinite(v->show[i][1]) || !isfinite(v->show[i][2])) return 0;
     return 1;
@@ -242,8 +254,8 @@ void lbp3_rope_draw(uint64_t pop) {
         v->held = cc.thing;
         if (!extra) { /* what the points of this step are around: known now, taken with them */
             float m[16];
-            v->fresh = 1; v->at[0] = v->at[1] = 0.0f;
-            if (place(&cc, 0, m)) { v->at[0] = m[12]; v->at[1] = m[13]; }
+            v->fresh = 1; v->at[0] = v->at[1] = v->z = 0.0f; v->thing = cc.thing;
+            if (place(&cc, 0, m)) { v->at[0] = m[12]; v->at[1] = m[13]; v->z = front(&cc, 0, m); }
             body_at(&cc, 0, v->body);
         }
     }

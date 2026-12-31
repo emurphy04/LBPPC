@@ -10,6 +10,7 @@ typedef struct {
 } Lbp3RopeCursor;
 /* runtime_lbp3_mouse.c */
 int lbp3_mouse_readable(uint64_t a, uint64_t n);
+extern volatile uint64_t lbp3_mouse_brush_ppos; /* the place of the material brush in the hand, 0 = none */
 int lbp3_mouse_rope_cursor(uint64_t pop, Lbp3RopeCursor *c); /* 0 = leave it to the game */
 float lbp3_60fps_extra_t(void); /* runtime_lbp3_60fps.c: how far the extra frame is on the way to the next step */
 /* runtime_lbp3_rope.c */
