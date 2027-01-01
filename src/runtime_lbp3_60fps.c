@@ -11481,6 +11481,28 @@ int runtime_lbp3_free_lookup(uint64_t addr, char *out, size_t size) {
     }
     return n;
 }
+/* lbppc: WIREGUARD: with the Popit cursor out in Create mode, 0x1edd10 checks the cursor against every wire and hands the wire's object to
+ * 0x717fd0 (can it be seen) without a null check. A wire whose object was destroyed can stay behind empty, and the game crashed there in
+ * the next frame (read of 0x18 at 0x717fd9). An empty wire is now not seen, so the caller goes on to the next one. Every mode. */
+enum { WIRE_OBJECT_CALL = 0x1ede29, G_THING_SEEN = 0x717fd0 };
+static ABI uint64_t wire_object_hook(uint64_t thing) {
+    static int told;
+    if (thing) return ((ABI uint64_t (*)(uint64_t))GADDR(G_THING_SEEN))(thing);
+    if (!told) { told = 1; printf("LBP3: WIREGUARD: a wire without its object skipped (the Popit cursor's check; told once)\n"); }
+    return 0;
+}
+static void wire_guard_install(unsigned char *image, uint64_t size) {
+    uint64_t target;
+    g = image;
+    if (size < G_THING_SEEN || !rel32_target(WIRE_OBJECT_CALL, &target) || target != G_THING_SEEN) return;
+    unsigned char *stub = alloc_near(4096);
+    DWORD old;
+    if (!stub) { printf("LBP3: WIREGUARD: no memory for the hook\n"); return; }
+    emit_jump(stub, (const void *)wire_object_hook);
+    VirtualProtect(stub, 4096, PAGE_EXECUTE_READ, &old);
+    FlushInstructionCache(GetCurrentProcess(), stub, 4096);
+    printf("LBP3: WIREGUARD %s\n", retarget_call(WIRE_OBJECT_CALL, stub) ? "on" : "hook out of range");
+}
 void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
     fr_install(image, size); /* lbppc: FREERING, every mode */
     /* lbppc (merge step X2): the Discord status reads where the player is (runtime_lbp3_place) in every session,
@@ -11492,6 +11514,7 @@ void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
             image[G_SET_CAMERA] == 0x48)
             place_g = image;
     }
+    wire_guard_install(image, size);
     /* lbppc (merge steps S1/X1, online guard): since 0.2.0 an online session (signed in to shadNet, or BB_ONLINE=1)
      * installs the 60 fps passes as offline (Ethan's co-op test at 60 fps: "works like a charm"). M-R17 (Ethan): the
      * free camera runs online too (its Pause never does: lbp3_sim_step_hook); the Create mouse too since 0.2.0-beta1
