@@ -1173,6 +1173,17 @@ static void render_res_install(void) {
             static const unsigned char y_scale[]={0xc5,0xfa,0x10,0x8f,0xf4,0x00,0x00,0x00, 0x0f,0x1f,0x44,0x00,0x00}; /* vmovss xmm1,[rdi+0xf4]; nop5 */
             memcpy(image+0x3fe9c2,y_scale,sizeof(y_scale));
         }
+        /* The same sum for a flat thing that keeps its size on the screen wherever it is in the world (0x3fe9f0, called only
+           by the card with a level's name over its badge, 0x944cb0): signed in, that card was as much too big, and hung over
+           its badge in the wrong place, while "Play" and "More!" behind it were right. LBPPC_LEVEL_CARD_FIX=0 turns it off. */
+        static const unsigned char card_read[]={0xc5,0xfa,0x10,0xb6,0xe0,0x00,0x00,0x00, 0xc5,0xca,0x59,0x76,0x08}; /* vmovss xmm6,[rsi+0xe0]; vmulss xmm6,xmm6,[rsi+8] */
+        const char *card_fix=getenv("LBPPC_LEVEL_CARD_FIX");
+        if ((card_fix && card_fix[0]=='0') || aspect<16.0f/9.0f+0.01f) {}
+        else if (memcmp(image+0x3fea32,card_read,sizeof(card_read))) fputs("LBPPC_RENDER_RES: unexpected level card code, its size stays as it was online\n",stderr);
+        else {
+            static const unsigned char y_scale[]={0xc5,0xfa,0x10,0xb6,0xf4,0x00,0x00,0x00, 0x0f,0x1f,0x44,0x00,0x00}; /* vmovss xmm6,[rsi+0xf4]; nop5 */
+            memcpy(image+0x3fea32,y_scale,sizeof(y_scale));
+        }
     } else {
         memcpy(image+0x3fdbc3,&aspect,4);
     }
