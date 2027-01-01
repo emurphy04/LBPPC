@@ -20,5 +20,5 @@ void lbp3_rope_frame(int is_extra);
 void lbp3_rope_forget(void); /* the world goes: the point sets seen so far are of Popits that go with it */
 void lbp3_rope_init(unsigned char *image);
 int lbp3_rope_tails(void); /* every player's rope by the same rules (LBPPC_POPIT_TAIL=0: as before) */
-void lbp3_rope_draw(uint64_t pop); /* instead of the call that draws the cursor */
+void lbp3_rope_draw(uint64_t pop, float panel_t); /* instead of the call that draws the cursor; panel_t: how far this frame shows the Popit's panel from its place after the step before to the one after the newest */
 #endif

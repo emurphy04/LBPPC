@@ -9,7 +9,8 @@
  *    does it (0x6f4330, 0x54b5c0). Others (boxes, stickers): the points of the last two steps, moved along.
  *  - the rope: on its way from its shape after the step before the last to the one after the last, its ends at Sackboy's hand and
  *    at the outline as shown.
- *    The outline goes with the cursor only while the Popit is a cursor or holds something: with a page open it is around the page.
+ *    The outline goes with the cursor only while the Popit is a cursor or holds something. With a page open it is around the page,
+ *    which is drawn on a time of its own: the outline follows that one.
  *  - another player's cursor: what comes over the network is put in pop+0x200 before the step that uses it, so the frames between
  *    the steps already found the new place there. With a page open the step puts back the page's place: two places in turn. It is
  *    shown on its way from the last step's place instead, and with a page open where the last step had it.
@@ -183,7 +184,8 @@ static void leaves(const float (*p)[4], uint32_t n, const float *mid, const floa
 }
 /* what the cursor itself is used for: then the outline goes with it */
 static int is_cursor(int mode) { return mode == 1 || mode == 2; }
-static int make(View *v, const Lbp3RopeCursor *c, float t, float (*hand)[4]) {
+/* page_t: the outline is around the Popit's page, and this is how far the page is; < 0: it is not */
+static int make(View *v, const Lbp3RopeCursor *c, float t, float page_t, float (*hand)[4]) {
     const Step *s0 = &v->s[0], *s1 = &v->s[1];
     const uint32_t n = v->n, rope = v->rope, ring = n - rope;
     float m[16], body[2];
@@ -207,6 +209,13 @@ static int make(View *v, const Lbp3RopeCursor *c, float t, float (*hand)[4]) {
         const float from = tails && !(is_cursor(s0->mode) && s0->thing == s1->thing) ? 1.0f : t; /* it was something else's place before */
         for (int a = 0; a < 2; ++a) d[a] = around ? m[12 + a] - (s0->at[a] + (s1->at[a] - s0->at[a]) * from) : 0.0f;
         for (uint32_t i = rope; i < n; ++i) { v->show[i][0] += d[0]; v->show[i][1] += d[1]; }
+    }
+    if (page_t >= 0.0f) { /* the page of the step's own frame is on its way to the newest place already */
+        const float (*p0)[4] = (const float (*)[4])(extra ? s0->p : s1->p);
+        const float (*p1)[4] = extra ? (const float (*)[4])s1->p : (const float (*)[4])(uintptr_t)RD64(v->set + SET_CUR);
+        int jump = 0;
+        for (uint32_t i = rope; i < n; ++i) for (int k = 0; k < 2; ++k) jump |= !(fabsf(p1[i][k] - p0[i][k]) < 1500.0f);
+        if (!jump) for (uint32_t i = rope; i < n; ++i) for (int k = 0; k < 4; ++k) v->show[i][k] = p0[i][k] + (p1[i][k] - p0[i][k]) * page_t;
     }
     /* A held thing glides to another layer in ten frames or more; the game's outline is there at once. (A brush: as it was.) */
     const float dz = c->thing && s0->thing == c->thing && s1->thing == c->thing && RD64(c->thing + 0x40) != lbp3_mouse_brush_ppos ? front(c, 1, m) - (s0->z + (s1->z - s0->z) * t) : 0.0f;
@@ -254,7 +263,7 @@ static int cursor_shown(const Lbp3RopeCursor *c, View *v, float *was) {
     for (int a = 0; a < 2; ++a) q[a] = v->cursor[a] + (was[a] - v->cursor[a]) * t;
     return 1;
 }
-void lbp3_rope_draw(uint64_t pop) {
+void lbp3_rope_draw(uint64_t pop, float panel_t) {
     typedef void (ABI *DrawFn)(uint64_t);
     const DrawFn draw = (DrawFn)(uintptr_t)(img + G_CURSOR_DRAW);
     Lbp3RopeCursor c;
@@ -280,7 +289,8 @@ void lbp3_rope_draw(uint64_t pop) {
         Lbp3RopeCursor cc = c;
         if (i) { cc.thing = 0; cc.around = 0; cc.body = 0; }
         float hand[2][4] = {{0}};
-        if (done && v->have && make(v, &cc, extra ? lbp3_60fps_extra_t() : 1.0f, hand)) {
+        const int page = tails && !cc.thing && (i ? c.mode == 4 : c.mode == 0 || c.mode == 3); /* while something is changed, the page is at the second one */
+        if (done && v->have && make(v, &cc, extra ? lbp3_60fps_extra_t() : 1.0f, page ? panel_t : -1.0f, hand)) {
             was[k].set = set; was[k].cur = RD64(set + SET_CUR); was[k].prev = RD64(set + SET_PREV); memcpy(was[k].hand, (const void *)(uintptr_t)(set + SET_HAND), 32);
             RD64(set + SET_CUR) = RD64(set + SET_PREV) = (uint64_t)(uintptr_t)v->show;
             memcpy((void *)(uintptr_t)(set + SET_HAND), hand, 32);

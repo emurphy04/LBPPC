@@ -10390,6 +10390,7 @@ static ABI void lbp3_popit_draw_hook(uint64_t gooey) {
     if (f102_on) { memcpy(&f102_raw, (const void *)(uintptr_t)(gooey + POPIT_M), sizeof(Mat16)); memcpy(f102_ab, (const void *)(uintptr_t)(gooey + POPIT_SRC_A + 48), 12); memcpy(f102_ab + 3, (const void *)(uintptr_t)(gooey + POPIT_SRC_B + 48), 12); }
     Mat16 saved[3], delta;
     int moved = 0;
+    float panel_t = ui60 && ph == 1 ? delay_t : 1.0f; /* the outline around the panel goes with it (runtime_lbp3_rope.c) */
     if (ui60 && ph == 2 && gooey && cam && mem_readable(gooey, POPIT_M + sizeof(Mat16))) {
         /* UI60 (b): view-relative placement V = M * inverse(C) of the last real draw per gooey; this real frame draws
          * lerp(V_prev, V_now, fe_real_t) * C (C = the camera this real frame shows) */
@@ -10433,6 +10434,7 @@ static ABI void lbp3_popit_draw_hook(uint64_t gooey) {
                     const float *a = prevs[slot].v[k].m;
                     const float d[3] = {v.m[12] - a[12], v.m[13] - a[13], v.m[14] - a[14]};
                     if (len3(d) < cut_distance) {
+                        if (k == 0) panel_t = fe_real_t;
                         Mat16 mid;
                         ui_mat_lerp(&prevs[slot].v[k], &v, fe_real_t, &mid);
                         mat_mul(&mid, &shown, m);
@@ -10440,6 +10442,7 @@ static ABI void lbp3_popit_draw_hook(uint64_t gooey) {
                         prevs[slot].from[k] = prevs[slot].v[k]; prevs[slot].from_pass[k] = pose_pass; /* lbp3: F94 */
                     }
                 }
+                if (k == 0 && consecutive && prevs[slot].valid[k] && !memcmp(&prevs[slot].v[k], &v, sizeof(Mat16))) panel_t = fe_real_t;
                 prevs[slot].v[k] = v;
                 prevs[slot].valid[k] = affine;
             }
@@ -10508,7 +10511,7 @@ static ABI void lbp3_popit_draw_hook(uint64_t gooey) {
                d[12], d[13], d[14], sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), cam ? ui_screen(cam, &d[12], 0) : 0.0f, cam ? ui_screen(cam, &d[12], 1) : 0.0f,
                f102_ab[0], f102_ab[1], f102_ab[2], f102_ab[3], f102_ab[4], f102_ab[5], 10);
     }
-    lbp3_rope_draw(gooey); /* calls it (G_POPIT_DRAW), with the rope to the cursor as this frame shows it */
+    lbp3_rope_draw(gooey, panel_t); /* calls it (G_POPIT_DRAW), with the rope to the cursor as this frame shows it */
     if (moved)
         for (int k = 0; k < 3; ++k) memcpy((void *)(uintptr_t)(gooey + offs[k]), &saved[k], sizeof(Mat16));
 }
