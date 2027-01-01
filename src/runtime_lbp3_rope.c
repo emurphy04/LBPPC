@@ -9,7 +9,11 @@
  *    does it (0x6f4330, 0x54b5c0). Others (boxes, stickers): the points of the last two steps, moved along.
  *  - the rope: on its way from its shape after the step before the last to the one after the last, its ends at Sackboy's hand and
  *    at the outline as shown.
- * Render only. LBPPC_CREATE_ROPE=0: as the game has it, 30 times a second. */
+ *    The outline goes with the cursor only while the Popit is a cursor or holds something: with a page open it is around the page.
+ *  - another player's cursor: what comes over the network is put in pop+0x200 before the step that uses it, so the frames between
+ *    the steps already found the new place there. With a page open the step puts back the page's place: two places in turn. It is
+ *    shown on its way from the last step's place instead, and with a page open where the last step had it.
+ * Render only. LBPPC_CREATE_ROPE=0: as the game has it, 30 times a second. LBPPC_POPIT_TAIL=0: without the last two. */
 #ifdef _WIN32
 #include <windows.h>
 #include <math.h>
@@ -33,20 +37,23 @@ typedef struct {
     float p[MAX_POINTS][4], hand[2][4]; /* the points after a step, and Sackboy's hands */
     float mid[2], at[2], body[2];       /* the outline's middle; where what it is around was, and where Sackboy was */
     float z; uint64_t thing;            /* how deep the held thing's front is, and which thing */
+    int mode;                           /* what the Popit was used for */
 } Step;
 typedef struct {
     uint64_t set, held;
     uint32_t n, rope, seen;
     int have, fresh;                    /* steps known; a step was drawn and has not been taken yet */
+    int odd;                            /* steps left out because of the hand */
     Step s[2];                          /* before the last, last */
-    float at[2], body[2], z; uint64_t thing;
+    float at[2], body[2], z; uint64_t thing; int mode;
+    float cursor[2]; uint32_t cursor_at; /* pop+0x200 as the frame of a step had it, and which step */
     int exact; uint32_t corners; float corner[MAX_OUTLINE][2]; /* the game's outline is the thing's own: with these corners */
     _Alignas(16) Vec4 show[MAX_POINTS];
 } View;
 static View views[SETS];
 static unsigned char *img;
-static int on = -1, extra;
-static uint32_t frames;
+static int on = -1, tails, extra;
+static uint32_t frames, steps = 1;
 
 static int rd_ok(uint64_t a, uint64_t n) { return lbp3_mouse_readable(a, n); }
 static float cross2(const float *a, const float *b) { return a[0] * b[1] - a[1] * b[0]; }
@@ -125,14 +132,20 @@ static void take(View *v) {
     uint32_t n, rope;
     if (!set_ok(v->set, &n, &rope) || !job_done(v->set)) { v->have = 0; return; }
     if (n != v->n || rope != v->rope) { v->have = 0; v->n = n; v->rope = rope; }
+    /* While the Popit is closed its points stay where they were and Sackboy goes on: the first new ones have nothing to come from. */
+    const int still = tails && v->have && !v->s[1].mode && !memcmp(v->s[0].hand, v->s[1].hand, 32);
     if (v->have) v->s[0] = v->s[1];
     Step *s = &v->s[1];
     memcpy(s->p, (const void *)(uintptr_t)RD64(v->set + SET_CUR), n * 16ull);
     memcpy(s->hand, (const void *)(uintptr_t)(v->set + SET_HAND), 32);
-    memcpy(s->at, v->at, 8); memcpy(s->body, v->body, 8); s->z = v->z; s->thing = v->thing;
+    memcpy(s->at, v->at, 8); memcpy(s->body, v->body, 8); s->z = v->z; s->thing = v->thing; s->mode = v->mode;
     for (uint32_t i = 0; i < n; ++i) if (!isfinite(s->p[i][0]) || !isfinite(s->p[i][1]) || !isfinite(s->p[i][2])) { v->have = 0; return; }
     middle(s->p + rope, n - rope, s->mid);
+    /* When the hand comes back to the rope, the game has it thousands of units off for one step: without that step. */
+    if (tails && v->have && (v->body[0] != 0.0f || v->body[1] != 0.0f) && hypotf(s->hand[0][0] - s->body[0], s->hand[0][1] - s->body[1]) > 800.0f && v->odd < 2) { ++v->odd; *s = v->s[0]; return; }
+    v->odd = 0;
     if (v->have) for (uint32_t i = 0; i < n; ++i) if (fabsf(s->p[i][0] - v->s[0].p[i][0]) > 1500.0f || fabsf(s->p[i][1] - v->s[0].p[i][1]) > 1500.0f) { v->have = 0; break; } /* somewhere else at once */
+    if (still && memcmp(s->hand, v->s[0].hand, 32)) v->have = 0;
     if (!v->have) { v->s[0] = *s; v->have = 1; }
 }
 /* Is the outline the game draws the thing's own? Told once it is seen; then for as long as the thing has the same corners. */
@@ -168,6 +181,8 @@ static void leaves(const float (*p)[4], uint32_t n, const float *mid, const floa
     }
     if (best > 0.0f) { at[0] = mid[0] + best * d[0]; at[1] = mid[1] + best * d[1]; }
 }
+/* what the cursor itself is used for: then the outline goes with it */
+static int is_cursor(int mode) { return mode == 1 || mode == 2; }
 static int make(View *v, const Lbp3RopeCursor *c, float t, float (*hand)[4]) {
     const Step *s0 = &v->s[0], *s1 = &v->s[1];
     const uint32_t n = v->n, rope = v->rope, ring = n - rope;
@@ -187,8 +202,10 @@ static int make(View *v, const Lbp3RopeCursor *c, float t, float (*hand)[4]) {
         for (uint32_t i = 0; i < ring; ++i) { v->show[rope + i][0] = own[i][0]; v->show[rope + i][1] = own[i][1]; }
     } else {
         float d[2];
-        const int around = c->around && (c->thing || (fabsf(s1->mid[0] - s1->at[0]) < 300.0f && fabsf(s1->mid[1] - s1->at[1]) < 300.0f)); /* else around the open Popit */
-        for (int a = 0; a < 2; ++a) d[a] = around ? m[12 + a] - (s0->at[a] + (s1->at[a] - s0->at[a]) * t) : 0.0f;
+        int around = c->around && (c->thing || (fabsf(s1->mid[0] - s1->at[0]) < 300.0f && fabsf(s1->mid[1] - s1->at[1]) < 300.0f)); /* else around the open Popit */
+        if (tails && c->around && !(is_cursor(c->mode) && is_cursor(s1->mode) && s1->thing == c->thing)) around = 0; /* the last step's points are not around this one yet */
+        const float from = tails && !(is_cursor(s0->mode) && s0->thing == s1->thing) ? 1.0f : t; /* it was something else's place before */
+        for (int a = 0; a < 2; ++a) d[a] = around ? m[12 + a] - (s0->at[a] + (s1->at[a] - s0->at[a]) * from) : 0.0f;
         for (uint32_t i = rope; i < n; ++i) { v->show[i][0] += d[0]; v->show[i][1] += d[1]; }
     }
     /* A held thing glides to another layer in ten frames or more; the game's outline is there at once. (A brush: as it was.) */
@@ -222,9 +239,21 @@ static View *view_of(uint64_t set) {
 }
 void lbp3_rope_frame(int is_extra) { /* a shown frame starts; 0: the step's own, before the game works on its points again */
     extra = is_extra;
+    if (!is_extra) ++steps;
     if (!is_extra) for (int i = 0; i < SETS; ++i) if (views[i].set) take(&views[i]);
 }
 void lbp3_rope_forget(void) { memset(views, 0, sizeof(views)); }
+/* Another player's cursor as this frame shows it: put in pop+0x200 for the draw. 1 = it was */
+static int cursor_shown(const Lbp3RopeCursor *c, View *v, float *was) {
+    volatile float *q = (volatile float *)(uintptr_t)(c->pop + 0x200);
+    was[0] = q[0]; was[1] = q[1];
+    if (!extra) { v->cursor[0] = q[0]; v->cursor[1] = q[1]; v->cursor_at = isfinite(q[0]) && isfinite(q[1]) ? steps : 0; return 0; }
+    if (v->cursor_at != steps) return 0;
+    const float t = is_cursor(c->mode) ? lbp3_60fps_extra_t() : 0.0f;
+    if (t > 0.0f && !(fabsf(was[0] - v->cursor[0]) < 1500.0f && fabsf(was[1] - v->cursor[1]) < 1500.0f)) return 0;
+    for (int a = 0; a < 2; ++a) q[a] = v->cursor[a] + (was[a] - v->cursor[a]) * t;
+    return 1;
+}
 void lbp3_rope_draw(uint64_t pop) {
     typedef void (ABI *DrawFn)(uint64_t);
     const DrawFn draw = (DrawFn)(uintptr_t)(img + G_CURSOR_DRAW);
@@ -233,6 +262,12 @@ void lbp3_rope_draw(uint64_t pop) {
     ++frames;
     struct { uint64_t set, cur, prev; float hand[2][4]; } was[2];
     int k = 0;
+    float cursor[2], put[2]; int moved = 0;
+    if (tails && !c.own) {
+        View *v = view_of(pop + 0x480); v->seen = frames;
+        moved = cursor_shown(&c, v, cursor);
+        put[0] = RDF(pop + 0x200); put[1] = RDF(pop + 0x204);
+    }
     for (int i = 0; i < 2; ++i) { /* the one to the cursor, and the one from what is changed to the Popit's page */
         const uint64_t set = pop + (i ? 0x300 : 0x480);
         uint32_t n, rope;
@@ -254,17 +289,21 @@ void lbp3_rope_draw(uint64_t pop) {
         v->held = cc.thing;
         if (!extra) { /* what the points of this step are around: known now, taken with them */
             float m[16];
-            v->fresh = 1; v->at[0] = v->at[1] = v->z = 0.0f; v->thing = cc.thing;
+            v->fresh = 1; v->at[0] = v->at[1] = v->z = 0.0f; v->thing = cc.thing; v->mode = c.mode;
             if (place(&cc, 0, m)) { v->at[0] = m[12]; v->at[1] = m[13]; v->z = front(&cc, 0, m); }
             body_at(&cc, 0, v->body);
         }
     }
     draw(pop);
+    if (moved && RDF(pop + 0x200) == put[0] && RDF(pop + 0x204) == put[1]) { RDF(pop + 0x200) = cursor[0]; RDF(pop + 0x204) = cursor[1]; }
     while (k--) { RD64(was[k].set + SET_CUR) = was[k].cur; RD64(was[k].set + SET_PREV) = was[k].prev; memcpy((void *)(uintptr_t)(was[k].set + SET_HAND), was[k].hand, 32); }
 }
+int lbp3_rope_tails(void) { return tails; }
 void lbp3_rope_init(unsigned char *image) {
     img = image;
     const char *e = getenv("LBPPC_CREATE_ROPE");
     on = !(e && *e == '0');
+    e = getenv("LBPPC_POPIT_TAIL");
+    tails = on && !(e && *e == '0');
 }
 #endif

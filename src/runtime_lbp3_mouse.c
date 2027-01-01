@@ -22,7 +22,8 @@
  * LBP3_MOUSE=0 turns it off; LBP3_MOUSEDBG=1/2 logs (2: every finger move), 3 also scans the poppet.
  *
  * What can be set back to compare (environment, all of Create mode; 0 = as before unless it says otherwise):
- *   LBPPC_CREATE_ROPE=0          the cursor's rope and outline are drawn 30 times a second */
+ *   LBPPC_CREATE_ROPE=0          the cursor's rope and outline are drawn 30 times a second
+ *   LBPPC_POPIT_TAIL=0           the other players' Popit rope jumps between two places while their Popit is open */
 #include "runtime.h"
 #include "gpu/lbp3gpu.h"
 #include "runtime_lbp3_rope.h"
@@ -346,12 +347,21 @@ static struct { uint64_t bp; } rg;
 volatile uint64_t lbp3_mouse_brush_ppos; /* F62f: read by runtime_lbp3_60fps.c (ALTPRED sync path for the material brush) */
 static uint64_t ms_pop; /* the own player's poppet */
 int lbp3_mouse_readable(uint64_t a, uint64_t n) { return rd_ok(a, n); }
+enum { CODE_SIZE = 0x108a000 }; /* the game's code ends before its tables */
+/* What the Popit is being used for: its state (vtable +0x70), +0x20 what, +0x24 which tool. */
+uint32_t lbp3_mouse_popit_mode(uint64_t pop, int tool) {
+    const uint64_t vt = rd_ok(pop, 8) ? RD64(pop) : 0, fn = vt && rd_ok(vt + 0x70, 8) ? RD64(vt + 0x70) : 0;
+    if (!fn || fn - (uint64_t)(uintptr_t)img >= CODE_SIZE) return 0;
+    const uint64_t st = ((uint64_t (ABI *)(uint64_t))(uintptr_t)fn)(pop);
+    return st && rd_ok(st + 0x20, 8) ? RD32(st + (tool ? 0x24 : 0x20)) : 0;
+}
 /* What the drawn rope leads to (runtime_lbp3_rope.c), while one frame is drawn. */
 int lbp3_mouse_rope_cursor(uint64_t pop, Lbp3RopeCursor *c) {
     if (off || !rd_ok(pop, 0xa20) || !rd_ok(pop + 0x410, 8)) return 0;
     const int own = pop == ms_pop;
-    const uint64_t ctl = own && ms.last_mode != 1 ? 0 : cursor_controller(pop), thing = ctl && rd_ok(ctl + 0x170, 8) ? RD64(ctl + 0x170) : 0;
-    c->pop = pop; c->body = RD64(pop + 0x410); c->around = 1;
+    const int mode = own ? ms.last_mode : (int)lbp3_mouse_popit_mode(pop, 0); /* with the menu open nothing is in the hand, in nobody's */
+    const uint64_t ctl = mode != 1 && (own || lbp3_rope_tails()) ? 0 : cursor_controller(pop), thing = ctl && rd_ok(ctl + 0x170, 8) ? RD64(ctl + 0x170) : 0;
+    c->pop = pop; c->body = RD64(pop + 0x410); c->around = 1; c->own = own; c->mode = mode;
     c->thing = thing && rd_ok(thing + 0x40, 16) && rd_ok(RD64(thing + 0x40) + 0x60, 0xc0) ? thing : 0;
     return 1;
 }
