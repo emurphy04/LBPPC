@@ -1065,6 +1065,7 @@ static ABI void hook_log(uint64_t offset, uint64_t a, uint64_t b, uint64_t slot,
  * screen-sized target with immediate sizes: full, double height, 2/3, 1/3, 1/4 and 1/6 of 1920x1080. Each is
  * scaled to the requested size (CUSA00473 1.28; checked against the original bytes, else nothing changes). */
 static unsigned char *near_image_alloc(void);
+void lbp3_page_shade_install(unsigned char *image, unsigned char *page); /* runtime_lbp3_page_shade.c */
 static void render_res_install(void) {
     const char *spec=getenv("LBPPC_RENDER_RES");
     if (!spec || !*spec) return;
@@ -1163,6 +1164,7 @@ static void render_res_install(void) {
     } else {
         memcpy(image+0x3fdbc3,&aspect,4);
     }
+    if (fabsf(aspect-16.0f/9.0f)>0.01f) lbp3_page_shade_install(image,near_image_alloc());
     /* The 2D layer's canvas (menus, button prompts, subtitles), 1280x720 at 0x1060a04/0x1060a08: its projection
        (0x40ff8b) and the layout read it, so at the screen's aspect the layer widens instead of stretching. */
     /* LBPPC_UI_STRETCH=1 keeps the stretched layer. */
