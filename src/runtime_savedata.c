@@ -21,6 +21,7 @@
 
 #define ERR_PARAMETER ((int32_t)0x809F0000)
 #define ERR_NOT_INITIALIZED ((int32_t)0x809F0001)
+#define ERR_BUSY ((int32_t)0x809F0003)
 #define ERR_NOT_MOUNTED ((int32_t)0x809F0004)
 #define ERR_EXISTS ((int32_t)0x809F0007)
 #define ERR_NOT_FOUND ((int32_t)0x809F0008)
@@ -112,10 +113,28 @@ static int valid_name(const char *name, size_t max) {
     for (size_t i=0;i<n;++i) if (name[i]=='/' || name[i]=='\\' || (name[i]=='.' && (i==0 || name[i-1]=='.'))) return 0;
     return 1;
 }
-static void write_param(const char *meta, const Param *p) {
+/* lbppc: a file of ours beside a save (param.bin, icon0.png, memory.dat) is written to a copy that then replaces it in
+ * one step, as the game's own save files are (runtime_file.c): a crash or a full disk leaves the old one whole. */
+#define TEMP_SUFFIX ".bbtmp"
+static int write_whole(const char *path, const void *data, size_t size) {
+    char temp[760];
+    snprintf(temp,sizeof(temp),"%s" TEMP_SUFFIX,path);
+    FILE *f=fopen(temp,"wb");
+    int e=f ? 0 : errno;
+    if (f) {
+        errno=0;
+        if ((size && fwrite(data,1,size,f)!=size) || fflush(f) || fsync(fileno(f))) e=errno ? errno : EIO;
+        if (fclose(f) && !e) e=errno ? errno : EIO;
+        if (!e) e=runtime_file_replace(temp,path);
+        if (e) unlink(temp);
+    }
+    if (e) fprintf(stderr,"Runtime: %s not written (%s); the old one is kept\n",path,strerror(e));
+    return e;
+}
+static int write_param(const char *meta, const Param *p) {
     char path[700]; snprintf(path,sizeof(path),"%s/param.bin",meta);
-    FILE *f=fopen(path,"wb");
-    if (f) { Param copy=*p; copy.mtime=time(NULL); fwrite(&copy,sizeof(copy),1,f); fclose(f); }
+    Param copy=*p; copy.mtime=time(NULL);
+    return write_whole(path,&copy,sizeof(copy));
 }
 static int read_param(const char *meta, Param *p) {
     char path[700]; snprintf(path,sizeof(path),"%s/param.bin",meta);
@@ -123,6 +142,7 @@ static int read_param(const char *meta, Param *p) {
     FILE *f=fopen(path,"rb");
     if (!f) return -1;
     size_t n=fread(p,sizeof(*p),1,f); fclose(f);
+    if (n!=1) memset(p,0,sizeof(*p)); /* lbppc: cut short (a crash in an older version): none of it is used */
     struct stat st;
     if (!stat(path,&st)) p->mtime=st.st_mtime;
     return n==1 ? 0 : -1;
@@ -154,6 +174,41 @@ int runtime_savedata_icon(int32_t user, const char *dir, char *out, size_t size)
     snprintf(out,size,"%s/%s.sce_sys/icon0.png",base,dir);
     return 0;
 }
+/* lbppc: whether a save folder holds any file. The game creates the folder, then writes its file: a crash between the
+ * two left an empty folder, which the game took for a damaged save. A folder without files counts as no save. */
+static int has_files(const char *path, int depth) {
+    DIR *d=opendir(path);
+    int found=0;
+    for (struct dirent *e; d && !found && (e=readdir(d));) {
+        const size_t n=strlen(e->d_name), t=strlen(TEMP_SUFFIX);
+        if (!strcmp(e->d_name,".") || !strcmp(e->d_name,"..") || (n>t && !strcmp(e->d_name+n-t,TEMP_SUFFIX))) continue;
+        char child[1024]; struct stat st;
+        if ((size_t)snprintf(child,sizeof(child),"%s/%s",path,e->d_name)>=sizeof(child) || stat(child,&st)) continue;
+        found=S_ISDIR(st.st_mode) ? depth<4 && has_files(child,depth+1) : 1;
+    }
+    if (d) closedir(d);
+    return found;
+}
+/* With the lock held. */
+static int is_mounted(const char *host) {
+    for (int i=0;i<SLOTS;++i) if (slots[i].used && !strcmp(slots[i].host,host)) return 1;
+    return 0;
+}
+/* lbppc: saves the game created in this session. It may create one, unmount it before writing a file, and mount it
+ * again to write (a second local player's first save does): that empty folder is a save, not one left by an
+ * interrupted save. Only an empty folder from an earlier session counts as no save. With the lock held. */
+enum { MADE_MAX=64 };
+static char made[MADE_MAX][640];
+static int made_count;
+static int made_now(const char *host) {
+    for (int i=0;i<made_count;++i) if (!strcmp(made[i],host)) return 1;
+    return 0;
+}
+static void note_made(const char *host) {
+    if (made_now(host)) return;
+    snprintf(made[made_count<MADE_MAX ? made_count++ : MADE_MAX-1],sizeof(made[0]),"%s",host);
+}
+static int counts_as_save(const char *host) { return is_mounted(host) || made_now(host) || has_files(host,0); }
 static ABI int32_t save_initialize(const void *param) { (void)param; initialized=1; return 0; }
 static ABI int32_t save_terminate(void) {
     if (!initialized) return ERR_NOT_INITIALIZED;
@@ -168,18 +223,19 @@ static int32_t mount(int32_t user, const char *title, const DirName *dir, uint32
     snprintf(host,sizeof(host),"%s/%s",base,dir->data);
     snprintf(meta,sizeof(meta),"%s/%s.sce_sys",base,dir->data);
     struct stat st;
-    int exists=!stat(host,&st) && S_ISDIR(st.st_mode);
-    if ((mode & MODE_CREATE) && exists) return ERR_EXISTS;
-    if (!(mode & (MODE_CREATE|MODE_CREATE2)) && !exists) return ERR_NOT_FOUND;
     pthread_mutex_lock(&lock);
+    const int mounted=is_mounted(host), there=!stat(host,&st) && S_ISDIR(st.st_mode);
+    const int exists=there && counts_as_save(host);
+    if (there && !exists) printf("Runtime: save data '%s' is an empty folder (a save interrupted earlier); taken as no save\n",dir->data);
+    const int32_t refused=(mode & MODE_CREATE) && exists ? ERR_EXISTS
+        : !(mode & (MODE_CREATE|MODE_CREATE2)) && !exists ? ERR_NOT_FOUND : mounted ? ERR_BAD_MOUNTED : 0;
+    if (refused) { pthread_mutex_unlock(&lock); return refused; }
     int slot=-1;
-    for (int i=0;i<SLOTS;++i) {
-        if (slots[i].used && !strcmp(slots[i].host,host)) { pthread_mutex_unlock(&lock); return ERR_BAD_MOUNTED; }
-        if (!slots[i].used && slot<0) slot=i;
-    }
+    for (int i=0;i<SLOTS && slot<0;++i) if (!slots[i].used) slot=i;
     if (slot<0) { pthread_mutex_unlock(&lock); return ERR_MOUNT_FULL; }
     if (!exists && (make_dirs(host) || make_dirs(meta))) { pthread_mutex_unlock(&lock); return ERR_INTERNAL; }
-    if (!exists) { Param empty={0}; write_param(meta,&empty); }
+    if (!exists) { Param empty={0}; if (write_param(meta,&empty)) { pthread_mutex_unlock(&lock); return ERR_INTERNAL; } }
+    if (!exists) note_made(host);
     slots[slot].used=1;
     snprintf(slots[slot].host,sizeof(slots[slot].host),"%s",host);
     snprintf(slots[slot].meta,sizeof(slots[slot].meta),"%s",meta);
@@ -208,11 +264,21 @@ static int slot_of(const MountPoint *point) {
     int slot=atoi(point->data+9);
     return slot>=0 && slot<SLOTS && slots[slot].used ? slot : -1;
 }
+static struct timespec last_umount;
+/* Whether a save was unmounted in the last second: another part may follow. */
+static int mounted_lately(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC,&now);
+    pthread_mutex_lock(&lock);
+    const int lately=last_umount.tv_sec && now.tv_sec-last_umount.tv_sec<=1;
+    pthread_mutex_unlock(&lock);
+    return lately;
+}
 static ABI int32_t save_umount(const MountPoint *point) {
     if (!initialized) return ERR_NOT_INITIALIZED;
     pthread_mutex_lock(&lock);
     int slot=slot_of(point);
-    if (slot>=0) { runtime_file_unmount(point->data); slots[slot].used=0; }
+    if (slot>=0) { runtime_file_unmount(point->data); slots[slot].used=0; clock_gettime(CLOCK_MONOTONIC,&last_umount); }
     pthread_mutex_unlock(&lock);
     return slot>=0 ? 0 : ERR_NOT_FOUND;
 }
@@ -222,6 +288,19 @@ int runtime_savedata_mounted(void) {
     for (int i=0;i<SLOTS;++i) used+=slots[i].used;
     pthread_mutex_unlock(&lock);
     return used;
+}
+/* lbppc (GitHub #110): the game saves in steps (a level, then the profile that lists it), each its own mount. Ended
+ * between two, the parts don't belong together. Waits until nothing was mounted for half a second, at most max_ms. */
+void runtime_savedata_finish(int max_ms) {
+    int waited=0, quiet=0;
+    if (!runtime_savedata_mounted() && !mounted_lately()) return;
+    while (quiet<500 && waited<max_ms) {
+        usleep(10000);
+        waited+=10;
+        quiet=runtime_savedata_mounted() ? 0 : quiet+10;
+    }
+    printf("Runtime: waited %d ms for a save before closing%s\n",waited,quiet<500 ? "; it is still being written" : "");
+    fflush(stdout);
 }
 static ABI int32_t save_set_param(const MountPoint *point, uint32_t type, const void *buffer, uint64_t size) {
     if (!initialized) return ERR_NOT_INITIALIZED;
@@ -238,9 +317,9 @@ static ABI int32_t save_set_param(const MountPoint *point, uint32_t type, const 
     case 4: if (size<4) goto bad; memcpy(&p.user_param,buffer,4); break;
     default: goto bad;
     }
-    write_param(slots[slot].meta,&p);
+    const int failed=write_param(slots[slot].meta,&p);
     pthread_mutex_unlock(&lock);
-    return 0;
+    return failed ? ERR_INTERNAL : 0;
 bad:
     pthread_mutex_unlock(&lock);
     return ERR_PARAMETER;
@@ -253,9 +332,7 @@ static ABI int32_t save_icon(const MountPoint *point, const Icon *icon) {
     int32_t r=ERR_NOT_MOUNTED;
     if (slot>=0) {
         char path[700]; snprintf(path,sizeof(path),"%s/icon0.png",slots[slot].meta);
-        FILE *f=fopen(path,"wb");
-        r=f && fwrite(icon->buffer,1,icon->data_size,f)==icon->data_size ? 0 : ERR_INTERNAL;
-        if (f) fclose(f);
+        r=write_whole(path,icon->buffer,icon->data_size) ? ERR_INTERNAL : 0;
     }
     pthread_mutex_unlock(&lock);
     return r;
@@ -268,9 +345,20 @@ static ABI int32_t save_delete(const Delete *d) {
     snprintf(host,sizeof(host),"%s/%s",base,d->dir->data);
     snprintf(meta,sizeof(meta),"%s/%s.sce_sys",base,d->dir->data);
     struct stat st;
-    if (stat(host,&st)) return ERR_NOT_FOUND;
-    remove_tree(host);
+    pthread_mutex_lock(&lock);
+    const int32_t refused=stat(host,&st) ? ERR_NOT_FOUND : is_mounted(host) ? ERR_BUSY : 0;
+    if (refused) { pthread_mutex_unlock(&lock); return refused; }
+    /* lbppc: renamed first, then removed file by file: a crash in between leaves no half save under the old name. The
+     * leftover is removed by the next delete of the same save. */
+    char gone[700];
+    snprintf(gone,sizeof(gone),"%s" TEMP_SUFFIX,host);
+    if (!stat(gone,&st)) remove_tree(gone);
+    if (!rename(host,gone)) remove_tree(gone);
+    else remove_tree(host);
     remove_tree(meta);
+    const int left=!stat(host,&st);
+    pthread_mutex_unlock(&lock);
+    if (left) { fprintf(stderr,"Runtime: save data '%s' could not be deleted\n",d->dir->data); return ERR_INTERNAL; }
     printf("Runtime: save data '%s' deleted\n",d->dir->data);
     return 0;
 }
@@ -300,6 +388,13 @@ static ABI int32_t save_search(const SearchCond *cond, SearchResult *result) {
         size_t n=strlen(e->d_name);
         if (e->d_name[0]=='.' || n>=32 || (n>8 && !strcmp(e->d_name+n-8,".sce_sys"))) continue;
         if (cond->dir && cond->dir->data[0] && !like(e->d_name,cond->dir->data)) continue;
+        const size_t t=strlen(TEMP_SUFFIX);
+        if (n>t && !strcmp(e->d_name+n-t,TEMP_SUFFIX)) continue; /* a delete interrupted */
+        char host[680]; snprintf(host,sizeof(host),"%s/%s",base,e->d_name);
+        pthread_mutex_lock(&lock);
+        const int empty=!counts_as_save(host);
+        pthread_mutex_unlock(&lock);
+        if (empty) continue;
         if (count==capacity) { capacity=capacity ? capacity*2 : 16; entries=realloc(entries,capacity*sizeof(*entries)); }
         snprintf(entries[count].name,32,"%s",e->d_name);
         char meta[680]; snprintf(meta,sizeof(meta),"%s/%s.sce_sys",base,e->d_name);
@@ -351,11 +446,20 @@ static int32_t memory_io(void *buffer, uint64_t size, int64_t offset, int write)
     pthread_mutex_lock(&lock);
     if (!memory_size) { pthread_mutex_unlock(&lock); return ERR_MEMORY_NOT_READY; }
     if ((uint64_t)offset+size>memory_size) { pthread_mutex_unlock(&lock); return ERR_PARAMETER; }
-    FILE *f=fopen(memory_path,"r+b");
     int32_t r=ERR_INTERNAL;
-    if (f && !fseek(f,offset,SEEK_SET) &&
-        (write ? fwrite(buffer,1,size,f) : fread(buffer,1,size,f))==size) r=0;
-    if (f) fclose(f);
+    FILE *f=fopen(memory_path,"rb");
+    if (write) {
+        /* lbppc: the whole blob with the new part, written as one file. */
+        unsigned char *all=calloc(1,memory_size);
+        const size_t had=all && f ? fread(all,1,memory_size,f) : 0;
+        const int bad=!all || !f || (had<memory_size && ferror(f));
+        if (f) fclose(f);
+        if (!bad) { memcpy(all+offset,buffer,size); r=write_whole(memory_path,all,memory_size) ? ERR_INTERNAL : 0; }
+        free(all);
+    } else {
+        if (f && !fseek(f,offset,SEEK_SET) && fread(buffer,1,size,f)==size) r=0;
+        if (f) fclose(f);
+    }
     if (!r && write) ++memory_writes;
     pthread_mutex_unlock(&lock);
     return r;

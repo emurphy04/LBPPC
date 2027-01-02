@@ -1740,7 +1740,7 @@ static volatile LONG64 quit_armed_until;
 static volatile LONG quit_started;
 static DWORD WINAPI quit_menu_thread(void *unused) {
     (void)unused;
-    for (int waited=0; runtime_savedata_mounted() && waited<1500; ++waited) Sleep(10);
+    runtime_savedata_finish(15000);
     puts("Runtime: Quit Game chosen in the pause menu");
     fflush(stdout);
     bbgpu_request_quit();
@@ -3435,6 +3435,7 @@ static void apply_patches(const char *path, Segment *segments, uint64_t ns, cons
  * applied at start). Descriptors are closed first so the old GPU device and its memory are
  * released before the new process opens its own. */
 void runtime_restart(void) {
+    runtime_savedata_finish(5000);
     fflush(NULL);
 #ifdef _WIN32
     /* lbppc: run.py starts the game again when it ends with this code (the menu's Apply and restart). */
@@ -3816,7 +3817,7 @@ int main(int argc, char **argv) {
         if (bbgpu_init(&gpu)) fail("GPU initialization failed");
         /* The in-game menu's Players / Trophies / Recording pages (merge M-R7), the on-screen keyboard's pad. */
         static const Lbp3RuntimeServices services={runtime_trophy_count,runtime_trophy_get,runtime_pad_player,
-                                                   runtime_file_user_dir,runtime_pad_keyboard_read};
+                                                   runtime_file_user_dir,runtime_pad_keyboard_read,runtime_savedata_finish};
         lbp3gpu_set_runtime(&services);
         printf("GPU: window and Vulkan presenter ready; SDK 0x%08x, %u HLE symbols\n",(unsigned)sdk,bbgpu_symbol_count());
     }

@@ -108,6 +108,9 @@ if [[ ${1:-} == --test ]]; then
     out/file-mods-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -Isrc tests/test_file_edits.c $([[ $OSTYPE == msys ]] && echo src/compat_win.c -lbcrypt) -o out/file-edits-test
     out/file-edits-test
+    # Saves stay whole when the game is killed, a write fails or another program holds the file.
+    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_save_writes.c src/runtime_savedata.c $([[ $OSTYPE == msys ]] && echo src/compat_win.c -lbcrypt) -o out/save-writes-test
+    out/save-writes-test > out/save-writes-test.log
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -Isrc tests/test_file_case.c src/runtime_file.c -o out/file-case-test
     out/file-case-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_sema.c tests/test_probe_stubs.c "${runtime[@]}" out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" -o out/sema-test
