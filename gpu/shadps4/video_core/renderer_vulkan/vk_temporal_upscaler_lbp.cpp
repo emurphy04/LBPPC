@@ -474,26 +474,50 @@ void TemporalUpscaler::OnSrTail() {
     }
 }
 
+void TemporalUpscaler::FinishSrTail() {
+    sr_tail = false;
+    scheduler.EndRendering();
+    const vk::ImageMemoryBarrier2 b{
+        .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+        .srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite,
+        .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+        .dstAccessMask = vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eTransferRead,
+        .oldLayout = vk::ImageLayout::eGeneral,
+        .newLayout = vk::ImageLayout::eGeneral,
+        .image = vk::Image(sr_image),
+        .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+    };
+    scheduler.CommandBuffer().pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &b});
+    SrTailWriteBack();
+    sr_pre_valid = false;
+}
+
+bool TemporalUpscaler::SrTwoScenesOn() {
+    static const bool on = !EnvOff("LBPPC_SR_UI_TWO_SCENES", "LBP3_SR_UI_TWO_SCENES");
+    return on;
+}
+
+void TemporalUpscaler::EndSrTailEarly() {
+    FinishSrTail();
+    sr_tail_dump = -1;
+    sr_tail_depth = false;
+    sr_depth_pass = ~0ull; // the display pass's UI tests the second scene's depth, not this tail's
+    // The display pass upscales the scene colour as it is then (OnDisplayPass).
+    sr_captured = true;
+    done_this_frame = false;
+    static u32 told = 0;
+    if (++told <= 3) {
+        std::printf("Upscaler: UI after the upscale: a second scene in one frame (a fade between backdrops): its UI is "
+                    "upscaled with it this frame\n");
+    }
+}
+
 void TemporalUpscaler::OnDisplayPass() {
     ++display_passes; // F114: the scene depth copy is refreshed once per display pass
     sr_redirect = false;
     if (sr_tail) {
         // LBPPC_SR_UI_AFTER: the tail is drawn: the display pass reads the upscaled image with it.
-        sr_tail = false;
-        scheduler.EndRendering();
-        const vk::ImageMemoryBarrier2 b{
-            .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
-            .srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite,
-            .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
-            .dstAccessMask = vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eTransferRead,
-            .oldLayout = vk::ImageLayout::eGeneral,
-            .newLayout = vk::ImageLayout::eGeneral,
-            .image = vk::Image(sr_image),
-            .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
-        };
-        scheduler.CommandBuffer().pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &b});
-        SrTailWriteBack();
-        sr_pre_valid = false;
+        FinishSrTail();
         if (sr_tail_dump >= 0) {
             DumpSrImage(sr_tail_dump, "tailpost");
             sr_tail_dump = -1;

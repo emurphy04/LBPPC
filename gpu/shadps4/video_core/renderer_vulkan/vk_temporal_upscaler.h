@@ -187,6 +187,12 @@ public:
         return sr_tail_possible && sr_captured && !done_this_frame && camera_taken && address == sr_scene_address;
     }
     void OnSrTail();
+    /// lbppc (TWOSCENES, LBPPC_SR_UI_TWO_SCENES=0 off): the game draws a second scene in this frame (the first frame of
+    /// a fade between two menu backdrops). The tail so far goes back into the game's scene, which the game now keeps as
+    /// the old picture; the second scene is then drawn into the game's own targets and upscaled at the display pass with
+    /// its UI, as with LBPPC_SR_UI_AFTER=0, for this frame only.
+    void EndSrTailEarly();
+    static bool SrTwoScenesOn();
 
     // Scaled presets.
 
@@ -456,6 +462,8 @@ private:
     bool EnsureSrTailResources(u32 rw, u32 rh);
     void RecordSrTail(vk::CommandBuffer cmdbuf, u32 op, u32 mode, u32 groups_w, u32 groups_h);
     void SrTailWriteBack();
+    /// The tail's draws are done: sr_image can be read, and the game's scene gets what the tail drew.
+    void FinishSrTail();
     struct SrBuffer {
         VkBuffer buffer{};
         VmaAllocation allocation{};

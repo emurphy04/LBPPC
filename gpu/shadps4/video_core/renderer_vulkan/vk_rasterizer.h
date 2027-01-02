@@ -418,12 +418,16 @@ private:
     bool lbp_hudless_pending = false;  ///< the next display pass draw starts the UI
     bool lbp_final_comp_markers = false; ///< lbppc: the game's FinalComp marker ends the picture before the UI
     VideoCore::ImageId lbp_display_image{}; ///< the display buffer drawn last
+    bool lbp_final_comp_begins = false; ///< lbppc: the next draw is the first of the game's FinalComp
     bool lbp_scene_ended = false; ///< LbpSceneEnd took this frame's camera and depth
     void LbpEndScene();
 public:
     /// lbppc: GPU command thread, where the game's "ClearStuffWhileWaitingForMLAA" marker begins: the scene is
     /// drawn and its depth not cleared yet (the HTILE clear in that scope wipes it for the frame's end).
     void LbpSceneEnd();
+    /// lbppc: GPU command thread, where the game's "FinalComp" marker begins: its first draw may go into a texture
+    /// instead of the display buffer (the picture a menu backdrop fades from), with a second scene after it.
+    void LbpFinalCompBegin();
     /// lbppc: GPU command thread, at the end of the game's "FinalComp" marker scope: the display buffer holds the
     /// finished picture without UI (frame generation's picture before the UI).
     void LbpFinalCompEnd();
