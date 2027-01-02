@@ -134,6 +134,41 @@ LANGUAGES = [(N_('Automatic'), 'auto'), ('English (US)', '1'), ('English (UK)', 
              ('Nederlands', '6'), ('Português (Portugal)', '7'), ('Português (Brasil)', '17'), ('Русский', '8'),
              ('Suomi', '12'), ('Svenska', '13'), ('Dansk', '14'), ('Norsk', '15'), ('Polski', '16')]
 OPTIONS[-1] = OPTIONS[-1][:2] + (LANGUAGES,) + OPTIONS[-1][3:]
+# Offered for the Asian edition (CUSA00693) only. Every edition has these languages' text, but the US copy's own file map
+# (output/orbisguids.map) names Chinese fonts (gamedata/fonts/ch-*.fnt) that aren't in it.
+ASIAN_LANGUAGES = [('한국어', '9'), ('繁體中文', '10'), ('简体中文', '11')]
+
+
+def game_edition(game):
+    """The chosen game's TITLE_ID, or '' (none chosen, or its drive isn't there)."""
+    root = game_setup.Folder(game).root if game else None
+    return game_files.edition(root) if root else ''
+
+
+def languages_for(edition, setting='auto'):
+    """The Language list for an edition. While the edition can't be read (an unplugged drive), an Asian language chosen
+    before stays in the list, so it isn't lost."""
+    keep = not edition and setting in {code for _name, code in ASIAN_LANGUAGES}
+    return LANGUAGES + (ASIAN_LANGUAGES if edition == game_files.ASIA or keep else [])
+
+
+def asian_windows_language():
+    """Korean or Chinese when Windows is in it (Automatic, the Asian edition), else None."""
+    if LINUX:
+        name = next((os.environ[v] for v in ('LC_ALL', 'LC_MESSAGES', 'LANG') if os.environ.get(v)), '')
+        name = name.split('.')[0].split('@')[0]
+        return '9' if name.startswith('ko') else None if not name.startswith('zh') else \
+            '10' if name in ('zh_TW', 'zh_HK', 'zh_MO') else '11'
+    try:
+        import ctypes
+        lang = ctypes.windll.kernel32.GetUserDefaultUILanguage()
+    except (AttributeError, OSError):
+        return None
+    if lang & 0x3ff == 0x12:
+        return '9'
+    if lang & 0x3ff == 0x04:  # Chinese: Taiwan, Hong Kong and Macau write Traditional
+        return '10' if lang in (0x0404, 0x0c04, 0x1404, 0x7c04) else '11'
+    return None
 
 
 def linux_language():
@@ -1022,7 +1057,8 @@ class SetupWizard(BetaNotice):
     finishes the job). A card over the dimmed launcher, as the beta notice."""
 
     W = 660
-    INTRO = N_('LBPPC runs LittleBigPlanet 3 version 1.28 (US CUSA00473, or European CUSA00063). Choose your game and '
+    INTRO = N_('LBPPC runs LittleBigPlanet 3 version 1.28 (US CUSA00473, European CUSA00063, Latin American CUSA00810 or '
+             'Asian CUSA00693). Choose your game and '
              'its 1.28 update: as in shadPS4, the update is read from its own folder and neither folder is changed. '
              'Choose folders you extracted yourself (a .pkg must be extracted first).')
     FIELD_W = 440
@@ -2519,6 +2555,8 @@ class Launcher(tk.Tk):
             self.label(f'label:{key}', cx, cy, t(title))
             if key == 'upscaling':  # 0.2.0: what this PC can run, named so (upscaling_choice.py)
                 values = UC.choice_names(self.upscaler_availability())
+            if key == 'language':
+                values = languages_for(game_edition(self.settings.get('game')), self.settings[key])
             values = [(t(name), value) for name, value in values]  # shown in the launcher's language
             if key == 'frame_rate' and (limit := custom_limit(ini_values().get('frame_rate_limit'))):
                 values.append((frame_rate_name(limit), FRAME_RATE_CUSTOM))
@@ -2809,9 +2847,12 @@ class Launcher(tk.Tk):
     def game_language(self):
         """The PS4 language number the game gets (and the launcher's language follows): the setting, or Windows'."""
         language = self.settings.get('language', 'auto')
-        if language not in {code for _name, code in LANGUAGES}:  # Arabic (21), offered in 0.1.1 only, among others
+        edition = game_edition(self.settings.get('game'))
+        # Not offered: Arabic (21), in 0.1.1 only; Korean or Chinese after the game folder became another edition's.
+        if language not in {code for _name, code in languages_for(edition, language)}:
             language = self.settings['language'] = 'auto'
-        number = windows_language() if language == 'auto' else language
+        number = language if language != 'auto' else \
+            (asian_windows_language() if edition == game_files.ASIA else None) or windows_language()
         _GAME_LANGUAGE['number'] = number  # the file check's words about missing voices (with_language)
         return number
 
@@ -3165,10 +3206,23 @@ class Launcher(tk.Tk):
         self.scene.itemconfigure(item, state='normal' if getattr(self, 'page', 'game') == 'game' else 'hidden')
         self.play_button.set_enabled(ok and not self.process)
         changed = self.settings['game'] != self.game.get().strip()
+        if changed:
+            self.refresh_languages()
         self.store()
         if changed or 'banner' not in self.scene.images:
             self.draw_banner()
         return state
+
+    def refresh_languages(self):
+        """The Language list for the game just chosen: the Asian edition has more."""
+        if 'language' not in getattr(self, 'choices', {}):
+            return
+        var, values = self.choices['language']
+        values[:] = [(t(name), value) for name, value in
+                     languages_for(game_edition(self.game.get().strip()), self.settings['language'])]
+        self.choice_boxes['language'].configure(values=[name for name, _value in values])
+        if var.get() not in [name for name, _value in values]:
+            var.set(values[0][0])
 
     def store(self):
         self.settings['game'] = self.game.get().strip()

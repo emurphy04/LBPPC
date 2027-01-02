@@ -803,5 +803,14 @@
  "Those language packs weren't installed on the PS4 when the copy was made. When the game is set to one of these languages, characters speak English instead.",
  "Share my shader list to help other players",
  "Sends which game shaders this PC used and with which settings. No personal data, file paths or account name.",
- "Word suggestions"
+ "Word suggestions",
+ "LBPPC runs LittleBigPlanet 3 version 1.28 (US CUSA00473, European CUSA00063, Latin American CUSA00810 or Asian CUSA00693). Choose your game and its 1.28 update: as in shadPS4, the update is read from its own folder and neither folder is changed. Choose folders you extracted yourself (a .pkg must be extracted first).",
+ "This is the {region} version of LittleBigPlanet 3 ({id}). LBPPC needs one of these versions of the game: {ids}. Others won't run.",
+ "{folder} is DLC for the {region} version of LittleBigPlanet 3 ({id}). LBPPC needs one of these versions, and its DLC: {ids}.",
+ "LBPPC can't run the program in this copy ({region} version, {id}).",
+ "It isn't the same as the US version's, which LBPPC is made for. A patch or a mod can also cause this.",
+ "If your copy is unmodified, make a report and send it on the Discord.",
+ "This is the {region} version, and some of its files are its own (files: {count}).",
+ "LBPPC has no list of this version's files yet, so it can't tell if those are damaged.",
+ "Nothing to do. If the game crashes or looks wrong, make a report."
 ]

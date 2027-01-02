@@ -329,6 +329,20 @@ def voice_hashes(game, guid_map):
 FARCS = ('base_001.farc', 'chunk1_001.farc', 'craftworld_001.farc', 'intro_001.farc', 'patch_001.farc')
 
 
+def missing_chinese_fonts(game):
+    """The Chinese fonts (gamedata/fonts/ch-*.fnt) the game's file map names and the copy doesn't have, on disk or in a
+    .farc. Without them the game stays on a black screen in Chinese, from its first picture on (a US copy, tested);
+    the other editions' maps name them too, only the Asian edition is known to offer Chinese."""
+    guid_map = (game / MAP).read_bytes()
+    fonts = [(path.decode('latin-1'), fields) for fields, path in map_entries(guid_map)
+             if path.startswith(b'gamedata/fonts/ch-')]
+    missing = [(path, fields) for path, fields in fonts if not (game / path).is_file()]
+    if not missing:
+        return []
+    packed = {e[:20] for name in FARCS if (game / name).is_file() for e in farc_table(game / name)[2]}
+    return [path for path, fields in missing if guid_map[fields + 4:fields + 24] not in packed]
+
+
 def voice_fallback(game, guid_map):
     """#35: the GUIDs of the voice lists (gamedata/audio/dialogue_<language>.gsub) whose recordings this copy
     doesn't have. Each list swaps the English lines for the language's own (LBP3 loads the system language's at

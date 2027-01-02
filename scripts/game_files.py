@@ -29,7 +29,11 @@ What is required, and what only noted (decided per file from what the game reads
 - not read by LBPPC: sce_discmap.plt and sce_discmap_patch.plt (the PS4's disc-install maps: LBPPC answers the game's
   disc-map calls itself, runtime_services.c). Not checked;
 - edition files (the European copy's own voices, sku.txt, SPU plugins, maps): checked only for being there (there is
-  no list of the European copy's own files).
+  no list of the European copy's own files);
+- the Latin American and Asian copies (UNCONFIRMED): no complete one has been compared with the list yet, so which
+  files are their own isn't known. Their main program and system modules must have the US 1.28's very code (LBPPC's
+  patches are made for it: FC-22 when they don't), and their archives must be whole; any other difference is noted
+  (FC-21), never an error.
 
 Names: on Linux a file whose name differs only in capital letters from the game's is found by the game
 (runtime_file.c fold_case), so it is accepted and only logged. On Windows the game finds it only when the folder
@@ -83,7 +87,7 @@ MANIFEST = HERE / 'data' / 'lbp3-1.28-us.json.gz'
 SKIP = ('sce_sys', 'app/sce_sys')  # per account / per extraction tool
 # Not read by LBPPC at all (see the top): never checked, whatever their size.
 UNUSED = ('sce_discmap.plt', 'sce_discmap_patch.plt')
-US, EU = 'CUSA00473', 'CUSA00063'
+US, EU, LATAM, ASIA = 'CUSA00473', 'CUSA00063', 'CUSA00810', 'CUSA00693'
 # The editions the list can check: the US copy it was made from, and the European one (CUSA00063 1.28), which has the
 # same eboot, modules and .farc files, but its own French (France) and some Portuguese voice files, sku.txt, FMOD SPU
 # plugins, chunk maps and disc maps. These are checked only for being there.
@@ -92,7 +96,10 @@ REGION_FILES = {EU: ('gamedata/audio/french/', 'gamedata/audio/dialogue/french/'
                      'gamedata/audio/lbp3/dialogue/languages/french/',
                      'gamedata/audio/lbp3/dialogue/languages/portuguese/', 'gamedata_orbis/sku.txt',
                      'gamedata_orbis/spu/', 'output/', 'sce_discmap.plt', 'sce_discmap_patch.plt')}
-CHECKABLE = (US, EU)
+# Editions that run when their code is the US 1.28's (see the top). The US eboot names them in its own edition table
+# (0xac840: CUSA00810 as region A like the US one, CUSA00693 as region K), so one program serves them all.
+UNCONFIRMED = (LATAM, ASIA)
+CHECKABLE = (US, EU) + UNCONFIRMED
 # LittleBigPlanet 3's editions (as game_setup.SUPPORTED_IDS and OTHER_LBP3), by region, for messages.
 REGIONS = {US: N_('US'), EU: N_('European'), 'CUSA00762': N_('European'),
            'CUSA01072': N_('European'), 'CUSA00810': N_('Latin American'), 'CUSA01077': N_('North American'),
@@ -390,6 +397,22 @@ def add_samples(folder):
     return len(samples)
 
 
+def same_code_needed(rel):
+    """The executables an UNCONFIRMED edition must share with the US one: the main program and the system modules. (The
+    SPU plugins differ in the European copy too, and run.)"""
+    return rel == MAIN or rel.startswith('sce_module/')
+
+
+def whole_archive(path):
+    """Does a .farc end as one does (its tag is its last four bytes)? One cut short or ending in zeros doesn't."""
+    with _open(path, 'rb') as f:
+        f.seek(0, os.SEEK_END)
+        if f.tell() < 8:
+            return False
+        f.seek(-4, os.SEEK_END)
+        return f.read(4) == b'FARC'
+
+
 def regional(rel, title):
     return rel.lower().startswith(REGION_FILES.get(title, ()))
 
@@ -575,25 +598,28 @@ OUTCOMES = {
     'own_language': ('FC-18', 'warn'),
     'placeholder': ('FC-19', 'warn'),
     'own_placeholder': ('FC-20', 'warn'),
+    'own_files': ('FC-21', 'note'),
+    'program': ('FC-22', 'block'),
     'error': ('FC-99', 'unchecked'),
 }
 # Warnings that are not about crashing: said with this word instead of SEVERITY's "May crash".
 LABELS = {'language': N_('Warning'), 'own_language': N_('Warning'), 'placeholder': N_('Warning'),
           'own_placeholder': N_('Warning')}
 # Which outcomes come first when there are several: the one that explains the rest.
-ORDER = ('gone', 'edition', 'encrypted', 'no_update', 'regions', 'version', 'modified', 'locked', 'disk', 'cloud',
-         'long_path', 'missing', 'size', 'damaged', 'case', 'own_language', 'own_placeholder', 'language',
-         'placeholder', 'voices', 'ok')
+ORDER = ('gone', 'edition', 'encrypted', 'no_update', 'regions', 'program', 'version', 'modified', 'locked', 'disk',
+         'cloud', 'long_path', 'missing', 'size', 'damaged', 'case', 'own_language', 'own_placeholder', 'language',
+         'placeholder', 'voices', 'own_files', 'ok')
 # Outcomes another one already explains (without the update, the update's files are missing and the base game's
 # older ones are other sizes and contents): not said again. Files other outcomes account for are left out of the
 # general ones in outcomes().
-EXPLAINS = {'no_update': {'missing', 'size', 'damaged', 'version', 'modified'}}
+EXPLAINS = {'no_update': {'missing', 'size', 'damaged', 'version', 'modified', 'program'}}
 # Next step for the launcher: what the player does (a button or a hint can follow it).
 NEXT = {'no_update': 'choose_update', 'version': 'recopy_update', 'encrypted': 'redump', 'modified': 'recopy_update',
         'missing': 'recopy', 'size': 'recopy', 'damaged': 'recopy', 'regions': 'recopy', 'locked': 'check_again',
         'disk': 'move', 'cloud': 'keep_on_device', 'long_path': 'move', 'case': 'move', 'edition': 'choose_game',
         'gone': 'choose_game', 'error': 'check_again', 'voices': 'none', 'language': 'recopy',
-        'own_language': 'recopy', 'placeholder': 'language_pack', 'own_placeholder': 'language_pack', 'ok': 'none'}
+        'own_language': 'recopy', 'placeholder': 'language_pack', 'own_placeholder': 'language_pack',
+        'own_files': 'none', 'program': 'report', 'ok': 'none'}
 
 
 class Outcome:
@@ -660,6 +686,8 @@ class Result:
         self.voice_files = {}  # language: how many voice files the list has for it
         self.language = ''  # the voice language the game is set to (French...), '' when not known or English
         self.regional = 0  # the edition's own files, checked for being there only
+        self.own_files = []  # an UNCONFIRMED edition's files that aren't there or aren't the US copy's (noted)
+        self.own_missing = set()  # ... those of them that aren't there
         self.strict = False  # voices count as problems (support)
         self.full = False
         self.title = self.version = self.sku = ''  # the edition and version the copy reads as; sku.txt's edition
@@ -720,6 +748,17 @@ class Result:
                     (N_('The game and its update should come from the same region, or the game may crash.'), {}),
                     (N_('Copy the game and the 1.28 update of the same region from your PS4: both US (CUSA00473) or '
                         'both European (CUSA00063).'), {}), severity='warn', files=[SKU])
+        # An UNCONFIRMED edition at 1.28 with another program than the US one: LBPPC's patches don't fit it.
+        program = [n for n, (k, _d) in self.executables.items() if k in ('other', 'changed')] \
+            if self.title in UNCONFIRMED and self.version == '01.28' else []
+        if program:
+            found['program'] = Outcome(
+                'program', (N_("LBPPC can't run the program in this copy ({region} version, {id})."),
+                            {'region': Translated(REGIONS[self.title]), 'id': self.title}),
+                (N_("It isn't the same as the US version's, which LBPPC is made for. A patch or a mod can also cause "
+                    'this.'), {}),
+                (N_('If your copy is unmodified, make a report and send it on the Discord.'), {}), files=program)
+            main = None
         if main == 'other':
             version = self.version.lstrip('0') if self.version and self.version != '01.28' else ''
             found['version'] = Outcome(
@@ -779,7 +818,7 @@ class Result:
                 (N_('Copy the game from your PS4 again, with enough free space on the drive.'), {}), files=missing)
         # Files an outcome above already accounts for (the other region's own files, the main program of another
         # version or modified, encrypted executables) aren't counted again below.
-        explained = {n for key in ('regions', 'version', 'modified', 'encrypted') if key in found
+        explained = {n for key in ('regions', 'program', 'version', 'modified', 'encrypted') if key in found
                      for n in found[key].files}
         size_files = [n for n in self.wrong_size if n not in explained]
         size_files += [n for n in self.damaged if n in self.found and n not in size_files and n not in explained]
@@ -881,6 +920,12 @@ class Result:
                 (N_('Nothing to do: the game plays fine.'), {}),
                 severity='block' if self.strict else 'note',
                 files=[n for names in voices.values() for n in names])
+        if self.own_files:
+            found['own_files'] = Outcome(
+                'own_files', (N_('This is the {region} version, and some of its files are its own (files: {count}).'),
+                              {'region': Translated(REGIONS[self.title]), 'count': count(len(self.own_files))}),
+                (N_("LBPPC has no list of this version's files yet, so it can't tell if those are damaged."), {}),
+                (N_('Nothing to do. If the game crashes or looks wrong, make a report.'), {}), files=self.own_files)
         if not found:
             found['ok'] = (Outcome('ok', (N_('Your game copy is fine: every file matches LittleBigPlanet 3 1.28.'), {}))
                            if self.full else
@@ -933,6 +978,8 @@ class Result:
         name another, else None."""
         if not self.sku or not self.title or self.sku == self.title or self.sku not in REGIONS or \
                 self.title not in REGIONS:
+            return None
+        if self.title in UNCONFIRMED:  # what its sku.txt names hasn't been seen: only logged (details)
             return None
         prefixes = REGION_FILES.get(self.sku, ()) + REGION_FILES.get(self.title, ())
         files = [n for n in self.wrong_size + self.damaged if n.lower().startswith(prefixes) or n == SKU]
@@ -991,6 +1038,12 @@ class Result:
                          f'for example {next(iter(self.case_names.values()))}')
         if self.regional:
             lines.append(f'  {self.title} edition files checked for being there only: {self.regional}')
+        if self.own_files:
+            lines.append(f'  {self.title} files missing or not the US copy\'s (noted): {len(self.own_files)}')
+            lines += [f'    {name}: ' + (f'{self.found[name]:,} bytes, US {self.expected.get(name, 0):,}'
+                                         if name in self.found else 'same size, other contents'
+                                         if name not in self.own_missing else 'not there')
+                      for name in sorted(self.own_files, key=lambda n: bool(voice_language(n)))[:limit]]  # voices last
         if self.sku and self.sku != self.title:
             lines.append(f'  sku.txt names {self.sku}, param.sfo {self.title or "?"}')
         gone = self.languages_missing()
@@ -1036,7 +1089,7 @@ class Result:
                 'languages_missing': self.languages_missing(), 'voices_placeholder': self.voices_placeholder,
                 'languages_placeholder': self.languages_placeholder(), 'audio_checked': self.audio_checked,
                 'game_language': self.language,
-                'regional': self.regional}
+                'regional': self.regional, 'own_files': self.own_files, 'own_missing': sorted(self.own_missing)}
 
 
 def sku_title(folders):
@@ -1078,6 +1131,7 @@ def check(folder, full=False, progress=None, cancelled=lambda: False, update=Non
         result.unchecked_edition = title
         return result
     result.sku = sku_title(folders)
+    unconfirmed = title in UNCONFIRMED
     long_ok = None
     total = sum(entry[1] for entry in entries) if full else 0
     done = 0
@@ -1103,7 +1157,12 @@ def check(folder, full=False, progress=None, cancelled=lambda: False, update=Non
             done += size
             continue
         if found is None:
-            if voice:
+            if unconfirmed and not same_code_needed(rel) and '/' in rel and not rel.startswith('output/'):
+                result.own_files.append(rel)  # perhaps never in this edition; the archives and maps always are
+                result.own_missing.add(rel)
+                if not voice:
+                    result.expected_bytes -= size
+            elif voice:
                 result.voices.setdefault(voice, []).append(rel)
                 result.voices_missing.setdefault(voice, []).append(rel)
             else:
@@ -1127,13 +1186,37 @@ def check(folder, full=False, progress=None, cancelled=lambda: False, update=Non
                 continue
         # A voice file there is read a little to see it is audio (voice_audio): copies made on a PS4 without that
         # language pack have placeholders of the right names. Not for OneDrive's online-only files (reading downloads).
-        if voice and audio and not getattr(found, 'st_file_attributes', 0) & ONLINE_ONLY:
+        if voice and audio and not unconfirmed and not getattr(found, 'st_file_attributes', 0) & ONLINE_ONLY:
             result.audio_checked += 1
             if not voice_audio.is_real_audio(path):
                 result.voices.setdefault(voice, []).append(rel)
                 result.voices_placeholder.setdefault(voice, []).append(rel)
                 done += size
                 continue
+        if unconfirmed and not same_code_needed(rel) and not getattr(found, 'st_file_attributes', 0) & ONLINE_ONLY:
+            try:
+                same = actual == size and (file_sha(path) == sha if full else samples_of(path, size) == sampled[rel]
+                                           if rel in sampled else True)
+                broken = not same and rel.endswith('.farc') and not whole_archive(path)
+            except OSError as read_error:
+                result.errors[rel] = (classify(read_error), read_error)
+                result.unreadable.append(rel)
+                done += size
+                continue
+            result.sampled += rel in sampled and not full
+            if actual != size:
+                result.found[rel] = actual
+            if broken:
+                (result.wrong_size if actual != size else result.damaged).append(rel)
+            else:
+                if not same:
+                    result.own_files.append(rel)
+                if not voice:
+                    result.present_bytes += size
+            done += size
+            if progress and full:
+                progress(done, total)
+            continue
         if regional(rel, title):  # this edition's own version of the file: only its presence is checked
             result.present_bytes += size
             result.regional += 1

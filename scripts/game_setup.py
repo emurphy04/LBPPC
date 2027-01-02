@@ -40,15 +40,17 @@ TITLE_ID, VERSION = 'CUSA00473', '01.28'  # the game and version LBPPC's patches
 # Editions whose 1.28 runs as it is: the European CUSA00063 1.28 has the very same eboot.bin, sce_module and .farc
 # files as the US one (byte for byte); only some French and Portuguese voice files, sku.txt, the FMOD SPU plugins
 # and the chunk maps differ (game_files.REGION_FILES). The eboot finds its edition from param.sfo at run time.
-SUPPORTED_IDS = {TITLE_ID: N_('US'), 'CUSA00063': N_('European (PAL)')}
+# The Latin American and Asian ones run only when their eboot and modules are the US 1.28's too (game_files.UNCONFIRMED,
+# FC-22): the US eboot names both in its edition table, but no complete copy of them has been compared yet.
+SUPPORTED_IDS = {TITLE_ID: N_('US'), 'CUSA00063': N_('European (PAL)'), game_files.LATAM: N_('Latin American'),
+                 game_files.ASIA: N_('Asian')}
 # Its DLC is sold under the add-on service CUSA00762 (param.sfo SERVICE_ID_ADDCONT_ADD_1 = EP9000-CUSA00762_00).
-DLC_TITLE_IDS = {TITLE_ID, 'CUSA00063', 'CUSA00762'}
-SUPPORTED_LIST = ' / '.join(SUPPORTED_IDS)  # for messages: CUSA00473 / CUSA00063
+DLC_TITLE_IDS = {*SUPPORTED_IDS, 'CUSA00762'}
+SUPPORTED_LIST = ' / '.join(SUPPORTED_IDS)  # for messages: CUSA00473 / CUSA00063 / ...
 # LittleBigPlanet 3's other editions, by the region the game's own table (eboot 0x12c8718) gives each: A the Americas,
 # E Europe, J Japan, K and C Asia. CUSA00810 sold with Latin American Spanish and Brazilian Portuguese.
 OTHER_LBP3 = {'CUSA00762': N_('European (PAL)'), 'CUSA01072': N_('European (PAL)'),
-              'CUSA00810': N_('Latin American'), 'CUSA01077': N_('North American'), 'CUSA00601': N_('Japanese'),
-              'CUSA00693': N_('Asian'), 'CUSA00738': N_('Asian')}
+              'CUSA01077': N_('North American'), 'CUSA00601': N_('Japanese'), 'CUSA00738': N_('Asian')}
 # The update folder beside the game when the player didn't choose one (shadPS4's and PS4 dump tools' names).
 UPDATE_SUFFIXES = ('-UPDATE', '-update', '-Update', '-patch', '-PATCH', '-Patch', '_patch', '_update', '_UPDATE')
 SYSTEM_FILES = ('npbind.dat', 'playgo-chunk.dat')  # needed by online co-op (NP sign-in, the game's chunks)
@@ -240,8 +242,8 @@ class Folder:
             return t('No param.sfo found (sce_sys or Sc0). The extraction looks incomplete.')
         if self.title_id not in SUPPORTED_IDS:
             if self.title_id in OTHER_LBP3:
-                return t('This is the {region} version of LittleBigPlanet 3 ({id}). LBPPC needs the US or European '
-                         'version of the game ({ids}): other versions won\'t run.', region=t(OTHER_LBP3[self.title_id]),
+                return t('This is the {region} version of LittleBigPlanet 3 ({id}). LBPPC needs one of these '
+                         'versions of the game: {ids}. Others won\'t run.', region=t(OTHER_LBP3[self.title_id]),
                          id=self.title_id, ids=SUPPORTED_LIST)
             return t('This isn\'t LittleBigPlanet 3 ({id}). LBPPC needs {us}.', id=self.title_id, us=SUPPORTED_LIST)
         return None
@@ -435,8 +437,8 @@ def dlc_at(folder):
                        id=dlc.content_id or '-')
     if dlc.title_id not in DLC_TITLE_IDS:
         region = OTHER_LBP3.get(dlc.title_id)
-        return None, (t('{folder} is DLC for the {region} version of LittleBigPlanet 3 ({id}). LBPPC needs the US or '
-                        'European version ({ids}), and its DLC.', folder=folder.name, region=t(region), id=dlc.title_id,
+        return None, (t('{folder} is DLC for the {region} version of LittleBigPlanet 3 ({id}). LBPPC needs one of '
+                        'these versions, and its DLC: {ids}.', folder=folder.name, region=t(region), id=dlc.title_id,
                         ids=SUPPORTED_LIST) if region else
                       t('{folder} is DLC for another game ({id}).', folder=folder.name, id=dlc.title_id or '?'))
     return dlc, None

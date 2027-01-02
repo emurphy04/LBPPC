@@ -803,5 +803,14 @@
  "Those language packs weren't installed on the PS4 when the copy was made. When the game is set to one of these languages, characters speak English instead.": "Näitä kielipaketteja ei ollut asennettu PS4:lle, kun kopio tehtiin. Kun pelin kieli on jokin näistä, hahmot puhuvat sen sijaan englantia.",
  "Share my shader list to help other players": "Jaa varjostinluetteloni muiden pelaajien avuksi",
  "Sends which game shaders this PC used and with which settings. No personal data, file paths or account name.": "Lähettää tiedon siitä, mitä pelin varjostimia tämä PC käytti ja millä asetuksilla. Ei henkilötietoja, tiedostopolkuja eikä tilin nimeä.",
- "Word suggestions": "Sanaehdotukset"
+ "Word suggestions": "Sanaehdotukset",
+ "LBPPC runs LittleBigPlanet 3 version 1.28 (US CUSA00473, European CUSA00063, Latin American CUSA00810 or Asian CUSA00693). Choose your game and its 1.28 update: as in shadPS4, the update is read from its own folder and neither folder is changed. Choose folders you extracted yourself (a .pkg must be extracted first).": "LBPPC ajaa LittleBigPlanet 3:n version 1.28 (yhdysvaltalainen CUSA00473, eurooppalainen CUSA00063, latinalaisamerikkalainen CUSA00810 tai aasialainen CUSA00693). Valitse pelisi ja sen päivitys 1.28: kuten shadPS4:ssä, päivitys luetaan sen omasta kansiosta eikä kumpaakaan kansiota muuteta. Valitse kansiot, jotka olet purkanut itse (.pkg on purettava ensin).",
+ "This is the {region} version of LittleBigPlanet 3 ({id}). LBPPC needs one of these versions of the game: {ids}. Others won't run.": "Tämä on LittleBigPlanet 3:n {region} versio ({id}). LBPPC tarvitsee jonkin näistä pelin versioista: {ids}. Muut eivät toimi.",
+ "{folder} is DLC for the {region} version of LittleBigPlanet 3 ({id}). LBPPC needs one of these versions, and its DLC: {ids}.": "{folder} on DLC LittleBigPlanet 3:n toiselle versiolle ({id}, {region}). LBPPC tarvitsee jonkin näistä versioista ja sen DLC:t: {ids}.",
+ "LBPPC can't run the program in this copy ({region} version, {id}).": "LBPPC ei voi ajaa tämän kopion ohjelmaa ({region} versio, {id}).",
+ "It isn't the same as the US version's, which LBPPC is made for. A patch or a mod can also cause this.": "Se ei ole sama kuin yhdysvaltalaisen version, jolle LBPPC on tehty. Syynä voi olla myös korjaustiedosto tai modi.",
+ "If your copy is unmodified, make a report and send it on the Discord.": "Jos kopiotasi ei ole muokattu, tee raportti ja lähetä se Discordiin.",
+ "This is the {region} version, and some of its files are its own (files: {count}).": "Tämä on {region} versio, ja osa sen tiedostoista on vain sen omia (tiedostoja: {count}).",
+ "LBPPC has no list of this version's files yet, so it can't tell if those are damaged.": "LBPPC:llä ei ole vielä luetteloa tämän version tiedostoista, joten se ei voi tietää, ovatko ne vioittuneet.",
+ "Nothing to do. If the game crashes or looks wrong, make a report.": "Sinun ei tarvitse tehdä mitään. Jos peli kaatuu tai näyttää väärältä, tee raportti."
 }
