@@ -529,6 +529,19 @@ if (WIN32)
     target_link_libraries(srt-walker-test PRIVATE onecore)
 endif()
 
+# lbppc: online: the pause after a server's rate limit (#111), against two small servers on this PC. No game.
+add_executable(http-backoff-test EXCLUDE_FROM_ALL ../tests/test_http_backoff.cpp ../tests/test_gpu_runtime_stubs.cpp)
+target_include_directories(http-backoff-test PRIVATE bbnet/include bbnet shim third_party/httplib "${BBNET_VENDOR}" "${BBNET_VENDOR}/shadnet"
+    shadps4 "${SHADNET_PROTO_OUT}")
+target_compile_options(http-backoff-test PRIVATE -UNDEBUG -fPIC -Wno-deprecated-declarations)
+target_compile_definitions(http-backoff-test PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT CPPHTTPLIB_ZLIB_SUPPORT
+    CPPHTTPLIB_DISABLE_WINDOWS_AUTOMATIC_ROOT_CERTIFICATES_UPDATE)
+target_link_libraries(http-backoff-test PRIVATE bbgpu)
+if (WIN32)
+    target_compile_options(http-backoff-test PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/bbnet/include/bb_win_compat.h)
+    target_link_libraries(http-backoff-test PRIVATE onecore)
+endif()
+
 # bbport: which mouse input is the controller's (a mapping program's): ninja -C out/gpu pad-use-test,
 # then run it. No SDL, no GPU.
 add_executable(pad-use-test EXCLUDE_FROM_ALL ../tests/test_pad_use.cpp)

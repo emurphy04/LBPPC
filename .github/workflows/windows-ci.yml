@@ -57,7 +57,7 @@ jobs:
         run: |
           set -o pipefail
           tests="fsr411-requirements-test command-buffer-test fsr4vk-post-test motion-history-test ui-composition-test
-                 ui-composition-sharp-test jpeg-test aliasing-test blend-rewrite-test depth-stencil-state-test
+                 ui-composition-sharp-test http-backoff-test jpeg-test aliasing-test blend-rewrite-test depth-stencil-state-test
                  async-compiler-test warmup-inbox-test readback-queue-test readback-sources-test wait-diagnostics-test
                  page-state-test pad-use-test vram-warning-test upscaler-support-test lbp-upscaling-test shared-graphics-test
                  settings-union-test input-map-test game-menu-test menu-rows-test menu-preview np-guest-test wake-handle-test
