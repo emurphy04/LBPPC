@@ -185,7 +185,7 @@ enum { MAIN_FLIP_CALL = 0xbb09, RENDER_PREP_CALL = 0xb89c, FLIP_RATE_SITE = 0x5d
 /* PWorld: +0x100 array of every PPos (count +0x108), walked by the stage switch 0x1abf40.
  * PPos: +0x10 current buffer, +0x20 sync buffer A (local +0x20, world +0x60), +0xa0 render
  * buffer B (local +0xa0, world +0xe0); 0x1c2870 copies A to B when the render stage starts. */
-enum { WORLD_PPOS = 0x100, WORLD_PPOS_COUNT = 0x108, PPOS_WORLD_A = 0x60, PPOS_WORLD_B = 0xe0 };
+enum { WORLD_PPOS = 0x100, WORLD_PPOS_COUNT = 0x108, PPOS_WORLD_A = 0x60, PPOS_THING = 0x8, PPOS_WORLD_B = 0xe0 };
 /* lea r64, [rip + 0x1202b54] sites whose value becomes an animation phase (float conversion,
  * shifts, "/30" or bit blinks). Left alone: frame stamps, buffer ages, parity choices and the
  * "% 30 == 0" triggers (0x948d06, 0x9493c6). */
@@ -613,7 +613,7 @@ static int camera_mid(const Mat16 *a, const Mat16 *b, float t, Mat16 *out) {
  * interpolation (pre_pass = obj_pass then); mid: what the extra frame showed (mid_pass). */
 /* PLAYERFIX (F32): m_prev = the m before (p2_ok: of the pass before m's), pred_pass = last real frame whose B differed
  * from the sync state A (a predicted mover), delayed_pass = last real frame that showed it halfway (m_prev -> m). */
-typedef struct { uint64_t key; uint32_t pass, pre_pass, mid_pass, pred_pass, delayed_pass, p2_ok, moved_pass, p3_ok, alt, ahold, comp_pass, comp_ok; Mat16 comp; Mat16 m, pre, mid, m_prev; float mp2[3], a1[3], a0[3]; float sp_off[2], sp_graw[2]; uint32_t sp_gpass; uint8_t sp_in, sp_out, sp_on, sp_act; uint8_t sjoin; uint32_t sjoin_pass; Mat16 sj_a; } PrevPos; /* sp_*: F89a SYNCPATH */
+typedef struct { uint64_t key, thing; uint32_t pass, pre_pass, mid_pass, pred_pass, delayed_pass, p2_ok, moved_pass, p3_ok, alt, ahold, comp_pass, comp_ok; Mat16 comp; Mat16 m, pre, mid, m_prev; float mp2[3], a1[3], a0[3]; float sp_off[2], sp_graw[2]; uint32_t sp_gpass; uint8_t sp_in, sp_out, sp_on, sp_act; uint8_t sjoin; uint32_t sjoin_pass; Mat16 sj_a; } PrevPos; /* sp_*: F89a SYNCPATH */
 /* ALTPRED (F62c, LBP3_60FPS_ALTPRED=0/1, default 1 with PLAYERFIX): predicted movers whose shown state alternates every
  * pass (Create material brushes other than the square: the game moves them every other pass and the local prediction adds
  * the next 2-pass step only on the move pass, so the predicted state goes +2s, -s, +2s, -s ...). PLAYERFIX's real frames
@@ -737,6 +737,14 @@ static PrevPos *prev_find(uint64_t key) {
         if (prev_pos[i].key == key) return &prev_pos[i];
         if (!prev_pos[i].key) return NULL;
     }
+}
+/* prev_find for a live PPos: forgets the entry when the PPos (+0x8 its thing) now belongs to another thing. The game gives a
+ * deleted thing's PPos straight to the next new one (power-ups placed in Create): it was drawn between the two things' sizes,
+ * screen-filling for one extra frame. shortcut: a thing that also gets the old thing's address passes, compare a UID then. */
+static PrevPos *prev_of_ppos(uint64_t p) {
+    PrevPos *e = prev_find(p);
+    if (e && e->thing != RD64(p + PPOS_THING)) { memset(e, 0, sizeof(*e)); e->key = p; }
+    return e;
 }
 static void prev_insert(uint64_t key, const Mat16 *m);
 static void prev_rebuild(size_t cap) {
@@ -1094,7 +1102,7 @@ static void objects_record(uint64_t game) {
     for (uint32_t i = 0; i < n; ++i) {
         const uint64_t p = RD64(arr + 8ull * i);
         if (!p) continue;
-        const PrevPos *e = prev_find(p);
+        const PrevPos *e = prev_of_ppos(p);
         const float *now = (const float *)(uintptr_t)(p + PPOS_WORLD_B + 48);
         if (e && e->pass + 1 == obj_pass) {
             const float d[3] = {now[0] - e->m.m[12], now[1] - e->m.m[13], now[2] - e->m.m[14]};
@@ -1130,6 +1138,7 @@ static void objects_record(uint64_t game) {
             const uint32_t mp = e ? e->moved_pass : 0;
             prev_insert(p, (const Mat16 *)(uintptr_t)(p + PPOS_WORLD_B));
             PrevPos *ne = prev_find(p);
+            ne->thing = RD64(p + PPOS_THING);
             ne->moved_pass = moved ? obj_pass : mp;
             memcpy(ne->a0, ne->a1, sizeof(ne->a0)); /* ALTPRED: sync state A at the last two real frames */
             memcpy(ne->a1, (const void *)(uintptr_t)(p + PPOS_WORLD_A + 48), sizeof(ne->a1));
@@ -1700,7 +1709,7 @@ static void objects_interpolate(uint64_t game) {
     for (uint32_t i = 0; i < n; ++i) {
         const uint64_t p = RD64(arr + 8ull * i);
         if (!p) continue;
-        PrevPos *e = prev_find(p);
+        PrevPos *e = prev_of_ppos(p);
         if (!e || e->pass != obj_pass) continue; /* recorded in the previous pass (obj_pass not yet advanced) */
         Mat16 *cur = (Mat16 *)(uintptr_t)(p + PPOS_WORLD_B);
         Mat16 target = *cur;
