@@ -5970,12 +5970,13 @@ static void f94_delay_restore(void);
  * the list in the scene draw (#12) OUTSIDE its direct reader calls (list shown in all of #12: 2x; list shown only inside
  * the calls below: 1x, block drawn). So the extra frame culls again (a fresh list: the old one is stale after the next
  * sim step), the list reads as empty for the whole extra pass, and the scene draw's direct reader calls see it:
- * 0x579d -> 0x1944b0 (visible-thing messages), 0x5a83 / 0x5aa8 -> 0x42d6e0 (frame render: additional / post-comp UI items,
+ * 0x5a83 / 0x5aa8 -> 0x42d6e0 (frame render: additional / post-comp UI items,
  * script UI pass 0x1948e0, the burning paint), 0x5b0d -> 0x6ec980 and 0x5b16 -> 0x37a10 (world views -> 0x402f80),
- * 0x5b52 -> 0x58f290 (frontend path to 0x42d6e0). Real frames are not touched. */
+ * 0x5b52 -> 0x58f290 (frontend path to 0x42d6e0). Real frames are not touched. Not 0x579d -> 0x1944b0 (visible-thing
+ * messages): level scripts animate per message (a power-up on its pedestal turns 7.2 degrees), so they ran at presents/s / 30. */
 typedef ABI uint64_t (*B5SFn)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 static const struct { uint32_t site, target; } b5_sites[] = {
-    {0x579d, 0x1944b0}, {0x5a83, 0x42d6e0}, {0x5aa8, 0x42d6e0}, {0x5b0d, 0x6ec980}, {0x5b16, 0x37a10}, {0x5b52, 0x58f290}};
+    {0x5a83, 0x42d6e0}, {0x5aa8, 0x42d6e0}, {0x5b0d, 0x6ec980}, {0x5b16, 0x37a10}, {0x5b52, 0x58f290}};
 enum { B5_NSITES = sizeof(b5_sites) / sizeof(b5_sites[0]) };
 static uint64_t b5_tgt[B5_NSITES]; /* what each site called before (the game's function, or a stub already there: FREECAM) */
 static unsigned long b5_shown;
@@ -5991,10 +5992,10 @@ static uint64_t b5_call(int k, uint64_t a, uint64_t b, uint64_t c, uint64_t d, u
     return r;
 }
 #define B5S(k) static ABI uint64_t b5_site_##k(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f) { return b5_call(k, a, b, c, d, e, f); }
-B5S(0) B5S(1) B5S(2) B5S(3) B5S(4) B5S(5)
+B5S(0) B5S(1) B5S(2) B5S(3) B5S(4)
 #undef B5S
 static void *const b5_site_fns[B5_NSITES] = {(void *)b5_site_0, (void *)b5_site_1, (void *)b5_site_2,
-                                             (void *)b5_site_3, (void *)b5_site_4, (void *)b5_site_5};
+                                             (void *)b5_site_3, (void *)b5_site_4};
 static void b5_gate(int i, int after) { /* around every extra-pass call (CALL); #7 is the culling */
     if (!b5_scene) return;
     volatile uint32_t *cnt = (volatile uint32_t *)(uintptr_t)GADDR(0x130a8c0);
@@ -12126,7 +12127,7 @@ void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
         printf("LBP3 60fps: FLUID60: %s%c", fl_on ? "the fire, gas and smoke step once per pass; extra frames draw a copy of the last real frame's (LBPPC_60FPS_FLUID=0 off)"
                                                     : "code not as expected: off", 10);
     }
-    if (b5_scene) { /* lbp3: B5-CULL SCENELIST: the scene draw's list readers (see b5_gate); all six sites or none */
+    if (b5_scene) { /* lbp3: B5-CULL SCENELIST: the scene draw's list readers (see b5_gate); all sites or none */
         uint64_t tg[B5_NSITES];
         int ok = 1;
         for (int k = 0; ok && k < B5_NSITES; ++k) ok = rel32_target(b5_sites[k].site, &tg[k]) && tg[k];
