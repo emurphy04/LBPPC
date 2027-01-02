@@ -619,6 +619,24 @@ def script_edits(game, guid_map, settings='pause'):
     if settings in ('settings', 'settings-button'):
         shape = 2 if settings == 'settings-button' else 1
         jobs.append(('PC settings', SETTINGS_PATH, None, lambda body: settings_edit(body, shape)))
+    import community_wide  # more cards in the Community screen on a wide display (both scripts or neither)
+    side = community_wide.cards_each_side()
+    wide = []
+    if side > 2:
+        for path, sha1, change in ((community_wide.CAROUSEL_PATH, community_wide.CAROUSEL_SHA1, community_wide.carousel_edit),
+                                   (community_wide.CARDS_PATH, community_wide.CARDS_SHA1, community_wide.cards_edit)):
+            try:
+                loaded = load_script(game, guid_map, entries, path, sha1)
+                body = change(loaded[2], side, uleb, script_of) if not isinstance(loaded, str) else loaded
+            except Exception as error:  # noqa: BLE001 (the screen stays as it is rather than the game not starting)
+                body = f'{type(error).__name__}: {error}'
+            if isinstance(body, str):
+                print(f'Community screen: cards left at 5 ({body})')
+                wide = []
+                break
+            wide.append((loaded[0], repack(loaded[1], body)))
+        if wide:
+            print(f'Community screen: {2 * side + 1} cards across on this wide display')
     for name, path, sha1, change in jobs:
         try:
             loaded = load_script(game, guid_map, entries, path, sha1)
@@ -634,6 +652,7 @@ def script_edits(game, guid_map, settings='pause'):
         where = 'the pause menu' if path == SCRIPT_PATH else \
             'the Settings screen' + (' (button without heading)' if settings == 'settings-button' else '')
         print(f'{name}: added to {where} (script {hashlib.sha1(new).hexdigest()[:12]}, {len(new):,} bytes)')
+    edits += wide
     if not edits:
         return None, []
     # The .farc as the game sees it: its data, the new scripts, the table with them added (in hash order).

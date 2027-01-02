@@ -1065,6 +1065,7 @@ static ABI void hook_log(uint64_t offset, uint64_t a, uint64_t b, uint64_t slot,
  * screen-sized target with immediate sizes: full, double height, 2/3, 1/3, 1/4 and 1/6 of 1920x1080. Each is
  * scaled to the requested size (CUSA00473 1.28; checked against the original bytes, else nothing changes). */
 static unsigned char *near_image_alloc(void);
+void lbp3_page_shade_install(unsigned char *image, unsigned char *page); /* runtime_lbp3_page_shade.c */
 static void render_res_install(void) {
     const char *spec=getenv("LBPPC_RENDER_RES");
     if (!spec || !*spec) return;
@@ -1148,10 +1149,19 @@ static void render_res_install(void) {
         else if (!(stub=near_image_alloc())) fputs("LBPPC_RENDER_RES: no memory near the image, the view stays 16:9 online\n",stderr);
     }
     if (stub) {
-        /* stub: vmovss xmm2,[rip+aspect]; vucomiss xmm2,xmm1; ret. Called in place of the read; ret leaves the flags. */
+        /* stub: vmovss xmm2,[rip+aspect]; vucomiss xmm2,xmm1; ret. Called in place of the read; ret leaves the flags.
+           While the game renders a picture of its own (0x132d698, set by 0x4020f0 only: a saved Pod or costume's icon),
+           the camera's own 16:9 stays, see LBPPC_PICTURE_FIX below. */
         unsigned char *o=stub;
         float *wide=(float *)(stub+32);
         *wide=aspect;
+        const char *keep=getenv("LBPPC_PICTURE_FIX");
+        if (!(keep && keep[0]=='0')) {
+            *o++=0x80; *o++=0x3d; { int32_t d=(int32_t)((intptr_t)(image+0x132d698)-(intptr_t)(o+5)); memcpy(o,&d,4); o+=4; }
+            *o++=0x00;                          /* cmp byte [rip+rendering a picture],0 */
+            memcpy(o,aspect_read,5); o+=5;      /* vmovss xmm2,[rbx+8] */
+            *o++=0x75; *o++=0x08;               /* jne past the wide aspect */
+        }
         *o++=0xc5; *o++=0xfa; *o++=0x10; *o++=0x15; { int32_t d=(int32_t)((unsigned char *)wide-(o+4)); memcpy(o,&d,4); o+=4; }
         memcpy(o,aspect_read+5,4); o+=4;
         *o++=0xc3;
@@ -1160,9 +1170,33 @@ static void render_res_install(void) {
         static const unsigned char nop4[]={0x0f,0x1f,0x40,0x00};
         memcpy(image+0x3fe184,nop4,4);
         printf("Runtime: online, the game steps with a 16:9 camera and the view is drawn at %.3f\n",aspect);
+        /* The Popit's size (0x3fe990, called only by the Popit's matrix 0x6f4d80) divides by the projection's x scale
+           times the camera's aspect, which is 1/tan(fov/2) when both come from one aspect. Here the projection is wide
+           and the aspect 16:9, so the Popit came out as much too big as the screen is wider than 16:9 (2x at 32:9).
+           It now takes the projection's y scale (+0xf4), the same 1/tan(fov/2). LBPPC_POPIT_SIZE_FIX=0 turns it off. */
+        static const unsigned char size_read[]={0xc5,0xfa,0x10,0x8f,0xe0,0x00,0x00,0x00, 0xc5,0xf2,0x59,0x4f,0x08}; /* vmovss xmm1,[rdi+0xe0]; vmulss xmm1,xmm1,[rdi+8] */
+        const char *popit_fix=getenv("LBPPC_POPIT_SIZE_FIX");
+        if (popit_fix && popit_fix[0]=='0') {}
+        else if (memcmp(image+0x3fe9c2,size_read,sizeof(size_read))) fputs("LBPPC_RENDER_RES: unexpected Popit code, its size stays as it was online\n",stderr);
+        else {
+            static const unsigned char y_scale[]={0xc5,0xfa,0x10,0x8f,0xf4,0x00,0x00,0x00, 0x0f,0x1f,0x44,0x00,0x00}; /* vmovss xmm1,[rdi+0xf4]; nop5 */
+            memcpy(image+0x3fe9c2,y_scale,sizeof(y_scale));
+        }
+        /* The same sum for a flat thing that keeps its size on the screen wherever it is in the world (0x3fe9f0, called only
+           by the card with a level's name over its badge, 0x944cb0): signed in, that card was as much too big, and hung over
+           its badge in the wrong place, while "Play" and "More!" behind it were right. LBPPC_LEVEL_CARD_FIX=0 turns it off. */
+        static const unsigned char card_read[]={0xc5,0xfa,0x10,0xb6,0xe0,0x00,0x00,0x00, 0xc5,0xca,0x59,0x76,0x08}; /* vmovss xmm6,[rsi+0xe0]; vmulss xmm6,xmm6,[rsi+8] */
+        const char *card_fix=getenv("LBPPC_LEVEL_CARD_FIX");
+        if ((card_fix && card_fix[0]=='0') || aspect<16.0f/9.0f+0.01f) {}
+        else if (memcmp(image+0x3fea32,card_read,sizeof(card_read))) fputs("LBPPC_RENDER_RES: unexpected level card code, its size stays as it was online\n",stderr);
+        else {
+            static const unsigned char y_scale[]={0xc5,0xfa,0x10,0xb6,0xf4,0x00,0x00,0x00, 0x0f,0x1f,0x44,0x00,0x00}; /* vmovss xmm6,[rsi+0xf4]; nop5 */
+            memcpy(image+0x3fea32,y_scale,sizeof(y_scale));
+        }
     } else {
         memcpy(image+0x3fdbc3,&aspect,4);
     }
+    if (fabsf(aspect-16.0f/9.0f)>0.01f) lbp3_page_shade_install(image,near_image_alloc());
     /* The 2D layer's canvas (menus, button prompts, subtitles), 1280x720 at 0x1060a04/0x1060a08: its projection
        (0x40ff8b) and the layout read it, so at the screen's aspect the layer widens instead of stretching. */
     /* LBPPC_UI_STRETCH=1 keeps the stretched layer. */
@@ -1318,6 +1352,88 @@ static void render_res_install(void) {
                 memset(p+5,0x90,site[i].length-5);
             }
             printf("Runtime: photos framed and taken at 16:9 on the wide screen\n");
+        }
+    }
+    /* lbppc: Pictures the game takes itself (the Pod when its decoration is saved, icons of objects and costumes,
+       captures from scripts) on a screen wider than 16:9. Each is a render of the scene with its own copy of a camera
+       (0x4020f0, the only place), kept as a 16:9 picture or the square in its middle. A camera with the wide
+       projection put the whole width into it, squeezed. The copy's x column (of view times projection at 0x20 and of
+       the projection at 0xe0) is narrowed to 16:9, and the x row of the inverse (0x120) goes back by the same factor,
+       before the copy's planes are worked out (0x3fded0). Cameras that aren't wide, such as Take A Photo's above, are
+       left alone. LBPPC_PICTURE_FIX=0 leaves these pictures as they were. */
+    const char *picture_fix=getenv("LBPPC_PICTURE_FIX");
+    if (aspect>16.0f/9.0f+0.01f && !(picture_fix && picture_fix[0]=='0')) {
+        static const unsigned char planes_call[]={0xbe,0x01,0x00,0x00,0x00, 0x48,0x89,0xdf, 0xe8,0x6b,0xbd,0xff,0xff}; /* mov esi,1; mov rdi,rbx; call 0x3fded0 */
+        unsigned char *ps=NULL;
+        if (memcmp(image+0x402158,planes_call,sizeof(planes_call)))
+            fputs("Pictures: unexpected game code, saved pictures stay squeezed on a wide screen\n",stderr);
+        else ps=near_image_alloc();
+        if (ps) {
+            float *number=(float *)(ps+0x200); /* factor, 1/factor, 16:9, and the aspect from which a camera is wide */
+            number[0]=aspect/(16.0f/9.0f); number[1]=1.0f/number[0]; number[2]=16.0f/9.0f;
+            number[3]=(aspect+16.0f/9.0f)*0.5f;
+            unsigned char *o=ps;
+#define PICTURE_RIP(op,slot) do { memcpy(o,op,4); o+=4; int32_t d=(int32_t)((unsigned char *)(slot)-(o+4)); memcpy(o,&d,4); o+=4; } while (0)
+            memcpy(o,"\xc5\xfa\x10\x87\xf4\x00\x00\x00",8); o+=8;  /* vmovss xmm0,[rdi+0xf4] */
+            memcpy(o,"\xc5\xfa\x5e\x87\xe0\x00\x00\x00",8); o+=8;  /* vdivss xmm0,xmm0,[rdi+0xe0]: the projection's aspect */
+            PICTURE_RIP("\xc5\xf8\x2e\x05",number+3);                /* vucomiss xmm0,[wide from] */
+            *o++=0x0f; *o++=0x82; unsigned char *skip=o; o+=4;        /* jb done (also when not a number) */
+            PICTURE_RIP("\xc5\xfa\x10\x05",number);                  /* vmovss xmm0,[factor] */
+            static const uint32_t column[]={0x20,0x30,0x40,0x50,0xe0,0xf0,0x100,0x110};
+            for (size_t i=0;i<sizeof(column)/sizeof(*column);++i) {
+                memcpy(o,"\xc5\xfa\x59\x8f",4); memcpy(o+4,&column[i],4); o+=8; /* vmulss xmm1,xmm0,[rdi+column] */
+                memcpy(o,"\xc5\xfa\x11\x8f",4); memcpy(o+4,&column[i],4); o+=8; /* vmovss [rdi+column],xmm1 */
+            }
+            PICTURE_RIP("\xc5\xfa\x10\x05",number+1);                /* vmovss xmm0,[1/factor] */
+            memcpy(o,"\xc5\xf8\xc6\xc0\x00",5); o+=5;              /* vshufps xmm0,xmm0,xmm0,0 */
+            memcpy(o,"\xc5\xf8\x59\x8f\x20\x01\x00\x00",8); o+=8;  /* vmulps xmm1,xmm0,[rdi+0x120] */
+            memcpy(o,"\xc5\xf8\x11\x8f\x20\x01\x00\x00",8); o+=8;  /* vmovups [rdi+0x120],xmm1 */
+            PICTURE_RIP("\xc5\xfa\x10\x05",number+2);                /* vmovss xmm0,[16/9] */
+            memcpy(o,"\xc5\xfa\x11\x47\x08",5); o+=5;              /* vmovss [rdi+8],xmm0 */
+#undef PICTURE_RIP
+            int32_t d=(int32_t)(o-(skip+4)); memcpy(skip,&d,4);
+            *o++=0xe9; d=(int32_t)((intptr_t)(image+0x3fded0)-(intptr_t)(o+4)); memcpy(o,&d,4);
+            d=(int32_t)((intptr_t)ps-(intptr_t)(image+0x402165)); memcpy(image+0x402161,&d,4);
+            printf("Runtime: pictures the game takes itself are 16:9 on the wide screen\n");
+        }
+    }
+    /* lbppc: the Community screen's categories (scripts/community_wide.py shows more of them side by side on a wide
+       screen). The game asks the server for them 5 at a time, one request at a time (0x554a60, which works out the
+       page of the category it needs), so the added cards waited for two or three more pages in a row, about 2 s each,
+       the first time the screen was opened. Here a page is 20 categories (the server's lists have about 17), asked
+       for in one request: no more requests than before, usually fewer. The game sends the page size as
+       num_categories_with_results too, so each category still comes with its level, and the reply is stored by its
+       start and length (0x557cf0) whatever its size. Only with the wider Community screen; LBPPC_COMMUNITY_PAGE=5
+       keeps the game's pages (another number from 5 to 50 sets the page size). */
+    const char *cards_env=getenv("LBPPC_COMMUNITY_CARDS"), *page_env=getenv("LBPPC_COMMUNITY_PAGE");
+    const int page=page_env && *page_env ? atoi(page_env) : 20;
+    if (aspect>16.0f/9.0f+0.01f && !(cards_env && cards_env[0]=='0') && page>5 && page<=50) {
+        static const unsigned char paging[]={0x44,0x89,0xf9, 0xba,0xcd,0xcc,0xcc,0xcc, 0x48,0x0f,0xaf,0xd1, 0x48,0xc1,0xea,0x22,
+            0x8d,0x34,0x92, 0x89,0xc2, 0x29,0xf2, 0x85,0xc0, 0x0f,0x95,0xc0, 0x83,0xfa,0x05, 0x0f,0x9c,0xc1, 0x84,0xc1,
+            0xb9,0x05,0x00,0x00,0x00, 0x0f,0x45,0xca}; /* first = index/5*5; count = 5, or what is left of a known list */
+        unsigned char *pg=NULL;
+        if (memcmp(image+0x554b36,paging,sizeof(paging)))
+            fputs("Community: unexpected game code, its categories come 5 at a time\n",stderr);
+        else pg=near_image_alloc();
+        if (pg) {
+            unsigned char *o=pg;
+            const uint32_t n=(uint32_t)page;
+            *o++=0x50;                                         /* push rax (the list's length) */
+            *o++=0x44; *o++=0x89; *o++=0xf8;                   /* mov eax,r15d (the category) */
+            *o++=0x31; *o++=0xd2;                              /* xor edx,edx */
+            *o++=0xb9; memcpy(o,&n,4); o+=4;                   /* mov ecx,page */
+            *o++=0xf7; *o++=0xf1;                              /* div ecx */
+            *o++=0x69; *o++=0xf0; memcpy(o,&n,4); o+=4;        /* imul esi,eax,page: the page's first */
+            *o++=0x58;                                         /* pop rax */
+            *o++=0x89; *o++=0xc2; *o++=0x29; *o++=0xf2;        /* mov edx,eax; sub edx,esi: what is left */
+            *o++=0xb9; memcpy(o,&n,4); o+=4;                   /* mov ecx,page */
+            *o++=0x85; *o++=0xc0; *o++=0x74; *o++=0x06;        /* test eax,eax; je back (length not known yet) */
+            *o++=0x39; *o++=0xca; *o++=0x7d; *o++=0x02;        /* cmp edx,ecx; jge back */
+            *o++=0x89; *o++=0xd1;                              /* mov ecx,edx: the last, shorter page */
+            *o++=0xe9; { int32_t d=(int32_t)((intptr_t)(image+0x554b62)-(intptr_t)(o+4)); memcpy(o,&d,4); }
+            memset(image+0x554b36,0x90,sizeof(paging));
+            image[0x554b36]=0xe9; { int32_t d=(int32_t)((intptr_t)pg-(intptr_t)(image+0x554b3b)); memcpy(image+0x554b37,&d,4); }
+            printf("Runtime: Community categories asked for %d at a time\n",page);
         }
     }
     region=(uint32_t)grown;
