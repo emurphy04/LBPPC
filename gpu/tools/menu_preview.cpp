@@ -123,6 +123,7 @@ struct State {
     bool focus_first = false;
 };
 std::vector<MenuSheet::Item>* recording = nullptr;
+bool asked_close = false; // a frame asked for the menu to close (BackCloses clears it)
 
 void Record(const MenuSheet::Item& item, void*) {
     if (recording) {
@@ -346,6 +347,7 @@ std::vector<MenuSheet::Item> Frame(State& st, float w, float h, MenuSheet::Frame
         DrawPage(st, page, k);
         MenuSheet::End(MenuSkin::Stitched(), k, frame, out, st.description.c_str(), st.status);
     }
+    asked_close |= out.close;
     ImGui::PopFont();
     ImGui::Render();
     UpdateTextures(ImGui::GetDrawData());
@@ -442,6 +444,13 @@ ImGuiID Focused() {
     return GImGui->NavId;
 }
 
+// A press of Circle: did it close the menu?
+bool BackCloses(State& st, float w, float h, const MenuSheet::Frame& frame, int page) {
+    asked_close = false;
+    Press(st, w, h, frame, page, ImGuiKey_GamepadFaceRight);
+    return asked_close;
+}
+
 // What a row's value is now (to see a press change it).
 std::string ValueOf(const State& st, const MenuSheet::Item& item) {
     const std::string key = item.text;
@@ -502,6 +511,26 @@ void NavWalk(float w, float h, int page) {
                 Press(st, w, h, frame, page, ImGuiKey_GamepadDpadDown);
                 Press(st, w, h, frame, page, ImGuiKey_GamepadFaceDown);
             }
+            // Circle with a list open, or a slider being changed, leaves only that.
+            if (kind == "list" || kind == "slider") {
+                const std::string row = std::string(where) + ": " + kind + " \"" + item.text + "\"";
+                Press(st, w, h, frame, page, ImGuiKey_GamepadFaceDown);
+                for (int i = 0; i < 4; ++i) {
+                    Frame(st, w, h, frame, page);
+                }
+                const auto busy = [] {
+                    return ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup) || ImGui::IsAnyItemActive();
+                };
+                if (!busy()) {
+                    Fail(row + " did not open");
+                }
+                if (BackCloses(st, w, h, frame, page)) {
+                    Fail(row + ": Circle closed the whole menu");
+                }
+                if (busy()) {
+                    Fail(row + ": Circle did not leave it");
+                }
+            }
             if (ValueOf(st, item) == before) {
                 Fail(std::string(where) + ": the controller cannot change " + kind + " \"" + item.text + "\"");
             }
@@ -523,6 +552,9 @@ void NavWalk(float w, float h, int page) {
     }
     if (focusable.empty() && page != MenuRows::PageAbout) {
         Fail(std::string(where) + ": no row takes input");
+    }
+    if (!BackCloses(st, w, h, frame, page)) { // nothing open: Circle closes the menu
+        Fail(std::string(where) + ": Circle did not close the menu");
     }
 }
 
