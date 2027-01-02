@@ -616,6 +616,36 @@ static void coop_reset(void) {
     memset(local,0,sizeof(local));
     memset(logged_in,0,sizeof(logged_in));
 }
+/* A controller is plugged in: SDL holds its joystick lock for 0.2 s (the pad lock here, which waits behind it). The
+ * game's reads give the last input again, its rumble returns at once, and the new input comes when that is over. */
+static void test_controllers_looked_up(SDL_Joystick *joystick) {
+    PadData data;
+    const uint8_t motors[2]={10,20};
+    assert(pad_read_state(1,&data)==0 && !data.buttons);
+    assert(SDL_SetJoystickVirtualButton(joystick,SDL_GAMEPAD_BUTTON_SOUTH,true));
+    SDL_UpdateJoysticks();
+    SDL_UpdateGamepads();
+    assert(pad_read_state(1,&data)==0 && (data.buttons & BTN_CROSS));
+    pad_wait_ms=8;
+    pthread_mutex_lock(&lock);
+    const uint64_t last=data.timestamp, start=now_us();
+    int reads_done=0;
+    while (now_us()-start<200000) {
+        assert(pad_read_state(1,&data)==0 && (data.buttons & BTN_CROSS) && data.timestamp>last);
+        assert(pad_vibration(1,motors)==0);
+        ++reads_done;
+        SDL_Delay(1);
+    }
+    pthread_mutex_unlock(&lock);
+    pad_wait_ms=2000;
+    assert(reads_done>5); /* the first one waits pad_wait_ms, the others do not */
+    assert(SDL_SetJoystickVirtualButton(joystick,SDL_GAMEPAD_BUTTON_SOUTH,false));
+    SDL_UpdateJoysticks();
+    SDL_UpdateGamepads();
+    for (int i=0;i<1000 && (data.buttons & BTN_CROSS);++i) { SDL_Delay(1); assert(pad_read_state(1,&data)==0); }
+    assert(!(data.buttons & BTN_CROSS));
+    puts("PASS: the game goes on with the last input while SDL looks at the controllers");
+}
 /* Ethan, two real controllers (2026-12-02): the second one pressed Cross before Start, became player 1's controller, and
  * Start on it then only paused the game. Uses nothing of the fix, so it also builds with the code before it. */
 static void test_second_pad_presses_cross_first(SDL_Joystick *p1_joystick) {
@@ -1060,6 +1090,7 @@ static void test_console_joining(SDL_Joystick *p1_joystick) {
 }
 
 int main(void) {
+    pad_wait_ms=2000;
     test_binding_evaluation();
     test_alt_enter_hidden();
     test_combos();
@@ -1192,6 +1223,7 @@ int main(void) {
     assert(pad_read_state(2,&data)==0 && !data.connected && !logged_in[2]);
     assert(pad_close(2)==0 && pad_read_state(2,&data)==ERR_INVALID_HANDLE);
     test_second_pad_presses_cross_first(joystick);
+    test_controllers_looked_up(joystick);
 #ifdef REGRESSION_ONLY
     return 0;
 #else
