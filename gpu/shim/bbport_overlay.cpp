@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "bbport_overlay.h"
+#include "bbport_confirm.h" // Cross or Circle confirms (the Asian copy)
 #include "bbport_invite.h"
 
 #include <algorithm>
@@ -431,8 +432,9 @@ ImGuiKey KeyFromSdl(SDL_Keycode key) {
 
 ImGuiKey KeyFromGamepad(u8 button) {
     switch (button) {
-    case SDL_GAMEPAD_BUTTON_SOUTH: return ImGuiKey_GamepadFaceDown;
-    case SDL_GAMEPAD_BUTTON_EAST: return ImGuiKey_GamepadFaceRight;
+    // ImGui confirms with the lower face button; the menu goes back with the right one.
+    case SDL_GAMEPAD_BUTTON_SOUTH: return BbConfirm::Yes(ImGuiKey_GamepadFaceDown, ImGuiKey_GamepadFaceRight);
+    case SDL_GAMEPAD_BUTTON_EAST: return BbConfirm::Yes(ImGuiKey_GamepadFaceRight, ImGuiKey_GamepadFaceDown);
     case SDL_GAMEPAD_BUTTON_WEST: return ImGuiKey_GamepadFaceLeft;
     case SDL_GAMEPAD_BUTTON_NORTH: return ImGuiKey_GamepadFaceUp;
     case SDL_GAMEPAD_BUTTON_DPAD_UP: return ImGuiKey_GamepadDpadUp;
@@ -1247,8 +1249,8 @@ bool RemapEvent(const SDL_Event& event) {
             if (!name.empty()) {
                 remap_caught = name;
             }
-        } else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST) {
-            remap_capture = -1; // Circle cancels a key capture
+        } else if (event.gbutton.button == BbConfirm::Back(SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST)) {
+            remap_capture = -1; // the back button cancels a key capture
         }
         return true;
     }
@@ -1860,7 +1862,8 @@ void ChoiceBox() {
         }
     }
     ImGui::Separator();
-    ImGui::TextDisabled("Choose with the arrow keys or D-pad. Enter or Cross (A) picks, Esc or Circle (B) cancels.");
+    ImGui::TextDisabled("Choose with the arrow keys or D-pad. Enter or %s picks, Esc or %s cancels.",
+                        BbConfirm::Yes("Cross (A)", "Circle (B)"), BbConfirm::Back("Cross (A)", "Circle (B)"));
     ImGui::End();
 }
 
@@ -1882,8 +1885,8 @@ bool ChoiceEvent(const SDL_Event& event) {
         switch (event.gbutton.button) {
         case SDL_GAMEPAD_BUTTON_DPAD_UP: move = -1; break;
         case SDL_GAMEPAD_BUTTON_DPAD_DOWN: move = 1; break;
-        case SDL_GAMEPAD_BUTTON_SOUTH: pick = 1; break;
-        case SDL_GAMEPAD_BUTTON_EAST: pick = -1; break;
+        case SDL_GAMEPAD_BUTTON_SOUTH: pick = BbConfirm::Yes(1, -1); break;
+        case SDL_GAMEPAD_BUTTON_EAST: pick = BbConfirm::Yes(-1, 1); break;
         default: break;
         }
     } else if (event.type != SDL_EVENT_KEY_UP && event.type != SDL_EVENT_GAMEPAD_BUTTON_UP &&
@@ -2961,8 +2964,8 @@ void InvitationBox() {
     ImGui::TextColored(ImVec4(0.95f, 0.64f, 0.23f, 1.0f), "%s invited you to play", from.c_str());
     ImGui::SetWindowFontScale(1.0f);
     ImGui::Separator();
-    ImGui::Text("Cross (A) or Enter: join their game");
-    ImGui::Text("Circle (B) or Esc: not now");
+    ImGui::Text("%s or Enter: join their game", BbConfirm::Yes("Cross (A)", "Circle (B)"));
+    ImGui::Text("%s or Esc: not now", BbConfirm::Back("Cross (A)", "Circle (B)"));
     ImGui::End();
 }
 

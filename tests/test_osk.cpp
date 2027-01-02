@@ -24,6 +24,7 @@
 
 #include <imgui.h>
 
+#include "bbport_confirm.h"
 #include "cpu_raster.h"
 #include "lbp3_ui_style.h"
 #include "osk_model.h"
@@ -776,8 +777,12 @@ AnswerFn Recorder(Answers& a) {
 
 Pad g_pad{};
 
+// PAD_CROSS here is the button that confirms and PAD_CIRCLE the one that goes back: the other way round on the pad with
+// LBPPC_CIRCLE_CONFIRMS=1 (the Asian copy), so that the same checks run for both.
 void Pad(uint32_t buttons, int sx = 0, int sy = 0) {
-    g_pad.buttons = buttons;
+    const uint32_t others = buttons & ~uint32_t(PAD_CROSS | PAD_CIRCLE);
+    g_pad.buttons = others | (buttons & PAD_CROSS ? BbConfirm::Yes(PAD_CROSS, PAD_CIRCLE) : 0) |
+                    (buttons & PAD_CIRCLE ? BbConfirm::Back(PAD_CROSS, PAD_CIRCLE) : 0);
     g_pad.lx = uint8_t(128 + sx);
     g_pad.ly = uint8_t(128 + sy);
     g_pad.rx = 128;

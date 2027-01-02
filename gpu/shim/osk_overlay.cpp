@@ -16,6 +16,7 @@
 // own when the first suggesting keyboard opens (suggestions appear once they are in), and the host writes what
 // layer::TakeWrites hands it after letting go of the lock.
 #include "osk_overlay.h"
+#include "bbport_confirm.h" // Cross or Circle confirms (the Asian copy)
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
@@ -389,7 +390,8 @@ bool PollPad() {
     if (int f = l.left.Update((b & PAD_LEFT) || sLeft, now)) kb.Move(0, -1, f == 2);
     if (int f = l.right.Update((b & PAD_RIGHT) || sRight, now)) kb.Move(0, 1, f == 2);
 
-    if (pressed(PAD_CIRCLE)) {
+    const uint32_t confirm = BbConfirm::Yes(PAD_CROSS, PAD_CIRCLE), back = BbConfirm::Back(PAD_CROSS, PAD_CIRCLE);
+    if (pressed(back)) {
         l.prev = b;
         Finish(false);
         return false;
@@ -399,8 +401,8 @@ bool PollPad() {
         Finish(true);
         return false;
     }
-    // Cross (or a touch-pad click) presses the selected key; editing keys repeat when held.
-    if (int f = l.cross.Update(b & (PAD_CROSS | PAD_TOUCH_PAD), now)) {
+    // Cross (Circle with the Asian copy; or a touch-pad click) presses the selected key; editing keys repeat when held.
+    if (int f = l.cross.Update(b & (confirm | PAD_TOUCH_PAD), now)) {
         const Action a = kb.selected()->action;
         const bool repeats = !kb.inBar() && (a == Action::Backspace || a == Action::Space || a == Action::ArrowLeft ||
                                              a == Action::ArrowRight);
@@ -900,7 +902,7 @@ void DrawPanel(Live& l, const Geometry& g, ImVec2 display, bool closeHover) {
     }
     dl->AddRectFilled(g.close.min, g.close.max, closeHover ? Lighter(kKeyFunction, 0.11f) : kKeyFunction);
     dl->AddLine(g.close.min, {g.close.min.x, g.close.max.y}, kLine);
-    DrawIcon(dl, g.close.Centre(), g.close.Size().y * 0.46f, Icon::Circle, kText, std::max(1.5f, 2.2f * s));
+    DrawIcon(dl, g.close.Centre(), g.close.Size().y * 0.46f, BbConfirm::Back(Icon::Cross, Icon::Circle), kText, std::max(1.5f, 2.2f * s));
 
     const KeySpec* sel = kb.inBar() ? nullptr : kb.selected();
     for (const KeyBox& kbx : g.boxes)

@@ -14,6 +14,7 @@
 #include <vector>
 #include <sys/stat.h>
 #include "bbport_bug_report.h" // lbp3 (merge M-R8): F12 bug report
+#include "bbport_confirm.h" // Cross or Circle confirms (the Asian copy)
 #include "bbport_overlay.h"
 #include "bbport_invite.h"
 #include "bbport_settings.h"
@@ -610,7 +611,8 @@ bool WindowSDL::PollEvents() {
                 else if (event.wheel.x < 0) g_wheel_expiry_ms[2] = expiry; // WHEEL_LEFT
             }
         }
-        // An invitation on screen (bbport_invite.h): Cross (A) or Enter joins, Circle (B) or Esc does not. While the
+        // An invitation on screen (bbport_invite.h): Cross (A) or Enter joins, Circle (B) or Esc does not (the two
+        // buttons the other way round with the Asian copy, bbport_confirm.h). While the
         // on-screen keyboard is up it waits, unseen.
         if (BbInvite::BoxShown() && !BbOverlay::KeyboardUp() &&
             ((event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat &&
@@ -618,7 +620,8 @@ bool WindowSDL::PollEvents() {
              (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
               (event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH || event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST)))) {
             BbInvite::Answer(event.type == SDL_EVENT_KEY_DOWN ? event.key.key != SDLK_ESCAPE
-                                                             : event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH);
+                                                             : event.gbutton.button ==
+                                                                   BbConfirm::Yes(SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST));
             continue;
         }
         if (!BbOverlay::KeyboardHasMouse(event)) {

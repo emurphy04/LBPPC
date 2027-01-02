@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // lbppc (M-R17): see bbport_menu_sheet.h.
 #include "bbport_menu_sheet.h"
+#include "bbport_confirm.h" // Cross or Circle confirms (the Asian copy)
 
 #include <algorithm>
 #include <cfloat>
@@ -213,7 +214,7 @@ bool Begin(const MenuSkin::Skin& skin, float k, Frame& frame, Actions& out) {
         } else if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false)) {
             page = (page + MenuRows::PageCount - 1) % MenuRows::PageCount;
         }
-        // Circle closes the menu, as on a console; with a list open it closes the list.
+        // Circle closes the menu, as on a console (Cross with the Asian copy: KeyFromGamepad swaps the two); with a list open it closes the list.
         if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) &&
             !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) && !ImGui::IsAnyItemActive()) {
             out.close = true;
@@ -365,7 +366,7 @@ void End(const MenuSkin::Skin& skin, float k, const Frame& frame, Actions& out, 
         const char* action;
     };
     Prompt prompts[3] = {{{LeftGlyph(frame), RightGlyph(frame)}, "Page"},
-                         {{frame.pad ? ICON_CIRCLE : "Esc", nullptr}, "Close"},
+                         {{frame.pad ? BbConfirm::Back(ICON_CLOSE, ICON_CIRCLE) : "Esc", nullptr}, "Close"},
                          {{frame.pad ? "Triangle" : "Enter", nullptr}, "Apply and restart"}};
     int prompt_count = skin.controller && frame.restart ? 3 : 2;
     const auto prompts_w = [&](int count) {
