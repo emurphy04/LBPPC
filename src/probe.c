@@ -1427,6 +1427,30 @@ static void custom_server_install(void) {
     for (size_t i=0;i<sizeof(key)/sizeof(*key);++i) memcpy(image+key[i].at,key[i].custom,strlen(key[i].custom));
     printf("Online: custom server %s\n",server);
 }
+/* lbppc: after the line between two players had been gone for a moment a few times, the others' world stood still for
+ * seven seconds and more, and often the game then gave the session up, with the line long back. The game guesses how much
+ * each player's line can take: a quarter less whenever answers take longer (0x37d0e0, 0x37d330), down to 10 KB a second,
+ * and more again only after 10 to 15 s. Below 16 KB (two players; 25 KB with more) the host sends ten times a second
+ * instead of thirty (0x37c040), but still only a thirtieth of the guess at a time (0x37dab0): 3 to 5 KB a second, when a
+ * level needs about 10. So the host fell further behind with everything it sent, and the others had nothing to go on with.
+ * Now the guess doesn't go below 20 KB a second, and then the host keeps its thirty times. It is about when something is
+ * sent, never what, so it may differ between the players. A line with less than that couldn't carry a level before either.
+ * LBPPC_ONLINE_RATE=0: the game's own. */
+static void online_rate_install(void) {
+    const char *on=getenv("LBPPC_ONLINE_RATE");
+    if (on && !strcmp(on,"0")) { printf("Online: the game's own sending rate (LBPPC_ONLINE_RATE=0)\n"); return; }
+    enum { GAME=0x2800, LEAST=0x5000 };
+    static const struct { uint32_t at; int32_t game, ours; } site[]={
+        {0x37b803,GAME,LEAST}, {0x37b80b,GAME,LEAST}, /* the least of all lines: mov r12d, imm */
+        {0x37d29d,-GAME,-LEAST}, {0x37d2a4,GAME,LEAST}, /* less, when the other side asks for it: lea ecx, [rax - imm]; cmp eax, imm */
+        {0x37d83b,-GAME,-LEAST}, {0x37d842,GAME,LEAST}, /* less, when answers take longer */
+        {0x37d9f8,-GAME,-LEAST}, {0x37d9ff,GAME,LEAST}, /* more again */
+        {0xe7570c,0x46c80000,0x46800000} /* thirty times a second with three players or more: 25600.0f, as with two 16384.0f */
+    };
+    for (size_t i=0;i<sizeof(site)/sizeof(*site);++i)
+        if (memcmp(image+site[i].at,&site[i].game,4)) { fprintf(stderr,"Online: unexpected game code, the game's own sending rate\n"); return; }
+    for (size_t i=0;i<sizeof(site)/sizeof(*site);++i) memcpy(image+site[i].at,&site[i].ours,4);
+}
 /* Every language the game has text for. LBP3's language picker (0x2a05e0) takes the system language (BB_LANGUAGE),
    then keeps it only if the game's edition sold with it: the region table (0x12c8718) names the edition by its title
    (CUSA00473_00, the US one: English and French; Latin American Spanish and Brazilian Portuguese were CUSA00810's,
@@ -3878,6 +3902,7 @@ int main(int argc, char **argv) {
     { extern uintptr_t lbppc_image_base; lbppc_image_base=(uintptr_t)image; }
     render_res_install();
     custom_server_install();
+    online_rate_install();
     language_install();
     voice_fallback_install();
     quit_menu_install();
