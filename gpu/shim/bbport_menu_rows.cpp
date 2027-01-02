@@ -131,6 +131,19 @@ Status TrophiesStatus(const Values& v) {
     }
     return {State::Live, "Applies at once."};
 }
+Status TrophyPopupsStatus(const Values& v) {
+    if (v.trophies_forced_off || !v.trophies_on) {
+        return {State::Greyed, "Trophies are off."};
+    }
+    if (v.trophy_popups_fixed) {
+        return {State::Greyed, "Set for this session (LBPPC_TROPHY_POPUP)."};
+    }
+    if (v.trophy_popups == 2) {
+        return {State::Live, v.trophy_key_fits ? "Applies at once. Now on: your trophy key fits this game."
+                                               : "Applies at once. Now off: no trophy key that fits this game."};
+    }
+    return {State::Live, "Applies at once."};
+}
 Status SaveChooserStatus(const Values&) {
     return {State::NextUse, "Used the next time the game asks which save to load."};
 }
@@ -277,8 +290,11 @@ const Row Rows[RowCount] = {
      "One line (the values side by side; no graph) or one item per line.", CounterStatus},
     // Game
     {Trophies, PageGame, "Trophies",
-     "Trophies unlock as you play, with a notice in the corner. Off: nothing is recorded from now on.",
-     TrophiesStatus},
+     "Trophies unlock as you play. Off: nothing is recorded from now on.", TrophiesStatus},
+    {TrophyPopups, PageGame, "Trophy pop-ups",
+     "A notice in the corner when you earn a trophy. Automatic: only with your trophy key. Trophies are recorded and "
+     "listed either way.",
+     TrophyPopupsStatus},
     {TrophyList, PageGame, "Trophy list", "Your trophies with their pictures, grades and unlock dates.", Info},
     {SaveChooser, PageGame, "Save list with pictures",
      "When the game asks which save to use, a list with each save's picture. Off: the game's first save, as before.",

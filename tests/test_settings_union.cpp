@@ -36,7 +36,7 @@ int main() {
     namespace S = BbSettings;
     const char* path = "settings-union-test.ini";
     SetEnv("BB_CONFIG", path);
-    for (const char* name : {"LBPPC_FRAME_RATE_LIMIT", "LBPPC_TROPHIES", "BB_ONLINE", "BB_SHADNET_NPID",
+    for (const char* name : {"LBPPC_FRAME_RATE_LIMIT", "LBPPC_TROPHIES", "LBPPC_TROPHY_POPUP", "BB_ONLINE", "BB_SHADNET_NPID",
                              "LBPPC_NP_USER", "LBPPC_60FPS_ONLINE", "BB_FRAME_GEN", "BB_UPSCALER",
                              "LBPPC_DLSS_SHARPNESS", "BB_FSR_SHARPNESS", "LBPPC_UPSCALING", "BB_UPSCALE_PRESET"}) {
         SetEnv(name, "");
@@ -60,7 +60,7 @@ int main() {
     assert(!S::FrameRateOnline());
     SetEnv("LBPPC_60FPS_ONLINE", "");
     assert(v.mouse_create && v.mouse_create_buttons && v.mouse_create_menus && v.mouse_create_speed == 1.0f);
-    assert(v.trophies && S::TrophiesOn() && v.menu_tab == 0 && v.bloom && v.async_shaders);
+    assert(v.trophies && S::TrophiesOn() && v.trophy_popups == S::TrophyPopupsAuto && v.menu_tab == 0 && v.bloom && v.async_shaders);
     assert(v.frame_gen == S::FrameGenOff && S::OutputWidths[v.output_res] == 1920 &&
            S::OutputHeights[v.output_res] == 1080);
     assert(v.sharpness == 0.3f && v.dlss_sharpness == 0.5f && S::SharpnessFor(v, true) == 0.5f &&
@@ -93,6 +93,7 @@ int main() {
         "async_shaders=0", "mute_unfocused=1", "sharp_ui=1", "dlss_model=12", "dlss_sharpness=0.70",
         "frame_rate_limit=144",
         "mouse_create=1", "mouse_create_buttons=0", "mouse_create_menus=0", "mouse_create_speed=2.50", "trophies=0",
+        "trophy_popups=1",
         "menu_tab=4",
         // theirs, kept unchanged:
         "render_scale=1.5", "display_mode=borderless", "deferred_readback=0", "overlay_corner=3", "gyro=0"};
@@ -230,6 +231,19 @@ int main() {
     S::Save();
     assert(Has(Read(path), "trophies=1"));
     SetEnv("LBPPC_TROPHIES", "");
+    // Trophy pop-ups: automatic without a line; LBPPC_TROPHY_POPUP is a session value, the file's choice stays.
+    v.trophy_popups = S::TrophyPopupsAuto;
+    assert(S::TrophyPopups() == S::TrophyPopupsAuto);
+    assert(S::Apply("trophy_popups", "0") && S::TrophyPopups() == S::TrophyPopupsOff);
+    SetEnv("LBPPC_TROPHY_POPUP", "1");
+    assert(S::TrophyPopups() == S::TrophyPopupsOn && v.trophy_popups == S::TrophyPopupsOff);
+    S::Save();
+    assert(Has(Read(path), "trophy_popups=0"));
+    SetEnv("LBPPC_TROPHY_POPUP", "0");
+    v.trophy_popups = S::TrophyPopupsOn;
+    assert(S::TrophyPopups() == S::TrophyPopupsOff);
+    SetEnv("LBPPC_TROPHY_POPUP", "");
+    assert(S::TrophyPopups() == S::TrophyPopupsOn);
 
     // The menu file's live window keys: counted requests, never saved.
     const unsigned before = v.display_request;

@@ -51,6 +51,9 @@ int lbp3gpu_discord_enabled(void);
 /* F1 > Trophies (lbp3.ini trophies; PT3-TROPHY): 1 when trophies unlock and pop up. Not chosen: on with
  * a trophy key, off without one. */
 int lbp3gpu_trophies_enabled(void);
+/* lbppc: "Trophy pop-ups" (lbppc.ini trophy_popups, live; LBPPC_TROPHY_POPUP=0|1 for a session): 0 off, 1 on,
+ * 2 automatic (src/runtime_trophies.c: on when the trophy key opened this game's trophy list). */
+int lbp3gpu_trophy_popups(void);
 int lbp3gpu_player_pad(int player, char *out, uint64_t size);
 /* lbppc (merge M-R8): counts changes of the controller choices (runtime_pad.c re-assigns when it moves); the menu's
  * save chooser switch (runtime_services.c's SaveDataDialog list; off by default). */

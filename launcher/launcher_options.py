@@ -39,6 +39,19 @@ GAME_EXTRAS = [('trophies', N_('Trophies'), True),
                ('save_chooser', N_('Save list with pictures'), False),
                ('mute_unfocused', N_('Mute in the background'), False)]
 GAME_EXTRAS_HINTS = {'save_chooser': N_('A list to pick from when the game asks which save to use.')}
+# The "Trophy pop-ups" list beside the trophy key (lbppc.ini trophy_popups), as the menu's row: (name, value).
+TROPHY_POPUPS = [(N_('Automatic'), '2'), (N_('On'), '1'), (N_('Off'), '0')]
+TROPHY_POPUPS_HINT = N_('A notice in the corner when you earn a trophy. Automatic: only with a trophy key that fits '
+                        'your game.')
+
+
+def trophy_popups(values):
+    """The index in TROPHY_POPUPS of lbppc.ini's choice (Automatic without a line)."""
+    choices = [value for _name, value in TROPHY_POPUPS]
+    value = values.get('trophy_popups', '2')
+    return choices.index(value) if value in choices else 0
+
+
 # M-R13: the in-game menu's Look list (bbport_overlay.cpp LookRows): three looks, with their lbppc.ini menu_style
 # values. Looks 1 and 2 (the dark and craft colours) keep working and are listed only while chosen. M-R17 (Ethan: one
 # project): named by what they look like.
@@ -117,5 +130,5 @@ def launcher_keys():
     """Every lbppc.ini key a launcher control writes (outside the Game page's list: frame_gen, frame_rate_limit)."""
     keys = {key for key, _name, _on in COUNTER_MAIN + COUNTER_MORE + RECORDING + REPORTS + GAME_EXTRAS + CONTROLS}
     keys |= {key for key, _name, _on, _hint in DEBUG}
-    return keys | {'menu_style', 'menu_style_seen', 'gyro_sensitivity', 'discord_in_game', 'frame_gen',
+    return keys | {'trophy_popups', 'menu_style', 'menu_style_seen', 'gyro_sensitivity', 'discord_in_game', 'frame_gen',
                    'frame_rate_limit'}

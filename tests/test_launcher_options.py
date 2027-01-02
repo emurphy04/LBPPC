@@ -55,6 +55,18 @@ class LauncherOptionsTest(unittest.TestCase):
         self.assertIn('"Dark"', OVERLAY)
         self.assertIn('"Craft"', OVERLAY)
 
+    def test_trophy_popups(self):
+        # The menu's row, choices and values (bbport_settings.h TrophyPopupsOff, On, Auto); Automatic without a line.
+        self.assertIn('"Trophy pop-ups"', OVERLAY)
+        names = ', '.join(f'"{name}"' for name, _value in LO.TROPHY_POPUPS)
+        self.assertIn(f'popups[] = {{{names}}}', OVERLAY)
+        self.assertEqual([LO.trophy_popups({}), LO.trophy_popups({'trophy_popups': '1'}),
+                          LO.trophy_popups({'trophy_popups': '0'}), LO.trophy_popups({'trophy_popups': 'x'})],
+                         [0, 1, 2, 0])
+        header = (ROOT / 'gpu' / 'shim' / 'bbport_settings.h').read_text(encoding='utf-8')
+        self.assertIn('{ TrophyPopupsOff, TrophyPopupsOn, TrophyPopupsAuto,', header)
+        self.assertIn('trophy_popups{TrophyPopupsAuto}', header)
+
     def test_game_page_names_are_the_menus(self):
         # The Game page's Settings lists with a menu row of the same thing (OPTIONS in lbppc_launcher.py; its
         # resolution, low latency, FSR 1 upscaling and language are the launcher's own start settings).

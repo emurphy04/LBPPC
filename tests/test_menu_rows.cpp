@@ -130,6 +130,19 @@ static void States() {
     v.trophies_forced_off = true;
     const R::Status trophies = R::StatusOf(R::Trophies, v);
     assert(trophies.state == R::State::Greyed && trophies.text.find("LBPPC_TROPHIES=0") != std::string::npos);
+    // Trophy pop-ups: beside the trophy list; Automatic says what it does now; greyed with trophies off or the variable.
+    assert(R::StatusOf(R::TrophyPopups, v).state == R::State::Greyed);
+    v.trophies_forced_off = false;
+    assert(R::Get(R::TrophyPopups).page == R::PageGame && R::StatusOf(R::TrophyPopups, v).state == R::State::Live);
+    assert(R::StatusOf(R::TrophyPopups, v).text.find("Now off") != std::string::npos);
+    v.trophy_key_fits = true;
+    assert(R::StatusOf(R::TrophyPopups, v).text.find("Now on") != std::string::npos);
+    v.trophy_popups = BbSettings::TrophyPopupsOff;
+    assert(R::StatusOf(R::TrophyPopups, v).text == "Applies at once.");
+    v.trophies_on = false;
+    assert(R::StatusOf(R::TrophyPopups, v).state == R::State::Greyed);
+    v.trophies_on = v.trophy_popups_fixed = true;
+    assert(R::StatusOf(R::TrophyPopups, v).text.find("LBPPC_TROPHY_POPUP") != std::string::npos);
     // Local co-op: live; a tester's LBPPC_LOCAL_PLAYERS greys it, with the reason.
     assert(R::Get(R::LocalCoop).page == R::PageControls && R::StatusOf(R::LocalCoop, v).state == R::State::Live);
     v.local_players_fixed = true;

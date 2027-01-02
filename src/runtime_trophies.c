@@ -26,7 +26,7 @@ static int new_id(void) {
  * and every pictured trophy unlocks without a name or grade. Unlocks are saved in
  * <user>/trophy/<NP comm ID>.txt as "id unix_time" lines. Rules as shadPS4's np_trophy.cpp:
  * a trophy unlocks once, the platinum only by itself when its last trophy unlocks.
- * LBP3_TROPHY_POPUP=0: no on-screen notice (nor sound); LBP3_TROPHY_TEST=1 (or =platinum): a sample
+ * lbppc: the notice follows "Trophy pop-ups" (trophy_popups_on); LBPPC_TROPHY_POPUP=0|1 fixes it for a session. LBP3_TROPHY_TEST=1 (or =platinum): a sample
  * notice at registration. LBP3_TROPHY_SOUND(_PLATINUM): a WAV the user supplies, played with the notice.
  * PT3-TROPHY: F1 > Trophies (lbp3.ini trophies, lbp3gpu_trophies_enabled; off by default without a
  * trophy key): while off nothing unlocks, is saved, pops up or plays; the game is told it worked. */
@@ -131,10 +131,15 @@ static void trophy_save(void) {
 static int trophy_grade(char grade) {
     return grade=='P' ? 1 : grade=='G' ? 2 : grade=='S' ? 3 : grade=='B' ? 4 : 0;
 }
+/* lbppc: "Trophy pop-ups", read at every unlock (the menu changes it live). Automatic: only with the trophy list, which
+ * needs a key that opens this game's trophy file; without it a pop-up has no name to show. trophy_lock held. */
+static int trophy_popups_on(void) {
+    const int choice=lbp3gpu_trophy_popups();
+    return choice==2 ? trophies.listed : choice;
+}
 /* trophy_lock held: the notice for trophy `id` (picture, name, grade). */
 static void trophy_notice(int id) {
-    const char *popup=getenv("LBP3_TROPHY_POPUP");
-    if ((popup && !strcmp(popup,"0")) || !lbp3gpu_trophies_enabled()) return;
+    if (!trophy_popups_on() || !lbp3gpu_trophies_enabled()) return;
     char icon[600];
     snprintf(icon,sizeof(icon),"%s/TROP%03d.PNG",trophies.dir,id);
     lbp3gpu_trophy_notice(trophies.dir[0] ? icon : NULL,trophies.t[id].name,trophy_grade(trophies.t[id].grade));
