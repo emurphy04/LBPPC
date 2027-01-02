@@ -109,6 +109,7 @@ uintptr_t runtime_videodec_resolve(const char *name);
 int runtime_memory_is_readable(uintptr_t address, uint64_t size);
 /* LBP3_60FPS: LittleBigPlanet 3 at 60 fps (runtime_lbp3_60fps.c); mode 0 by default: nothing installed. */
 void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size);
+void lbp3_paint_save_install(unsigned char *image, unsigned char *page); /* runtime_lbp3_paint_area.c */
 /* Windows: the hooks' memory, from the pool reserved near the image at start (probe.c), and its test (--hook-memory-test). */
 void *runtime_hook_memory(size_t bytes);
 int runtime_lbp3_hook_memory_test(unsigned char *image);

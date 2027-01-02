@@ -1167,6 +1167,7 @@ static void render_res_install(void) {
        (0x40ff8b) and the layout read it, so at the screen's aspect the layer widens instead of stretching. */
     /* LBPPC_UI_STRETCH=1 keeps the stretched layer. */
     const char *stretch=getenv("LBPPC_UI_STRETCH");
+    lbp3_paint_save_install(image,near_image_alloc()); /* lbppc: painting (runtime_lbp3_paint_area.c) */
     if (aspect>16.0f/9.0f+0.01f && !(stretch && stretch[0]=='1')) {
         int32_t canvas[2]; memcpy(canvas,image+0x1060a04,8);
         if (canvas[0]!=1280 || canvas[1]!=720) fprintf(stderr,"2D canvas: unexpected game data, not widened\n");
