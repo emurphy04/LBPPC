@@ -22,6 +22,7 @@ Tracker tracker = nullptr;
 void* tracker_user = nullptr;
 int clicked_page = -1;   // a tab or an end glyph clicked: the page on the next frame
 bool row_hot = false;    // the row being drawn: its label or control is hovered or focused
+bool was_busy = false;   // the last frame ended with a list (or a question) open or a control being changed
 float row_right = 0.0f;  // the row's right edge (screen x), set by RowLabel
 
 ImVec2 Min(const ImVec4& r) {
@@ -215,7 +216,8 @@ bool Begin(const MenuSkin::Skin& skin, float k, Frame& frame, Actions& out) {
         }
         // Circle closes the menu, as on a console; with a list open it closes the list.
         if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) &&
-            !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) && !ImGui::IsAnyItemActive()) {
+            !was_busy && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) && !ImGui::IsAnyItemActive()) {
+            // (was_busy: by now ImGui's NewFrame has closed the list with this same press.)
             out.close = true;
         }
     }
@@ -509,6 +511,7 @@ void End(const MenuSkin::Skin& skin, float k, const Frame& frame, Actions& out, 
         ImGui::EndPopup();
     }
     ImGui::PopStyleVar();
+    was_busy = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup) || ImGui::IsAnyItemActive();
     ImGui::End();
 }
 
