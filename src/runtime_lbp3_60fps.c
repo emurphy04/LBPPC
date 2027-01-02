@@ -10568,6 +10568,29 @@ static unsigned char *emit_jump(unsigned char *at, const void *host) { /* movabs
     at[10] = 0xff; at[11] = 0xe0;
     return at;
 }
+/* The score display's draw 0x534fc0 (display +0x20 entries of 0x40 bytes, player id first; +0x28 count) looks each id up
+ * (0x248080) and reads the player without a check for none. The UI update 0x52d720 refreshes the ids, but only after
+ * RenderPrep, where the extra frame draws: when the game made its player again (shadNet gone for over 20 s) the extra frame
+ * crashed on the old id (guest 0x535ca9). That one extra frame goes without the score. */
+enum { G_SCORE_DRAW = 0x534fc0, SCORE_DRAW_CALL = 0x52da99, SCORE_DRAW_JMP = 0x96f683, GAME_PLAYERS = 0x3c0,
+       GAME_PLAYER_COUNT = 0x3c8, PLAYER_STRIDE = 0x13f0, PLAYER_ID = 0x108, SCORE_LIST = 0x20, SCORE_COUNT = 0x28, SCORE_STRIDE = 0x40 };
+static int score_players_exist(uint64_t display) {
+    const uint64_t game = RD64(GADDR(D_GAME)), players = RD64(game + GAME_PLAYERS), list = RD64(display + SCORE_LIST);
+    const uint32_t np = RD32(game + GAME_PLAYER_COUNT), nl = RD32(display + SCORE_COUNT);
+    for (uint32_t i = 0; i < np && i < nl; ++i) { /* the entries the draw looks up */
+        uint32_t k = 0;
+        while (k < np && RD32(players + (uint64_t)k * PLAYER_STRIDE + PLAYER_ID) != RD32(list + (uint64_t)i * SCORE_STRIDE)) ++k;
+        if (k == np) return 0;
+    }
+    return 1;
+}
+static ABI void lbp3_score_draw_hook(uint64_t display) {
+    if (in_extra_frame && !score_players_exist(display)) {
+        printf("LBP3 60fps: score not drawn in an extra frame: a player in it was replaced\n");
+        return;
+    }
+    ((PtrFn)GADDR(G_SCORE_DRAW))(display);
+}
 
 
 /* MOONUI=2 (F42 round 5, default with FEOBJ): the My Moon selection marker (green ring/disc, UI shader 828ca39eddbd172f,
@@ -11801,6 +11824,7 @@ void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
     unsigned char *pfx_step_stub = emit_jump(code + 800, (const void *)lbp3_pfx_step_hook); /* PARTICLES (F71) */
     unsigned char *pfx_draw1_stub = emit_jump(code + 816, (const void *)lbp3_pfx_draw1_hook);
     unsigned char *pfx_draw2_stub = emit_jump(code + 832, (const void *)lbp3_pfx_draw2_hook);
+    unsigned char *score_stub = emit_jump(code + 1136, (const void *)lbp3_score_draw_hook);
     fc_emit_stubs(code); /* FREECAM (R17) */
     unsigned char *comp_stub = code + 240; /* UIMENU: mov rsi, r14 + jump (15 bytes) */
     comp_stub[0] = 0x4c; comp_stub[1] = 0x89; comp_stub[2] = 0xf6;
@@ -11817,6 +11841,12 @@ void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
          retarget_call(NUM_PREDICTED_CALL, predicted_stub);
     for (size_t i = 0; ok && i < sizeof(flip_calls) / sizeof(flip_calls[0]); ++i)
         ok = retarget_call(flip_calls[i], paced_stub);
+    int32_t score_jmp; /* a tail jump, same rel32 as a call */
+    memcpy(&score_jmp, g + SCORE_DRAW_JMP + 1, 4);
+    if (ok && rel32_target(SCORE_DRAW_CALL, &target) && target == G_SCORE_DRAW && g[SCORE_DRAW_JMP] == 0xe9 &&
+        SCORE_DRAW_JMP + 5 + score_jmp == G_SCORE_DRAW)
+        ok = retarget_call(SCORE_DRAW_CALL, score_stub) && retarget_call(SCORE_DRAW_JMP, score_stub);
+    else printf("LBP3 60fps: score display check unavailable (code differs)\n");
     /* CAMFIX: part of every mode with camera interpolation; LBP3_60FPS_CAMFIX=0/1 A/B */
     cam_fix = mode >= 2;
     if ((v = getenv("LBP3_60FPS_CAMFIX")) && *v) cam_fix = *v != '0';
