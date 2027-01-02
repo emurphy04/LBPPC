@@ -263,7 +263,7 @@
 261|Moverse (stick izquierdo)
 262|Panel táctil (modo Crear)
 263|europeo
-264|asiático
+264|asiática
 265|japonés
 266|coreano
 267|LittleBigPlanet 3 versión 1.28, listo para jugar
@@ -804,3 +804,12 @@
 802|Compartir mi lista de shaders para ayudar a otros jugadores
 803|Envía qué shaders del juego usó este PC y con qué ajustes. Sin datos personales, rutas de archivos ni nombre de cuenta.
 804|Sugerencias de palabras
+805|LBPPC ejecuta LittleBigPlanet 3 versión 1.28 (estadounidense CUSA00473, europea CUSA00063, latinoamericana CUSA00810 o asiática CUSA00693). Elige tu juego y su actualización 1.28: como en shadPS4, la actualización se lee desde su propia carpeta y ninguna de las dos carpetas se modifica. Elige carpetas que hayas extraído tú mismo (un .pkg debe extraerse primero).
+806|Esta es la versión {region} de LittleBigPlanet 3 ({id}). LBPPC necesita una de estas versiones del juego: {ids}. Las demás no funcionan.
+807|{folder} es un DLC para la versión {region} de LittleBigPlanet 3 ({id}). LBPPC necesita una de estas versiones, y sus DLC: {ids}.
+808|LBPPC no puede ejecutar el programa de esta copia (versión {region}, {id}).
+809|No es el mismo que el de la versión estadounidense, para la que está hecho LBPPC. Un parche o un mod también puede causarlo.
+810|Si tu copia no está modificada, crea un informe y envíalo por el Discord.
+811|Esta es la versión {region}, y algunos de sus archivos son propios (archivos: {count}).
+812|LBPPC aún no tiene una lista de los archivos de esta versión, así que no puede saber si están dañados.
+813|No hay que hacer nada. Si el juego se cierra o se ve mal, crea un informe.

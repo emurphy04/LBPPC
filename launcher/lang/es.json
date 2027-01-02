@@ -263,7 +263,7 @@
  "Move (left stick)": "Moverse (stick izquierdo)",
  "Touchpad (Create Mode)": "Panel táctil (modo Crear)",
  "European": "europeo",
- "Asian": "asiático",
+ "Asian": "asiática",
  "Japanese": "japonés",
  "Korean": "coreano",
  "LittleBigPlanet 3 version 1.28, ready to play": "LittleBigPlanet 3 versión 1.28, listo para jugar",
@@ -803,5 +803,14 @@
  "Those language packs weren't installed on the PS4 when the copy was made. When the game is set to one of these languages, characters speak English instead.": "Esos paquetes de idioma no estaban instalados en la PS4 cuando se hizo la copia. Cuando el juego está en uno de estos idiomas, los personajes hablan en inglés.",
  "Share my shader list to help other players": "Compartir mi lista de shaders para ayudar a otros jugadores",
  "Sends which game shaders this PC used and with which settings. No personal data, file paths or account name.": "Envía qué shaders del juego usó este PC y con qué ajustes. Sin datos personales, rutas de archivos ni nombre de cuenta.",
- "Word suggestions": "Sugerencias de palabras"
+ "Word suggestions": "Sugerencias de palabras",
+ "LBPPC runs LittleBigPlanet 3 version 1.28 (US CUSA00473, European CUSA00063, Latin American CUSA00810 or Asian CUSA00693). Choose your game and its 1.28 update: as in shadPS4, the update is read from its own folder and neither folder is changed. Choose folders you extracted yourself (a .pkg must be extracted first).": "LBPPC ejecuta LittleBigPlanet 3 versión 1.28 (estadounidense CUSA00473, europea CUSA00063, latinoamericana CUSA00810 o asiática CUSA00693). Elige tu juego y su actualización 1.28: como en shadPS4, la actualización se lee desde su propia carpeta y ninguna de las dos carpetas se modifica. Elige carpetas que hayas extraído tú mismo (un .pkg debe extraerse primero).",
+ "This is the {region} version of LittleBigPlanet 3 ({id}). LBPPC needs one of these versions of the game: {ids}. Others won't run.": "Esta es la versión {region} de LittleBigPlanet 3 ({id}). LBPPC necesita una de estas versiones del juego: {ids}. Las demás no funcionan.",
+ "{folder} is DLC for the {region} version of LittleBigPlanet 3 ({id}). LBPPC needs one of these versions, and its DLC: {ids}.": "{folder} es un DLC para la versión {region} de LittleBigPlanet 3 ({id}). LBPPC necesita una de estas versiones, y sus DLC: {ids}.",
+ "LBPPC can't run the program in this copy ({region} version, {id}).": "LBPPC no puede ejecutar el programa de esta copia (versión {region}, {id}).",
+ "It isn't the same as the US version's, which LBPPC is made for. A patch or a mod can also cause this.": "No es el mismo que el de la versión estadounidense, para la que está hecho LBPPC. Un parche o un mod también puede causarlo.",
+ "If your copy is unmodified, make a report and send it on the Discord.": "Si tu copia no está modificada, crea un informe y envíalo por el Discord.",
+ "This is the {region} version, and some of its files are its own (files: {count}).": "Esta es la versión {region}, y algunos de sus archivos son propios (archivos: {count}).",
+ "LBPPC has no list of this version's files yet, so it can't tell if those are damaged.": "LBPPC aún no tiene una lista de los archivos de esta versión, así que no puede saber si están dañados.",
+ "Nothing to do. If the game crashes or looks wrong, make a report.": "No hay que hacer nada. Si el juego se cierra o se ve mal, crea un informe."
 }

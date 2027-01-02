@@ -804,3 +804,12 @@
 802|Udostępniaj moją listę shaderów, aby pomóc innym graczom
 803|Wysyła informację, których shaderów gry użył ten PC i z jakimi ustawieniami. Bez danych osobowych, ścieżek plików i nazwy konta.
 804|Podpowiedzi słów
+805|LBPPC uruchamia LittleBigPlanet 3 w wersji 1.28 (amerykańskiej CUSA00473, europejskiej CUSA00063, latynoamerykańskiej CUSA00810 lub azjatyckiej CUSA00693). Wybierz grę i jej aktualizację 1.28: tak jak w shadPS4 aktualizacja jest czytana z własnego folderu, a żaden z folderów nie jest zmieniany. Wybierz foldery, które samodzielnie rozpakowałeś (plik .pkg trzeba najpierw rozpakować).
+806|To jest {region} wersja LittleBigPlanet 3 ({id}). LBPPC potrzebuje jednej z tych wersji gry: {ids}. Inne nie zadziałają.
+807|{folder} to DLC do innej wersji LittleBigPlanet 3 ({id}, {region}). LBPPC potrzebuje jednej z tych wersji i jej DLC: {ids}.
+808|LBPPC nie może uruchomić programu z tej kopii ({region} wersja, {id}).
+809|Nie jest on taki sam jak w wersji amerykańskiej, dla której powstał LBPPC. Przyczyną może być też patch lub mod.
+810|Jeśli twoja kopia nie była modyfikowana, utwórz raport i wyślij go na Discordzie.
+811|To jest {region} wersja, a niektóre jej pliki są tylko w niej (pliki: {count}).
+812|LBPPC nie ma jeszcze listy plików tej wersji, więc nie może stwierdzić, czy są uszkodzone.
+813|Nie musisz nic robić. Jeśli gra ulega awarii albo wygląda źle, utwórz raport.

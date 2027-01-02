@@ -231,9 +231,37 @@ try:
     G._windows, G.PATH_LIMIT, G.long_paths_enabled = real_windows, 260, enabled
 
     # Other editions: no list to check them against, said as such (not a pass, not a fail).
-    r = G.check(copy('asia', [('sce_sys/param.sfo', sfo('CUSA00693'))]))
-    check(r.ok and codes(r) == ['FC-15'] and r.severity == 'unchecked' and 'CUSA00693' in r.text(),
-          "another edition (Asian): FC-15, \"can't be checked\" rather than a pass or a fail")
+    r = G.check(copy('japan', [('sce_sys/param.sfo', sfo('CUSA00601'))]))
+    check(r.ok and codes(r) == ['FC-15'] and r.severity == 'unchecked' and 'CUSA00601' in r.text(),
+          "another edition (Japanese): FC-15, \"can't be checked\" rather than a pass or a fail")
+
+    # The Latin American and Asian editions: the US program needed, their other files only noted.
+    FARC = code('asian base', 200000) + b'FARC'
+    for title, region in (('CUSA00810', 'Latin American'), ('CUSA00693', 'Asian')):
+        own = ('sce_sys/param.sfo', sfo(title))
+        r = G.check(copy(f'{title} same', [own]))
+        check(r.ok and codes(r) == ['FC-00'] and not r.executables, f'{region}: a copy with the US files passes')
+        for full in (False, True):
+            r = G.check(copy(f'{title} own {full}', [
+                own, ('base_001.farc', FARC), ('gamedata_orbis/sku.txt', b'HP9000'),
+                ('gamedata_orbis/spu/spu.prx', wrapped(code('own spu', 70000))),
+                ('gamedata_orbis/videos/lbp3/lbp3_attract.bik', code('own bik', 2 << 20))],
+                removes=['gamedata/audio/lbp3/dialogue/languages/french/a.mp3']), full=full)
+            check(r.ok and codes(r) == ['FC-21'] and len(r.own_files) == (5 if full else 4) and region in r.text(),
+                  f'{region} (full={full}): its own archive, sku, SPU plugin, video and voices are a note (FC-21)')
+        check('base_001.farc' in '\n'.join(r.details()), '... named in the details for support')
+        r = G.check(copy(f'{title} cut', [own, ('base_001.farc', FARC[:-1000])]))
+        check(not r.ok and codes(r) == ['FC-07'], f'{region}: an archive cut short is still caught')
+        r = G.check(copy(f'{title} noarchive', [own], removes=['base_001.farc']))
+        check(not r.ok and codes(r) == ['FC-06'], f'{region}: a missing archive is still caught')
+        r = G.check(copy(f'{title} program', [own, ('eboot.bin', wrapped(code(title)))]))
+        check(not r.ok and codes(r) == ['FC-22'] and r.executables and region in r.text(),
+              f'{region}: another main program: FC-22, never started')
+        r = G.check(copy(f'{title} module', [own, ('sce_module/libc.prx', wrapped(code(title, 70000)))]))
+        check(not r.ok and codes(r) == ['FC-22'], '... nor with another system module')
+        r = G.check(copy(f'{title} old', [('sce_sys/param.sfo', sfo(title, '01.00')),
+                                          ('eboot.bin', wrapped(code('old')))], removes=['patch_001.farc']))
+        check(codes(r) == ['FC-02'], f'{region}: the base game alone still asks for the update (FC-02)')
 
     # --- Broken copies, caught.
     changed = bytearray(BODY)
@@ -421,6 +449,14 @@ try:
     for key in ('gone', 'unchecked_edition'):
         one = G.Result()
         setattr(one, key, 'CUSA00693' if key == 'unchecked_edition' else True)
+        samples[key] = one
+    for key in ('own_files', 'program'):  # the editions not compared with the list yet (FC-21, FC-22)
+        one = G.Result()
+        one.title, one.version = 'CUSA00693', '01.28'
+        if key == 'own_files':
+            one.own_files = ['gamedata/a.bin']
+        else:
+            one.executables, one.damaged = {'eboot.bin': ('other', 'x')}, ['eboot.bin']
         samples[key] = one
     seen = set()
     for name, result in samples.items():

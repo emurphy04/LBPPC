@@ -804,3 +804,12 @@
 802|Jaa varjostinluetteloni muiden pelaajien avuksi
 803|Lähettää tiedon siitä, mitä pelin varjostimia tämä PC käytti ja millä asetuksilla. Ei henkilötietoja, tiedostopolkuja eikä tilin nimeä.
 804|Sanaehdotukset
+805|LBPPC ajaa LittleBigPlanet 3:n version 1.28 (yhdysvaltalainen CUSA00473, eurooppalainen CUSA00063, latinalaisamerikkalainen CUSA00810 tai aasialainen CUSA00693). Valitse pelisi ja sen päivitys 1.28: kuten shadPS4:ssä, päivitys luetaan sen omasta kansiosta eikä kumpaakaan kansiota muuteta. Valitse kansiot, jotka olet purkanut itse (.pkg on purettava ensin).
+806|Tämä on LittleBigPlanet 3:n {region} versio ({id}). LBPPC tarvitsee jonkin näistä pelin versioista: {ids}. Muut eivät toimi.
+807|{folder} on DLC LittleBigPlanet 3:n toiselle versiolle ({id}, {region}). LBPPC tarvitsee jonkin näistä versioista ja sen DLC:t: {ids}.
+808|LBPPC ei voi ajaa tämän kopion ohjelmaa ({region} versio, {id}).
+809|Se ei ole sama kuin yhdysvaltalaisen version, jolle LBPPC on tehty. Syynä voi olla myös korjaustiedosto tai modi.
+810|Jos kopiotasi ei ole muokattu, tee raportti ja lähetä se Discordiin.
+811|Tämä on {region} versio, ja osa sen tiedostoista on vain sen omia (tiedostoja: {count}).
+812|LBPPC:llä ei ole vielä luetteloa tämän version tiedostoista, joten se ei voi tietää, ovatko ne vioittuneet.
+813|Sinun ei tarvitse tehdä mitään. Jos peli kaatuu tai näyttää väärältä, tee raportti.

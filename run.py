@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import struct
 import subprocess
 import sys
 import time
@@ -28,8 +29,9 @@ import game_setup  # noqa: E402
 import game_view  # noqa: E402
 import lbp3_compat  # noqa: E402  (LittleBigPlanet 3 PC's LBP3_* names)
 
-# title ID: the version LBPPC's patches are made for. The EU 1.28 (CUSA00063) has the US 1.28's very eboot.bin.
-SUPPORTED = {'CUSA00473': '01.28', 'CUSA00063': '01.28'}
+# title ID: the version LBPPC's patches are made for. The EU 1.28 (CUSA00063) has the US 1.28's very eboot.bin; the Latin
+# American and Asian ones (game_files.UNCONFIRMED) start only when theirs is the same too (checked below).
+SUPPORTED = {'CUSA00473': '01.28', 'CUSA00063': '01.28', 'CUSA00810': '01.28', 'CUSA00693': '01.28'}
 MSYS2_BIN = Path(r'C:\msys64\clang64\bin')  # development builds: SDL3 and the other CLANG64 DLLs
 RESTART_EXIT_CODE = 75  # the in-game menu's Apply and restart (probe.c runtime_restart)
 # Test switches for beta testers, who have no terminal: beta.env beside lbppc.ini, one NAME=value a line (# starts a
@@ -380,6 +382,12 @@ def main(argv):
             print(f'LBPPC: {files.text(game_files.english)}')
     else:
         files_line = f'Game files: not checked ({files_error})'
+    # An edition not compared with the US one yet: every patch is written at a fixed place in the US 1.28's program, so
+    # another program is never started.
+    if title in game_files.UNCONFIRMED and (not files or files.executables):
+        print(files_line)
+        sys.exit(f'LBPPC: this {title} copy\'s program is not the US 1.28\'s, the one LBPPC is made for' if files else
+                 f'LBPPC: this {title} copy\'s program could not be checked ({files_error})')
     # Packaged releases keep the runtime in bin/; development builds in out/.
     # A release ships the game as bin/LBPPC-Game.exe; a checkout builds out/LBPPC-Game.exe (out/LBPPC-Game elsewhere).
     name = 'LBPPC-Game.exe' if os.name == 'nt' else 'LBPPC-Game'
@@ -421,6 +429,22 @@ def main(argv):
         except OSError as error:
             print(f'Settings: lbp3.ini not imported: {error}', flush=True)
     env = dict(os.environ)
+    # Chinese without its fonts is a black screen for good: English instead, and said so.
+    if env.get('BB_LANGUAGE') in ('10', '11'):
+        import quit_menu
+        try:
+            fonts = quit_menu.missing_chinese_fonts(view)
+        except (OSError, ValueError, struct.error) as error:
+            fonts = []
+            print(f'Language: the Chinese fonts could not be checked ({type(error).__name__}: {error})', flush=True)
+        if fonts:
+            env['BB_LANGUAGE'] = '1'
+            print(f'Language: English, not Chinese: this copy has no Chinese fonts ({len(fonts)} missing, such as '
+                  f'{fonts[0]}), and the game would stay on a black screen', flush=True)
+    # The Asian game confirms with Circle and goes back with Cross, by its sku.txt: LBPPC's own windows over it too
+    # (gpu/shim/bbport_confirm.h). LBPPC_CIRCLE_CONFIRMS=0 or 1 chooses it whatever the copy.
+    if game_files.sku_title(game_files.Folders(game, update)) == game_files.ASIA:
+        env.setdefault('LBPPC_CIRCLE_CONFIRMS', '1')
     # rcpps/rsqrtps/dpps computed exactly offline too (LBPPC_EXACT_MATH, probe.c), as online, on CPUs other than
     # AMD's: their approximations differ between CPU makers, and the game was made on the PS4's AMD one. On an Intel
     # CPU the story's intro cutscene (c01_intro) stopped for good after Newton's line cs01_100: a scripted step that

@@ -36,5 +36,12 @@ check('pattern needs the whole suffix', game_setup.split_download_part(Path('a/L
 check('a part found two levels up', game_setup.split_download_part(
     Path('x/Game-20261101T000000Z-3-002/a/b')) == 'Game-20261101T000000Z-3-002')
 
+check('Latin American and Asian games and their DLC are accepted',
+      {'CUSA00810', 'CUSA00693'} <= set(game_setup.SUPPORTED_IDS) and
+      {'CUSA00810', 'CUSA00693'} <= game_setup.DLC_TITLE_IDS and
+      not set(game_setup.SUPPORTED_IDS) & set(game_setup.OTHER_LBP3))
+run_py = (ROOT / 'run.py').read_text(encoding='utf-8')
+check('run.py starts every edition Set up accepts', all(f"'{i}': '01.28'" in run_py for i in game_setup.SUPPORTED_IDS))
+
 print('all passed' if not failures else f'{failures} FAILED')
 sys.exit(1 if failures else 0)

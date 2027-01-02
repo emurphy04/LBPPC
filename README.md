@@ -8,7 +8,8 @@ LBPPC runs the PS4 game's own code directly on your PC's processor. It is a nati
 community servers bring back creating, sharing and playing levels together, which ended when the original servers
 shut down.
 
-**Status:** 0.2.1, a public beta. It supports LittleBigPlanet 3 US (CUSA00473) and European (CUSA00063), version
+**Status:** 0.2.1, a public beta. It supports LittleBigPlanet 3 US (CUSA00473), European (CUSA00063), Latin
+American (CUSA00810) and Asian (CUSA00693), version
 1.28. You need your own copy and its 1.28 update, extracted to folders on your PC.
 
 [Download and guide](https://lbppc.com/download) · [Discord](https://discord.gg/YqfBQCU4vc) ·
@@ -50,7 +51,9 @@ shut down.
 ## Getting started
 
 You need 64-bit Windows 10 (1903 or later) or Windows 11, a graphics card with Vulkan 1.3 support, and your own dump of
-LittleBigPlanet 3 (US CUSA00473 or European CUSA00063) with its 1.28 update.
+LittleBigPlanet 3 (US CUSA00473, European CUSA00063, Latin American CUSA00810 or Asian CUSA00693) with its 1.28 update.
+The Latin American and Asian versions are new and need testers: LBPPC checks that their program is the one it is made
+for, and says so if it isn't.
 
 1. Unzip a release anywhere except Program Files, for example `C:\Games\LBPPC`.
 2. Start `LBPPC.exe`. If Windows SmartScreen warns about a new app, click **More info**, then **Run anyway**.
