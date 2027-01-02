@@ -1290,6 +1290,9 @@ static void finish_controls(PadData *d, const HostState *host, const InputConfig
     if (button_output_held(host,cfg,OUT_TOUCHPAD_CENTER)) { d->buttons|=BTN_TOUCHPAD; d->touch_count=1; d->touches[0]=(PadTouch){.x=960,.y=471,.id=0}; }
 }
 
+/* lbppc: the left stick as the Create mouse holds it (runtime_lbp3_mouse.c, stick_drive), 0..255, while active: online the
+ * mouse moves the Popit cursor and held things as a controller does, so the other players' games see the same. */
+volatile int runtime_mouse_stick_active, runtime_mouse_stick_x, runtime_mouse_stick_y;
 static int sampling_for_dialog; /* sample_host reads the pad even while the overlay has it */
 static void sample_host(PadData *d) {
     memset(d,0,sizeof(*d));
@@ -1348,6 +1351,10 @@ static void sample_host(PadData *d) {
          * next capture must start the EMA fresh, not carry over speed from before the gap. */
         last_mouse_sample_us=0;
         smoothed_mouse_stick_x=smoothed_mouse_stick_y=0.0;
+    }
+    if (runtime_mouse_stick_active && !sampling_for_dialog) {
+        lx+=runtime_mouse_stick_x-128; ly+=runtime_mouse_stick_y-128;
+        lx=lx<-127?-127:lx>127?127:lx; ly=ly<-127?-127:ly>127?127:ly;
     }
     finish_controls(d,&host,cfg,g,&p1_sticks,lx,ly,rx,ry);
 
