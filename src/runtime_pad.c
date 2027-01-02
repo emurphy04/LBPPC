@@ -1291,6 +1291,7 @@ static void finish_controls(PadData *d, const HostState *host, const InputConfig
 }
 
 static int sampling_for_dialog; /* sample_host reads the pad even while the overlay has it */
+volatile int runtime_pad_mouse_captured; /* the mouse is a stick or the touchpad now, its buttons as input.ini binds them */
 static void sample_host(PadData *d) {
     memset(d,0,sizeof(*d));
     d->left_x=d->left_y=d->right_x=d->right_y=128;
@@ -1310,6 +1311,7 @@ static void sample_host(PadData *d) {
     /* merge M-R8: the keyboard and mouse are another player's (or nobody's): player 1 reads its controller only. */
     const int p1_keyboard=keyboard_player()==1;
     if (!p1_keyboard) { mouse.captured=0; mouse.buttons=0; mouse.wheel=0; }
+    runtime_pad_mouse_captured=mouse.captured;
     static HostState host; /* ~1 KB with the held-combo list: kept off the game thread's stack */
     /* Mouse as the touchpad: its left and middle buttons and wheel are the touchpad's, not their bindings'. */
     const int touch_mouse=mouse.captured && cfg->mouse.stick==3;
@@ -1553,6 +1555,14 @@ void bbgpu_input_note_read(void); /* gpu/shim/bbgpu.cpp: input freshness log */
 /* lbppc (LBPPC_POS_LOG, test): the buttons the game read since the last world step, and the left stick last read. */
 uint32_t runtime_pad_buttons_seen;
 uint8_t runtime_pad_left_stick[2];
+/* lbppc: mouse buttons in Create (runtime_lbp3_mouse.c: left = Cross, right = Square, wheel = d-pad, ...) */
+#ifdef _WIN32
+extern volatile uint32_t runtime_mouse_pad_buttons;
+extern volatile uint64_t runtime_mouse_pad_us; /* when they were set (now_us): once per world step */
+#else
+static const uint32_t runtime_mouse_pad_buttons=0; /* the Create mouse is Windows only */
+static const uint64_t runtime_mouse_pad_us=0;
+#endif
 static void sample(PadData *d) {
     bbgpu_input_note_read();
     reload_config_if_requested();
@@ -1567,6 +1577,9 @@ static void sample(PadData *d) {
     read_inject();
     replay_sample(d);
     d->buttons|=injected.buttons;
+    /* lbppc: 0 unless the Create mouse is out (Popit open). When the world stands still (a pause, loading) nobody lets
+     * them go, so they do not last. */
+    if (runtime_mouse_pad_buttons && (int64_t)(now_us()-runtime_mouse_pad_us)<300000) d->buttons|=runtime_mouse_pad_buttons;
     if (injected.finger[0]>=0) {
         d->touch_count=1;
         d->touches[0]=(PadTouch){.x=(uint16_t)(injected.finger[0]>1919 ? 1919 : injected.finger[0]),

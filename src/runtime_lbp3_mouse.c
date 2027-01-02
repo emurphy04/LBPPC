@@ -50,6 +50,8 @@ enum {
 enum { PS_CROSS = 0x4000, PS_SQUARE = 0x8000, PS_CIRCLE = 0x2000, PS_TRIANGLE = 0x1000, PS_UP = 0x10, PS_DOWN = 0x40 };
 
 volatile uint32_t runtime_mouse_pad_buttons; /* read by runtime_pad.c for player 1 */
+volatile uint64_t runtime_mouse_pad_us; /* when they were set */
+extern volatile int runtime_pad_mouse_captured; /* runtime_pad.c */
 
 typedef int (ABI *ModeFn)(int player);
 typedef uint64_t (ABI *ThingFn)(uint64_t world, int player);
@@ -806,6 +808,7 @@ void lbp3_mouse_before_sim(unsigned char *image, uint64_t game) {
     Lbp3MouseInput in;
     memset(&in, 0, sizeof(in));
     lbp3gpu_mouse_poll(&in);
+    if (runtime_pad_mouse_captured) in.buttons_enabled = 0; /* lbppc: F7: one click is one button, the one input.ini binds */
     const uint64_t world = RD64(image + D_WORLD);
     int mode = -1, sub = -1;
     uint64_t thing = 0, pop = 0, keyed = 0, maybe = 0;
@@ -876,6 +879,7 @@ void lbp3_mouse_before_sim(unsigned char *image, uint64_t game) {
         ms.wheel_left = 0;
     }
     if (dbg && pad != runtime_mouse_pad_buttons) printf("MOUSEDBG pad %x (mouse %x, mode %d)\n", pad, in.buttons, mode);
+    runtime_mouse_pad_us = (uint64_t)(ms_now() * 1000.0);
     runtime_mouse_pad_buttons = pad;
     if (!cursor || !rd_ok(cam + 0x20, 0x140)) { if (runtime_mouse_stick_active || ms.have_target) touch_release(); xf.valid = 0; return; }
     const float *vp = (const float *)(uintptr_t)(cam + 0x20), *inv = (const float *)(uintptr_t)(cam + 0x120);
