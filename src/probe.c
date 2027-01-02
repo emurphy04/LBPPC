@@ -2768,8 +2768,15 @@ static void describe_address(char *out, size_t size, uintptr_t address) {
     snprintf(out,size,"%p",(void *)address);
 }
 static int fatal_reported;
+static DWORD fatal_thread; /* the thread that writes the report */
+/* lbppc: what the player was doing, for a report from a player who only remembers "it closed". */
+static void report_where(void) {
+    fprintf(stderr,"  place: %s; %.0f s after the start; save folders in use: %d\n",runtime_last_place(),
+            clock()/(double)CLOCKS_PER_SEC,runtime_savedata_in_use());
+}
 static LONG fatal_exception(EXCEPTION_POINTERS *info) {
     if (__atomic_exchange_n(&fatal_reported,1,__ATOMIC_ACQ_REL)) { Sleep(INFINITE); }
+    fatal_thread=GetCurrentThreadId();
     const EXCEPTION_RECORD *record=info->ExceptionRecord;
     const CONTEXT *c=info->ContextRecord;
     char where[MAX_PATH+64];
@@ -2780,6 +2787,7 @@ static LONG fatal_exception(EXCEPTION_POINTERS *info) {
                 (void *)record->ExceptionInformation[1],where,GetCurrentThreadId());
     else
         fprintf(stderr,"Fault: exception 0x%08lx at %s (thread %lu)\n",record->ExceptionCode,where,GetCurrentThreadId());
+    report_where();
     /* Windows reports a non-canonical address (bits 48-63 not a copy of bit 47: a general protection fault) as
      * ffffffffffffffff. That is not a -1 handle: the pointer the instruction used is in the registers below
      * (tickets #122, #137: float data read as a pointer). */
@@ -3195,6 +3203,18 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
     /* BB_STRICT_HANDLES=1: a closed or invalid handle used anywhere is reported (diagnostics). */
     if (code==0xC0000008 /* STATUS_INVALID_HANDLE */) return fatal_exception(info);
     return EXCEPTION_CONTINUE_SEARCH;
+}
+/* lbppc: abort() (the C++ runtime's end of an error nobody caught, a failed check in a library) ends a Windows program
+ * with 0xC0000409 and passes no exception handler: the log said nothing. It gets the same report as a fault. */
+static void on_abort(int sig) {
+    (void)sig;
+    if (fatal_thread==GetCurrentThreadId()) return; /* abort() inside the report itself: it ends the game */
+    CONTEXT here;
+    RtlCaptureContext(&here);
+    EXCEPTION_RECORD record={.ExceptionCode=0xC0000409,.ExceptionAddress=(void *)(uintptr_t)here.Rip};
+    EXCEPTION_POINTERS info={&record,&here};
+    fprintf(stderr,"STOP: abort() was called: a line above from \"libc++abi\" names the error, the unwind lines below the code\n");
+    fatal_exception(&info);
 }
 static LONG WINAPI unhandled_fault(EXCEPTION_POINTERS *info) { return fatal_exception(info); }
 /* Guest code reads its TCB with `mov rax, gs:[0]` (link_*.py rewrote fs:[0]); on Windows
@@ -3640,6 +3660,7 @@ int main(int argc, char **argv) {
     SYSTEM_INFO system_info; GetSystemInfo(&system_info); page_size = system_info.dwPageSize;
     AddVectoredExceptionHandler(1, vectored_fault);
     SetUnhandledExceptionFilter(unhandled_fault);
+    signal(SIGABRT,on_abort);
     {   /* lbppc (#63): under Wine/Proton, which Wine and which wait mechanism (fsync/esync/ntsync are set by Proton). */
         const char *wine=compat_wine_version();
         if (wine) {

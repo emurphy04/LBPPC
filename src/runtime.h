@@ -23,6 +23,7 @@ int runtime_savedata_mounted(void);
 #define ABI __attribute__((sysv_abi))
 typedef void (ABI *GuestCallback)(void);
 void runtime_start(uint64_t capabilities);
+int runtime_savedata_in_use(void);
 uintptr_t runtime_resolve(const char *name, int is_data);
 void runtime_report(void);
 void runtime_finalize(void *dso);
@@ -116,6 +117,7 @@ int runtime_lbp3_hook_memory_test(unsigned char *image);
 void runtime_lbp3_place(char *details, size_t details_size, char *state, size_t state_size);
 /* LittleBigPlanet 3 PC's Discord status from the game (runtime_discord.c, merge X2). */
 void runtime_discord_start(void);
+const char *runtime_last_place(void); /* where the player was last (the log's "Place:" line) */
 int runtime_lbp3_report_context(char *out, size_t size);
 /* One line for the fault report: the 60 fps pass phase (extra / real frame / logic); empty when not installed. */
 int runtime_lbp3_fault_context(char *out, size_t size);

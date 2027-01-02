@@ -216,6 +216,12 @@ static ABI int32_t save_umount(const MountPoint *point) {
     pthread_mutex_unlock(&lock);
     return slot>=0 ? 0 : ERR_NOT_FOUND;
 }
+/* The same without the lock, for the fault report (the thread that stopped may hold it). */
+int runtime_savedata_in_use(void) {
+    int used=0;
+    for (int i=0;i<SLOTS;++i) used+=slots[i].used;
+    return used;
+}
 int runtime_savedata_mounted(void) {
     pthread_mutex_lock(&lock);
     int used=0;

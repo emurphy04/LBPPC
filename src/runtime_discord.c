@@ -144,6 +144,9 @@ static int discord_enabled(void) {
     return lbp3gpu_discord_enabled();
 }
 
+/* lbppc: the last "Place:" line, for the fault report (probe.c); read without a lock: a torn one only spoils its text. */
+static char last_place[264];
+const char *runtime_last_place(void) { return last_place[0] ? last_place : "none yet (starting)"; }
 static void *discord_thread(void *arg) {
     const char *app_id = arg;
     const long long started = (long long)time(NULL);
@@ -164,6 +167,7 @@ static void *discord_thread(void *arg) {
             snprintf(now_place, sizeof(now_place), "%s|%s", details, state);
             if (strcmp(now_place, logged)) {
                 snprintf(logged, sizeof(logged), "%s", now_place);
+                snprintf(last_place, sizeof(last_place), "%s%s%s", details[0] ? details : "Playing", state[0] ? " / " : "", state);
                 printf("Place: %s%s%s\n", details[0] ? details : "Playing", state[0] ? " / " : "", state);
                 fflush(stdout);
             }

@@ -624,10 +624,31 @@ def scrub_old_logs(settings, friends=None):
             pass
 
 
+def list_saves(limit=400):
+    """The save folders' files (name, size, date) and the backups' names, for the report: a save the game calls
+    corrupted shows here as empty, cut short or missing. Save files the player named are numbered. No contents."""
+    lines = []
+    for number, name in enumerate(save_files.names(USER)):
+        folder = save_files.folder(USER, name)
+        lines.append(f"[{name if name == save_files.MAIN else f'save file {number}'}]")
+        try:
+            files = sorted(p for p in folder.rglob('*') if p.is_file())
+            for p in files[:limit]:
+                info = p.stat()
+                when = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(info.st_mtime))
+                lines.append(f'{when} {info.st_size:>10} {p.relative_to(folder).as_posix()}')
+            if len(files) > limit:
+                lines.append(f'... and {len(files) - limit} more')
+            lines.append('backups: ' + (', '.join(save_backup.list_backups(folder)) or 'none'))
+        except OSError as error:
+            lines.append(f'not readable: {type(error).__name__}')
+    return '\n'.join(lines) + '\n'
+
+
 def make_report(friends=None):
     """A zip for a bug report: the last game logs, the settings and input files, without the player's details
     (scripts/log_privacy.py: names, IP addresses, the Windows user; the password left out), and the game files'
-    check (file_check.json: names, sizes and FC- codes, never their contents). Returns
+    check (file_check.json) and the list of save files (saves.txt): names and sizes, never their contents. Returns
     its path."""
     import time
     import zipfile
@@ -651,6 +672,7 @@ def make_report(friends=None):
                 archive.writestr(name, scrub.text(source.read_text(encoding='utf-8', errors='replace')))
         archive.writestr('launcher.json', scrub.text(json.dumps(settings, indent=2)))
         archive.writestr('file_check.json', scrub.text(json.dumps(file_check_report(settings), indent=1, default=str)))
+        archive.writestr('saves.txt', scrub.text(list_saves()))
     return path
 
 
