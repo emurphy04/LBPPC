@@ -1332,7 +1332,7 @@ static void player_fix_restore(void) {
  * there (eyes closed, sticks centred). The real frame's render and sync blocks are recorded at its flip; in the extra
  * frame (after objects_interpolate) a bone thing whose render block is still the sync copy, and whose last real render
  * block differed from its sync block, gets R(n) + 0.5 (S(n+1) - S(n)) (render-only poses: as in the last real frame). */
-typedef struct { uint64_t p, owner; float blk[32], syn[32], own[32]; float pt[6]; uint32_t seq, cand_id, done_id; int own_ok, scheme, pt_ok; } BoneRec; /* pt: F88c HALF, the real frame before's translations (+0xd0, +0x110) */
+typedef struct { uint64_t p, owner; float blk[32], syn[32], own[32], step[32]; float pt[6]; uint32_t seq, cand_id, done_id; int own_ok, scheme, pt_ok; } BoneRec; /* pt: F88c HALF, the real frame before's translations (+0xd0, +0x110); step: a self-owned root's last step away from its sync state (spin, bob) */
 /* F50c: row-vector affine helpers (rows 0-2 basis with scale, row 3 position): out = a x b; inverse */
 static void aff_mul(const float *a, const float *b, float *out) {
     float o[16];
@@ -1426,6 +1426,8 @@ static void bone_things_record(void) {
         if (!r) continue;
         r->pt_ok = r->seq == bone_seq - 1 && r->owner == owner; /* F88c HALF: last real frame's translations */
         r->pt[0] = r->blk[12]; r->pt[1] = r->blk[13]; r->pt[2] = r->blk[14]; r->pt[3] = r->blk[28]; r->pt[4] = r->blk[29]; r->pt[5] = r->blk[30];
+        const int self = bone_owner_ppos(owner) == p;
+        for (int k = 0; self && k < 32; ++k) r->step[k] = r->syn[k] - r->blk[k];
         r->owner = owner; r->seq = bone_seq;
         memcpy(r->blk, (const void *)(uintptr_t)(p + 0xa0), sizeof(r->blk));
         r->scheme = 0;
@@ -1440,6 +1442,10 @@ static void bone_things_record(void) {
             }
         }
         memcpy(r->syn, (const void *)(uintptr_t)(p + 0x20), sizeof(r->syn));
+        for (int k = 0; self && k < 32; ++k) r->step[k] += r->blk[k] - r->syn[k];
+        int ok = r->pt_ok; /* no step on from a jump: a teleport, or a turn of more than about 30 degrees */
+        for (int k = 0; self && k < 32; k += 4) ok &= len3(&r->step[k]) <= (k % 16 == 12 ? bone_stale_half_u : 0.5f * len3(&r->blk[k]));
+        if (self && !ok) memset(r->step, 0, sizeof(r->step));
         { const uint64_t op = bone_owner_ppos(owner); /* F50c: the owner as this frame drew it */
           r->own_ok = op != 0;
           if (op) memcpy(r->own, (const void *)(uintptr_t)(op + 0xa0), sizeof(r->own)); }
@@ -1500,7 +1506,7 @@ static void bone_apply_one(uint64_t p, int depth) {
             if (o && o->cand_id == bone_apply_id && o->done_id != bone_apply_id) { ++bone_st.chained; bone_apply_one(op, depth + 1); }
         }
         int own_stale = 0;
-        if (bone_stale && bone_rel && r->own_ok && op) { /* F88c BONESTALE: the owner itself drawn at a stale sync state in this extra
+        if (bone_stale && bone_rel && r->own_ok && op && op != p) { /* F88c BONESTALE: the owner itself drawn at a stale sync state in this extra
             * frame (its render block = its sync copy, while the last real frame drew it more than BONESTALE_U away from that sync
             * state): owner-relative would carry the thing back to the stale place; keep the last real frame's placement */
             const float *oe = (const float *)(uintptr_t)(op + PPOS_WORLD_B + 48), *os = (const float *)(uintptr_t)(op + PPOS_WORLD_A + 48), *orr = &r->own[16 + 12];
@@ -1512,7 +1518,9 @@ static void bone_apply_one(uint64_t p, int depth) {
                        (unsigned long long)p, (unsigned long long)r->owner, (unsigned long long)op, r->blk[28], r->blk[29], r->blk[30], sn[28], sn[29], sn[30],
                        oe[0], oe[1], oe[2], os[0], os[1], os[2], orr[0], orr[1], orr[2]); }
         }
-        if (bone_rel && r->own_ok && op && !own_stale) {
+        /* a power-up's root is its own owner: relative to itself is RenderPrep's sync copy, the rest pose its script only turns it away from in real frames */
+        if (op == p) for (int k = 0; k < 32; ++k) ev[k] += extra_t * r->step[k];
+        else if (bone_rel && r->own_ok && op && !own_stale) {
             float rel[16], inv[16], out[32];
             int ok = 1;
             for (int j = 0; j < 2 && ok; ++j) {
@@ -5962,12 +5970,13 @@ static void f94_delay_restore(void);
  * the list in the scene draw (#12) OUTSIDE its direct reader calls (list shown in all of #12: 2x; list shown only inside
  * the calls below: 1x, block drawn). So the extra frame culls again (a fresh list: the old one is stale after the next
  * sim step), the list reads as empty for the whole extra pass, and the scene draw's direct reader calls see it:
- * 0x579d -> 0x1944b0 (visible-thing messages), 0x5a83 / 0x5aa8 -> 0x42d6e0 (frame render: additional / post-comp UI items,
+ * 0x5a83 / 0x5aa8 -> 0x42d6e0 (frame render: additional / post-comp UI items,
  * script UI pass 0x1948e0, the burning paint), 0x5b0d -> 0x6ec980 and 0x5b16 -> 0x37a10 (world views -> 0x402f80),
- * 0x5b52 -> 0x58f290 (frontend path to 0x42d6e0). Real frames are not touched. */
+ * 0x5b52 -> 0x58f290 (frontend path to 0x42d6e0). Real frames are not touched. Not 0x579d -> 0x1944b0 (visible-thing
+ * messages): level scripts animate per message (a power-up on its pedestal turns 7.2 degrees), so they ran at presents/s / 30. */
 typedef ABI uint64_t (*B5SFn)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 static const struct { uint32_t site, target; } b5_sites[] = {
-    {0x579d, 0x1944b0}, {0x5a83, 0x42d6e0}, {0x5aa8, 0x42d6e0}, {0x5b0d, 0x6ec980}, {0x5b16, 0x37a10}, {0x5b52, 0x58f290}};
+    {0x5a83, 0x42d6e0}, {0x5aa8, 0x42d6e0}, {0x5b0d, 0x6ec980}, {0x5b16, 0x37a10}, {0x5b52, 0x58f290}};
 enum { B5_NSITES = sizeof(b5_sites) / sizeof(b5_sites[0]) };
 static uint64_t b5_tgt[B5_NSITES]; /* what each site called before (the game's function, or a stub already there: FREECAM) */
 static unsigned long b5_shown;
@@ -5983,10 +5992,10 @@ static uint64_t b5_call(int k, uint64_t a, uint64_t b, uint64_t c, uint64_t d, u
     return r;
 }
 #define B5S(k) static ABI uint64_t b5_site_##k(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f) { return b5_call(k, a, b, c, d, e, f); }
-B5S(0) B5S(1) B5S(2) B5S(3) B5S(4) B5S(5)
+B5S(0) B5S(1) B5S(2) B5S(3) B5S(4)
 #undef B5S
 static void *const b5_site_fns[B5_NSITES] = {(void *)b5_site_0, (void *)b5_site_1, (void *)b5_site_2,
-                                             (void *)b5_site_3, (void *)b5_site_4, (void *)b5_site_5};
+                                             (void *)b5_site_3, (void *)b5_site_4};
 static void b5_gate(int i, int after) { /* around every extra-pass call (CALL); #7 is the culling */
     if (!b5_scene) return;
     volatile uint32_t *cnt = (volatile uint32_t *)(uintptr_t)GADDR(0x130a8c0);
@@ -12118,7 +12127,7 @@ void runtime_lbp3_60fps_install(unsigned char *image, uint64_t size) {
         printf("LBP3 60fps: FLUID60: %s%c", fl_on ? "the fire, gas and smoke step once per pass; extra frames draw a copy of the last real frame's (LBPPC_60FPS_FLUID=0 off)"
                                                     : "code not as expected: off", 10);
     }
-    if (b5_scene) { /* lbp3: B5-CULL SCENELIST: the scene draw's list readers (see b5_gate); all six sites or none */
+    if (b5_scene) { /* lbp3: B5-CULL SCENELIST: the scene draw's list readers (see b5_gate); all sites or none */
         uint64_t tg[B5_NSITES];
         int ok = 1;
         for (int k = 0; ok && k < B5_NSITES; ++k) ok = rel32_target(b5_sites[k].site, &tg[k]) && tg[k];
